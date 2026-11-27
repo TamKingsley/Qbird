@@ -2120,8 +2120,14 @@ pub fn v1_list_conversations(state: tauri::State<'_, AppState>) -> Result<Vec<cr
 }
 
 /// Opens (or focuses) the standalone chat-records window for one conversation.
+///
+/// This command must stay `async`. A synchronous command runs on the IPC thread,
+/// where building a webview blocks waiting for the main thread and deadlocks the
+/// app: the stalled main thread never serves the new window's asset requests
+/// (blank content) nor processes its close command (unclosable window). The
+/// screenshot overlay command above is async for the same reason.
 #[tauri::command]
-pub fn v1_open_records_window(app: tauri::AppHandle, kind: String, id: String) -> Result<(), String> {
+pub async fn v1_open_records_window(app: tauri::AppHandle, kind: String, id: String) -> Result<(), String> {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
     let label = match kind.as_str() {
         "self" => "records-self".to_string(),
