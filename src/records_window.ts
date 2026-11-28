@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { t } from "./i18n";
 import { loadChatDisplay, getShowSeconds } from "./chat_prefs";
-import { historyDateRange, recordsListState } from "./records_window_state";
+import { historyDateRange, recordsListState, todayValue } from "./records_window_state";
 
 /// Standalone chat-records window served from records.html. The conversation
 /// arrives via the query string (?kind=&id=). Offers search, type
@@ -38,12 +38,6 @@ let peerId = "";
 let title = t("聊天记录");
 let filter = "";
 let typeFilter: "all" | "file" = "all";
-function todayValue(): string {
-  const now = new Date();
-  const pad = (n: number) => `${n}`.padStart(2, "0");
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-}
-
 // Default the range to today: the window is opened to inspect the current day
 // unless the user widens it explicitly.
 let fromDate = todayValue();

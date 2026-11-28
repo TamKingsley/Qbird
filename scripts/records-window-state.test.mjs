@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { recordsListState } from "../src/records_window_state.ts";
-import { historyDateRange } from "../src/records_window_state.ts";
+import { historyDateRange, todayValue } from "../src/records_window_state.ts";
 import { loadUntilFound } from "../src/search_navigation.ts";
 
 test("shows a loading state before asynchronous history queries finish", () => {
@@ -57,4 +57,12 @@ test("date filters include the complete selected local calendar day", () => {
 test("date filters reject invalid calendar dates and reversed ranges", () => {
   assert.equal(historyDateRange("2026-02-30", "").invalid, true);
   assert.equal(historyDateRange("2026-11-24", "2026-11-23").invalid, true);
+});
+
+test("the records window defaults its range to the current local day", () => {
+  assert.equal(todayValue(new Date(2026, 10, 29, 23, 30)), "2026-11-29");
+});
+
+test("the default day is zero padded for single-digit months and days", () => {
+  assert.equal(todayValue(new Date(2026, 0, 5, 8, 0)), "2026-01-05");
 });
