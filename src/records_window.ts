@@ -1,4 +1,5 @@
 import "./style.css";
+import "./records.css";
 import { invoke } from "@tauri-apps/api/core";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { t } from "./i18n";
@@ -37,8 +38,16 @@ let peerId = "";
 let title = t("聊天记录");
 let filter = "";
 let typeFilter: "all" | "file" = "all";
-let fromDate = "";
-let toDate = "";
+function todayValue(): string {
+  const now = new Date();
+  const pad = (n: number) => `${n}`.padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+// Default the range to today: the window is opened to inspect the current day
+// unless the user widens it explicitly.
+let fromDate = todayValue();
+let toDate = todayValue();
 let rowOffset = 0;
 let rowHasMore = false;
 const rowPageSize = 100;
@@ -110,7 +119,7 @@ async function resolveTitle(): Promise<void> {
   }
 }
 
-function scheduleLoadRows(): void {
+function scheduleLoadRows(immediate = false): void {
   if (searchTimer !== null) window.clearTimeout(searchTimer);
   loadSequence += 1;
   rowOffset = 0;
@@ -127,6 +136,11 @@ function scheduleLoadRows(): void {
   }
   loading = true;
   render();
+  if (immediate) {
+    searchTimer = null;
+    void loadRows();
+    return;
+  }
   searchTimer = window.setTimeout(() => {
     searchTimer = null;
     void loadRows();
@@ -218,10 +232,10 @@ function render(): void {
       listContent = t("读取中…");
       break;
     case "error":
-      listContent = escapeText(loadError);
+      listContent = `<p class="records-empty records-error">${escapeText(loadError)}</p>`;
       break;
     case "empty":
-      listContent = t("没有匹配的聊天记录。");
+      listContent = `<p class="records-empty">${t("没有匹配的聊天记录。")}</p>`;
       break;
     case "rows":
       listContent = list
@@ -236,6 +250,12 @@ function render(): void {
         .join("");
       break;
   }
+  // The type filter only means something for groups (text vs file); other
+  // conversations get a single explicit query button instead.
+  const allTab =
+    kind === "group"
+      ? `<button class="records-tab${typeFilter === "all" ? " active" : ""}" id="tab-all">${t("全部")}</button>`
+      : "";
   const fileTab =
     kind === "group"
       ? `<button class="records-tab${typeFilter === "file" ? " active" : ""}" id="tab-file">${t("文件")}</button>`
@@ -257,9 +277,12 @@ function render(): void {
       </header>
       <div class="records-toolbar">
         <input id="records-search" type="search" maxlength="200" placeholder="${t("搜索聊天记录")}" value="${escapeText(filter)}">
-        <button class="records-tab${typeFilter === "all" ? " active" : ""}" id="tab-all">${t("全部")}</button>
+        ${allTab}
         ${fileTab}
-        <label class="records-select-all"><input type="checkbox" id="records-all" ${list.length > 0 && list.every((r) => selected.has(r.id)) ? "checked" : ""}>${t("全选")}</label>
+        <button class="records-query" id="records-query">${t("查询")}</button>
+        <label class="records-select-all" title="${t("勾选当前列表的全部记录，用于批量删除")}">
+          <input type="checkbox" id="records-all" ${list.length > 0 && list.every((r) => selected.has(r.id)) ? "checked" : ""}>${t("全选")}
+        </label>
         <button class="outline danger" id="records-delete" ${selected.size ? "" : "disabled"}>${t("删除所选")}${selected.size ? `（${selected.size}）` : ""}</button>
       </div>
       <div class="records-date-filter">
@@ -316,9 +339,12 @@ function render(): void {
     toDate = (event.target as HTMLInputElement).value;
     scheduleLoadRows();
   });
-  document.getElementById("tab-all")!.addEventListener("click", () => {
+  document.getElementById("tab-all")?.addEventListener("click", () => {
     typeFilter = "all";
     scheduleLoadRows();
+  });
+  document.getElementById("records-query")!.addEventListener("click", () => {
+    scheduleLoadRows(true);
   });
   const fileButton = document.getElementById("tab-file");
   if (fileButton)
