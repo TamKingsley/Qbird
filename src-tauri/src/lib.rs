@@ -218,6 +218,21 @@ pub fn run() {
                     .title("Qbird").inner_size(1100.0, 740.0).min_inner_size(700.0, 480.0)
                     .build().map_err(|error| Box::new(std::io::Error::other(error.to_string())))?;
                 let _ = window.set_focus();
+
+                // The notice popup is created once at startup and kept hidden. The
+                // frontend used to call v1_show_notice on a window that never existed,
+                // so the default "popup" mode silently did nothing.
+                let notice = WebviewWindowBuilder::new(app, "notice", WebviewUrl::App("notify.html".into()))
+                    .title("Qbird 提醒")
+                    .inner_size(360.0, 132.0)
+                    .decorations(false)
+                    .resizable(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .transparent(true)
+                    .visible(false)
+                    .build().map_err(|error| Box::new(std::io::Error::other(error.to_string())))?;
+                let _ = notice.set_focusable(false);
             }
             crate::log_info!("启动监听与守护线程已安排");
             app_state::start_listener_on_launch(app.handle().clone());
@@ -421,7 +436,9 @@ pub fn run() {
             tray_lang::v1_set_language,
             app_state::v1_set_notice_settings,
             notice::v1_flash_tray,
+            notice::v1_flash_window,
             notice::v1_show_notice,
+            notice::v1_resize_notice,
             notice::v1_hide_notice,
             notice::v1_open_notice,
             app_state::v1_probe_peer

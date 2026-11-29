@@ -103,7 +103,9 @@ let lanVisible = true;
 let contactRequestMode: 'ask' | 'auto' = 'ask';
 let privacyNotice = '';
 type NoticeMode = 'popup' | 'tray' | 'off';
-let noticeSettings: { mode: NoticeMode; raise_window: boolean; preview: boolean } = { mode: 'popup', raise_window: false, preview: true };
+type DmAlert = 'standard' | 'raise';
+type NoticeSettings = { mode: NoticeMode; raise_window: boolean; preview: boolean; dm_alert: DmAlert };
+let noticeSettings: NoticeSettings = { mode: 'popup', raise_window: false, preview: true, dm_alert: 'standard' };
 let noticeNotice = '';
 let invitesNotice = '';
 let autoJoinGroups = false;
@@ -1053,6 +1055,12 @@ function generalSettingsHtml(): string {
       </select>
       <p><label><input id="notice-raise" type="checkbox" ${noticeSettings.raise_window ? 'checked' : ''}> ${t('general.noticeRaise')}</label></p>
       <p><label><input id="notice-preview" type="checkbox" ${noticeSettings.preview ? 'checked' : ''}> ${t('general.noticePreview')}</label></p>
+      <label for="notice-dm-alert">${t('general.noticeDmLabel')}</label>
+      <div class="probe-row"><select id="notice-dm-alert">
+        <option value="standard" ${noticeSettings.dm_alert === 'standard' ? 'selected' : ''}>${t('general.noticeDmStandard')}</option>
+        <option value="raise" ${noticeSettings.dm_alert === 'raise' ? 'selected' : ''}>${t('general.noticeDmRaise')}</option>
+      </select></div>
+      <small>${t('general.noticeDmHint')}</small>
       <div class="probe-row"><button class="outline" data-action="save-notice-settings">${t('general.saveNotice')}</button></div>
       <p id="notice-settings-status" role="status">${noticeNotice}</p>
       <small>浮窗只在本机显示，不上传任何内容；应用锁生效时浮窗不显示消息摘要。</small>
@@ -2831,7 +2839,7 @@ async function refreshPrivacyState(): Promise<void> {
 async function refreshNoticeState(): Promise<void> {
   if (!isTauri()) return;
   try {
-    noticeSettings = await invoke<{ mode: NoticeMode; raise_window: boolean; preview: boolean }>('v1_notice_settings');
+    noticeSettings = await invoke<NoticeSettings>('v1_notice_settings');
   } catch { /* keep defaults */ }
 }
 
@@ -2840,8 +2848,9 @@ async function saveNoticeSettings(): Promise<void> {
   const mode = (app.querySelector<HTMLSelectElement>('#notice-mode')?.value || 'popup') as NoticeMode;
   const raise = app.querySelector<HTMLInputElement>('#notice-raise')?.checked ?? false;
   const preview = app.querySelector<HTMLInputElement>('#notice-preview')?.checked ?? true;
+  const dmAlert = (app.querySelector<HTMLSelectElement>('#notice-dm-alert')?.value || 'standard') as DmAlert;
   try {
-    noticeSettings = await invoke('v1_set_notice_settings', { mode, raiseWindow: raise, preview });
+    noticeSettings = await invoke('v1_set_notice_settings', { mode, raiseWindow: raise, preview, dmAlert });
     noticeNotice = t('status.noticeSaved');
   } catch (error) {
     noticeNotice = displayError(error);
@@ -2875,6 +2884,15 @@ async function handleIncomingNotice(payload: { kind: 'direct' | 'group'; id: str
     const group = groups.find((item) => item.id === payload.id);
     if (group) name = group.name;
   }
+  // DM-only preference: restore the main window and jump into the conversation
+  // instead of showing a passive notification. Groups always stay on the
+  // standard notification path.
+  if (payload.kind === 'direct' && noticeSettings.dm_alert === 'raise') {
+    void invoke('v1_open_notice', { payload: { ...payload, name } }).catch(() => undefined);
+    return;
+  }
+
+  void invoke('v1_flash_window').catch(() => undefined);
   void invoke('v1_flash_tray', { label: name }).catch(() => undefined);
   if (noticeSettings.mode === 'popup') {
     const preview = noticeSettings.preview ? payload.preview : t('发来一条消息');
