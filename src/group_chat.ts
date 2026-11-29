@@ -1032,6 +1032,8 @@ export class GroupChat {
 
   private canRecall(message: GroupMessage): boolean {
     if (message.sender !== this.self || message.recalled_at) return false;
+    // An unfinished file never reached the group, so the 2-minute window does not apply.
+    if (message.kind === 'file' && message.file_status !== 'completed') return true;
     return Date.now() / 1000 - message.created_at <= 120;
   }
 

@@ -569,6 +569,8 @@ export class DirectChat {
 
   private canRecall(message: DirectMessage): boolean {
     if (message.sender === this.peer || message.recalled_at) return false;
+    // An unfinished file never reached the peer, so the 2-minute window does not apply.
+    if (message.kind === "file" && message.file_status !== "completed") return true;
     return Date.now() / 1000 - message.created_at <= 120;
   }
 

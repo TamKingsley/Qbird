@@ -2121,9 +2121,10 @@ impl Store {
     /// Target path recorded for a completed or in-flight transfer.
     pub fn file_transfer_target(&self, id: &str) -> Result<Option<PathBuf>> {
         if !valid_message_id(id) { return Err(rusqlite::Error::InvalidQuery); }
+        // target_path is nullable for a freshly queued transfer; treat NULL like a missing row.
         let value: Option<String> = self.connection.query_row(
-            "SELECT target_path FROM file_transfers WHERE message_id = ?1", [id], |row| row.get(0),
-        ).optional()?;
+            "SELECT target_path FROM file_transfers WHERE message_id = ?1", [id], |row| row.get::<_, Option<String>>(0),
+        ).optional()?.flatten();
         Ok(value.map(PathBuf::from))
     }
 
@@ -2668,10 +2669,13 @@ impl Store {
         };
         if sender != self_id { return Ok(RecallResult::NotYours); }
         if recalled_at.is_some() { return Ok(RecallResult::Already); }
-        if now - created_at > RECALL_WINDOW_SECONDS { return Ok(RecallResult::TooLate); }
+        // A file that never finished transferring has not reached the peer, so the window
+        // (which bounds recalls of messages the peer may already have read) does not apply.
+        let inflight_file = kind == "file" && file_status.as_deref() != Some("completed");
+        if !inflight_file && now - created_at > RECALL_WINDOW_SECONDS { return Ok(RecallResult::TooLate); }
         let delivered = status != "pending";
         tx.execute("UPDATE direct_messages SET body = ' ', recalled_at = ?2, status = 'delivered' WHERE id = ?1", params![message_id, now])?;
-        if kind == "file" && file_status.as_deref() != Some("completed") {
+        if inflight_file {
             tx.execute("UPDATE file_transfers SET status = 'failed', error = 'recalled', updated_at = ?2 WHERE message_id = ?1",
                 params![message_id, now])?;
             tx.execute("DELETE FROM file_offer_requests WHERE message_id = ?1", [message_id])?;
@@ -2704,6 +2708,12 @@ impl Store {
         let Some((sender, recalled_at, kind, file_status)) = row else { return Ok(IncomingResult::Duplicate); };
         if sender != peer { return Ok(IncomingResult::Unverified); }
         if recalled_at.is_some() { return Ok(IncomingResult::Duplicate); }
+        // Resolve the destination before deleting the offer request: otherwise a custom
+        // folder falls back to the default one and the partial file survives.
+        let partial_to_drop = if kind == "file" && file_status.as_deref() != Some("completed") {
+            self.incoming_dir_for(message_id, RecvKind::Direct).ok()
+                .map(|dir| crate::files::incoming_partial(&dir, message_id))
+        } else { None };
         tx.execute("UPDATE direct_messages SET body = ' ', recalled_at = ?2 WHERE id = ?1", params![message_id, now])?;
         if kind == "file" && file_status.as_deref() != Some("completed") {
             tx.execute("UPDATE file_transfers SET status = 'failed', error = 'recalled', updated_at = ?2 WHERE message_id = ?1",
@@ -2711,6 +2721,7 @@ impl Store {
             tx.execute("DELETE FROM file_offer_requests WHERE message_id = ?1", [message_id])?;
         }
         tx.commit()?;
+        if let Some(partial) = partial_to_drop { crate::files::remove_quietly(&partial); }
         Ok(IncomingResult::Inserted)
     }
 
@@ -2785,7 +2796,9 @@ impl Store {
         let Some((sender, created_at, recalled_at, kind, file_status)) = row else { return Ok(RecallResult::Missing); };
         if sender != self_id { return Ok(RecallResult::NotYours); }
         if recalled_at.is_some() { return Ok(RecallResult::Already); }
-        if now - created_at > RECALL_WINDOW_SECONDS { return Ok(RecallResult::TooLate); }
+        // Same exemption as direct chats: an unfinished group file has not landed anywhere.
+        let inflight_file = kind == "file" && file_status.as_deref() != Some("completed");
+        if !inflight_file && now - created_at > RECALL_WINDOW_SECONDS { return Ok(RecallResult::TooLate); }
         let recipients: Vec<(String, String)> = {
             let mut statement = tx.prepare(
                 "SELECT member, status FROM group_outbox WHERE message_id = ?1 ORDER BY member")?;
@@ -2796,7 +2809,7 @@ impl Store {
         let logical: i64 = tx.query_row("SELECT logical FROM group_messages WHERE id = ?1", [message_id], |row| row.get(0))?;
         tx.execute("UPDATE group_messages SET body = ' ', recalled_at = ?2 WHERE id = ?1", params![message_id, now])?;
         tx.execute("DELETE FROM group_outbox WHERE message_id = ?1 AND status = 'pending'", [message_id])?;
-        if kind == "file" && file_status.as_deref() != Some("completed") {
+        if inflight_file {
             tx.execute("UPDATE group_file_transfers SET status = 'failed', error = 'recalled', updated_at = ?2 WHERE message_id = ?1",
                 params![message_id, now])?;
             tx.execute("DELETE FROM file_offer_requests WHERE message_id = ?1", [message_id])?;
@@ -4845,6 +4858,12 @@ impl Store {
                 let Some((sender, recalled_at, kind, file_status)) = row else { return Ok(IncomingResult::Duplicate); };
                 if sender != peer { return Ok(IncomingResult::Unverified); }
                 if recalled_at.is_some() { return Ok(IncomingResult::Duplicate); }
+                // Resolve the destination before deleting the offer request, for the same
+                // reason as the direct recall path.
+                let partial_to_drop = if kind == "file" && file_status.as_deref() != Some("completed") {
+                    self.incoming_dir_for(&message_id, RecvKind::Group).ok()
+                        .map(|dir| crate::files::incoming_partial(&dir, &message_id))
+                } else { None };
                 tx.execute("UPDATE group_messages SET body = ' ', recalled_at = ?3 WHERE id = ?1 AND group_id = ?2",
                     params![message_id, group_id, now])?;
                 if kind == "file" && file_status.as_deref() != Some("completed") {
@@ -4853,6 +4872,7 @@ impl Store {
                     tx.execute("DELETE FROM file_offer_requests WHERE message_id = ?1", [&message_id])?;
                 }
                 tx.commit()?;
+                if let Some(partial) = partial_to_drop { crate::files::remove_quietly(&partial); }
                 Ok(IncomingResult::Inserted)
             }
             "notice" => {
@@ -6950,6 +6970,71 @@ mod tests {
         store.fail_group_file_transfer("inflight-group", "late error", 4).unwrap();
         let transfer = store.group_file_transfer("inflight-group").unwrap().unwrap();
         assert_eq!((transfer.status.as_str(), transfer.error.as_deref()), ("failed", Some("recalled")));
+    }
+
+    #[test]
+    fn recall_of_inflight_file_ignores_the_two_minute_window() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        let path = std::env::temp_dir().join(format!("qbird-recall-window-{}-{}.txt", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&path, b"hello file").unwrap();
+        let hash = crate::files::sha256_file(&path).unwrap();
+        let late = RECALL_WINDOW_SECONDS + 10_000;
+
+        let inflight = store.queue_direct_file(&me, &peer, "report.txt", 10, &hash, &path, 1).unwrap();
+        assert_eq!(store.recall_direct(&me, &inflight.id, late).unwrap(), RecallResult::Recalled { delivered: false });
+        assert_eq!(store.file_transfer(&inflight.id).unwrap().unwrap().error.as_deref(), Some("recalled"));
+
+        let text = store.queue_direct(&me, &peer, "old text", 1).unwrap();
+        assert_eq!(store.recall_direct(&me, &text.id, late).unwrap(), RecallResult::TooLate);
+
+        let completed = store.queue_direct_file(&me, &peer, "done.txt", 10, &hash, &path, 1).unwrap();
+        assert!(store.complete_file_transfer(&completed.id, 2).unwrap());
+        assert_eq!(store.recall_direct(&me, &completed.id, late).unwrap(), RecallResult::TooLate);
+
+        let group = store.create_group(&me, "Team", &[peer.clone()], 3).unwrap();
+        let group_file = store.queue_group_file(&me, &group.id, "report.txt", 10, &hash, &path, 1).unwrap();
+        assert_eq!(store.recall_group(&me, &group.id, &group_file.id, late).unwrap(),
+            RecallResult::Recalled { delivered: false });
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn recalled_inflight_file_removes_the_partial_download() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let (group_id, peer, other) = group_with_two_members(&store, &me);
+
+        store.receive_direct(&peer, "inflight-direct", "file", 1, 1).unwrap();
+        store.connection.execute("UPDATE direct_messages SET kind = 'file' WHERE id = 'inflight-direct'", []).unwrap();
+        store.connection.execute(
+            "INSERT INTO file_transfers(message_id, peer, direction, total, status, updated_at) VALUES ('inflight-direct', ?1, 'incoming', 10, 'transferring', 1)",
+            [&peer]).unwrap();
+        let direct_dir = store.incoming_dir_for("inflight-direct", RecvKind::Direct).unwrap();
+        std::fs::create_dir_all(&direct_dir).unwrap();
+        let direct_partial = crate::files::incoming_partial(&direct_dir, "inflight-direct");
+        std::fs::write(&direct_partial, b"half a file").unwrap();
+        assert_eq!(store.receive_recall_direct(&me, &peer, "inflight-direct", 200).unwrap(), IncomingResult::Inserted);
+        assert!(!direct_partial.exists(), "cancelled direct download left an orphan .part");
+
+        let roster = vec![me.clone(), peer.clone(), other];
+        store.receive_group(&me, &peer, &group_id, "Team", &me, &roster, "inflight-group", "file", 1, 2, None, None, None, &[], 1).unwrap();
+        store.connection.execute("UPDATE group_messages SET kind = 'file' WHERE id = 'inflight-group'", []).unwrap();
+        store.connection.execute(
+            "INSERT INTO group_file_transfers(message_id, group_id, peer, direction, total, status, updated_at) VALUES ('inflight-group', ?1, ?2, 'incoming', 10, 'transferring', 1)",
+            params![group_id, peer]).unwrap();
+        let group_dir = store.incoming_dir_for("inflight-group", RecvKind::Group).unwrap();
+        std::fs::create_dir_all(&group_dir).unwrap();
+        let group_partial = crate::files::incoming_partial(&group_dir, "inflight-group");
+        std::fs::write(&group_partial, b"half a file").unwrap();
+        let payload = serde_json::json!({ "message_id": "inflight-group" }).to_string();
+        assert_eq!(store.receive_group_control(&me, &peer, "recall", &group_id, &payload, 200).unwrap(), IncomingResult::Inserted);
+        assert!(!group_partial.exists(), "cancelled group download left an orphan .part");
     }
 
     #[test]
