@@ -2888,8 +2888,13 @@ async function handleIncomingNotice(payload: { kind: 'direct' | 'group'; id: str
   // instead of showing a passive notification. Groups always stay on the
   // standard notification path.
   if (payload.kind === 'direct' && noticeSettings.dm_alert === 'raise') {
-    void invoke('v1_open_notice', { payload: { ...payload, name } }).catch(() => undefined);
-    return;
+    const inBackground = await invoke<boolean>('v1_main_window_in_background').catch(() => false);
+    if (inBackground) {
+      void invoke('v1_open_notice', { payload: { ...payload, name } }).catch(() => undefined);
+      return;
+    }
+    // Window is visible but another app is in front: fall through to the passive
+    // notification path so we never steal focus from what the user is doing.
   }
 
   void invoke('v1_flash_window').catch(() => undefined);

@@ -164,6 +164,20 @@ pub fn v1_hide_notice(app: tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("notice") { let _ = window.hide(); }
 }
 
+/// True when the main window is minimized or hidden (e.g. in the tray), i.e. the
+/// user is not looking at it. `document.hasFocus()` only tells "unfocused", which
+/// also covers "another app is in front" — raising the window there would steal
+/// focus mid-task, so the DM raise path must gate on this real background state.
+#[tauri::command]
+pub fn v1_main_window_in_background(app: tauri::AppHandle) -> bool {
+    match app.get_webview_window("main") {
+        Some(window) => {
+            window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true)
+        }
+        None => false,
+    }
+}
+
 /// Opens the conversation behind a notice and brings the main window forward.
 #[tauri::command]
 pub fn v1_open_notice(app: tauri::AppHandle, payload: serde_json::Value) {

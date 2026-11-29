@@ -135,3 +135,9 @@ body {
 .notice-action-end {
   margin-left: auto;
 }
+/* Author display rules above otherwise beat the UA `[hidden]` rule, so
+   panel.hidden / head.hidden would have no visual effect. */
+.notice-panel[hidden],
+.notice-head[hidden] {
+  display: none;
+}

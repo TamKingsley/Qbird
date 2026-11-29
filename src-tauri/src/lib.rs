@@ -441,6 +441,7 @@ pub fn run() {
             notice::v1_resize_notice,
             notice::v1_hide_notice,
             notice::v1_open_notice,
+            notice::v1_main_window_in_background,
             app_state::v1_probe_peer
         ])
         .run(tauri::generate_context!())

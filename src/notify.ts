@@ -31,10 +31,12 @@ function fallbackName(entry: Notice): string {
 
 function scheduleHide(): void {
   if (hideTimer) window.clearTimeout(hideTimer);
-  // Hide the window but keep the buckets: the next message in the same session
-  // should restore the full grouped list, not start over.
+  // The batch ends when the window auto-hides: drop the buckets so the next
+  // message starts counting from 1 again instead of accumulating a stale total.
   hideTimer = window.setTimeout(() => {
     hideTimer = null;
+    buckets.clear();
+    expanded = false;
     if (panel) panel.hidden = true;
     void invoke('v1_hide_notice').catch(() => undefined);
   }, 8000);
