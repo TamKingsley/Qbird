@@ -60,18 +60,19 @@ export class MentionBanner {
       .filter((id): id is string => !!id);
     const state = mentionBannerState(ids, this.viewed);
     this.pending = state.pending;
+    const labelText = state.label ? t(state.label) : "";
     banner.hidden = state.pending.length === 0;
+    // textContent writes replace text nodes, which the subtree observer would see
+    // as new mutations; only write when the value actually changed.
     const label = banner.querySelector<HTMLElement>(".mention-banner-text");
-    if (label) label.textContent = state.label ? t(state.label) : "";
+    if (label && label.textContent !== labelText) label.textContent = labelText;
     const count = banner.querySelector<HTMLElement>(".mention-banner-count");
     if (count) {
-      count.textContent = state.count;
+      if (count.textContent !== state.count) count.textContent = state.count;
       count.hidden = !state.count;
     }
-    banner.setAttribute(
-      "aria-label",
-      state.pending.length ? `${t(state.label)}（${state.pending.length}）` : "",
-    );
+    const aria = state.pending.length ? `${labelText}（${state.pending.length}）` : "";
+    if (banner.getAttribute("aria-label") !== aria) banner.setAttribute("aria-label", aria);
   }
 
   /// Each activation consumes the earliest unviewed mention; the next one advances.
