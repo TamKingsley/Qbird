@@ -46,7 +46,7 @@ impl Identity {
 
     /// SHA-256 of the full DER SubjectPublicKeyInfo, lowercase hexadecimal.
     pub fn fingerprint(&self) -> String {
-        Sha256::digest(self.key.subject_public_key_info()).iter().map(|b| format!("{b:02x}")).collect()
+        fingerprint_of(&self.key)
     }
 
     /// The certificate may be renewed; the identity fingerprint is tied to its key.
@@ -59,6 +59,48 @@ impl Identity {
     pub fn private_key_der(&self) -> Zeroizing<Vec<u8>> {
         Zeroizing::new(self.key.serialize_der())
     }
+}
+
+fn fingerprint_of(key: &KeyPair) -> String {
+    Sha256::digest(key.subject_public_key_info()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Fingerprint of a serialized private key, without touching the disk. The user
+/// archive uses it to prove that the key inside the container is the one its
+/// manifest claims, so a swapped manifest cannot pass for a valid archive.
+pub fn fingerprint_of_der(der: &[u8]) -> IdentityResult<String> {
+    Ok(fingerprint_of(&KeyPair::try_from(der)?))
+}
+
+/// Re-protects an imported private key for the current Windows account and swaps
+/// it in place of `path`. The new file is written next to the old one first, so a
+/// failed write never leaves an unreadable identity behind.
+pub fn replace_from_der(path: &Path, der: &[u8]) -> IdentityResult<Identity> {
+    let key = KeyPair::try_from(der)?;
+    let protected = protect(key.serialized_der())?;
+    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid identity path"))?;
+    let temp = path.with_file_name(format!("{}.new", name.to_string_lossy()));
+    // A previous import may have been interrupted after writing the temporary file.
+    let _ = std::fs::remove_file(&temp);
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let write = file.write_all(MAGIC).and_then(|_| file.write_all(&protected)).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = write {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    // Windows cannot rename over an existing file, so the old identity goes first.
+    if path.exists() {
+        if let Err(error) = std::fs::remove_file(path) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error.into());
+        }
+    }
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    Ok(Identity { key })
 }
 
 #[cfg(windows)]

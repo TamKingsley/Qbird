@@ -1687,6 +1687,58 @@ impl Store {
 
     pub fn data_dir(&self) -> &Path { &self.data_dir }
 
+    /// Records the identity this database belongs to, once and never again. An
+    /// imported archive is checked against this value, so overwriting it on every
+    /// start would hide exactly the mismatch the check exists to catch.
+    pub fn record_self_fingerprint_once(&self, fingerprint: &str) -> Result<()> {
+        if !valid_fingerprint(fingerprint) { return Err(rusqlite::Error::InvalidQuery); }
+        self.connection.execute(
+            "INSERT INTO settings(key, value) VALUES ('self_fingerprint', ?1) ON CONFLICT(key) DO NOTHING",
+            [fingerprint],
+        )?;
+        Ok(())
+    }
+
+    /// Identity recorded when this database was first opened; `None` for databases
+    /// created before the archive feature.
+    pub fn recorded_self_fingerprint(&self) -> Result<Option<String>> {
+        Ok(self.get_setting("self_fingerprint")?.filter(|value| valid_fingerprint(value)))
+    }
+
+    /// True when the fingerprint belongs to any group this database knows about.
+    /// Groups are the only rows that bind an identity to history, so an archive
+    /// whose identity appears nowhere in them came from another machine and would
+    /// lose every group on import.
+    pub fn fingerprint_in_groups(&self, fingerprint: &str) -> Result<bool> {
+        if !valid_fingerprint(fingerprint) { return Err(rusqlite::Error::InvalidQuery); }
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM group_members WHERE member = ?1)
+                 OR EXISTS(SELECT 1 FROM groups WHERE owner = ?1)",
+            [fingerprint], |row| row.get(0),
+        )
+    }
+
+    pub fn group_count(&self) -> Result<u64> {
+        let count: i64 = self.connection.query_row("SELECT count(*) FROM groups", [], |row| row.get(0))?;
+        Ok(count.max(0) as u64)
+    }
+
+    /// Conversation and message totals for an archive manifest. Counting follows
+    /// `list_conversations`, so the number matches what the user sees.
+    pub fn archive_counts(&self, self_id: &str) -> Result<(u64, u64)> {
+        if !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
+        let messages: i64 = self.connection.query_row(
+            "SELECT (SELECT count(*) FROM direct_messages) + (SELECT count(*) FROM group_messages)
+                  + (SELECT count(*) FROM local_messages)", [], |row| row.get(0))?;
+        let conversations: i64 = self.connection.query_row(
+            "SELECT (SELECT count(*) FROM conversations WHERE hidden = 0)
+                  + (SELECT count(*) FROM direct_conversations WHERE hidden = 0)
+                  + (SELECT count(*) FROM groups g JOIN group_members gm ON gm.group_id = g.id
+                      WHERE gm.member = ?1 AND gm.active = 1 AND gm.hidden = 0)",
+            [self_id], |row| row.get(0))?;
+        Ok((messages.max(0) as u64, conversations.max(0) as u64))
+    }
+
     /// Direct access for maintenance tasks (backup path remapping); read-write.
     pub fn raw_connection(&self) -> &rusqlite::Connection { &self.connection }
 
@@ -1730,6 +1782,66 @@ impl Store {
         let result = self.restore_attached(overwrite, snapshot_path);
         let _ = self.connection.execute_batch("DETACH DATABASE src");
         result
+    }
+
+    /// Replaces the entire database with a snapshot, including `settings`,
+    /// `plugins` and cached peer avatars. Only the user-archive import uses this:
+    /// personalisation travels with the identity there, while the backup restore
+    /// deliberately keeps the local settings. A snapshot of the current database is
+    /// written first whenever it already holds user data.
+    pub fn replace_all_from(&mut self, snapshot: &Path, now: i64) -> Result<RestoreReport> {
+        let mut snapshot_path = None;
+        if self.has_user_data()? {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0);
+            let target = self.data_dir.join(format!("pre-import-{now}-{nanos}.db"));
+            let escaped_target = target.to_string_lossy().replace('\'', "''");
+            self.connection.execute_batch(&format!("VACUUM INTO '{escaped_target}'"))?;
+            snapshot_path = Some(target.to_string_lossy().to_string());
+        }
+        let escaped = snapshot.to_string_lossy().replace('\'', "''");
+        // Foreign keys stay off for the copy: every table is emptied first, so
+        // per-row order cannot satisfy the constraints anyway.
+        self.connection.execute_batch("PRAGMA foreign_keys = OFF")?;
+        self.connection.execute_batch(&format!("ATTACH DATABASE '{escaped}' AS src"))?;
+        let result = self.replace_attached(snapshot_path);
+        let _ = self.connection.execute_batch("DETACH DATABASE src");
+        let _ = self.connection.execute_batch("PRAGMA foreign_keys = ON");
+        self.address_revision.set(self.address_revision.get().wrapping_add(1));
+        result
+    }
+
+    fn has_user_data(&self) -> Result<bool> {
+        let count: i64 = self.connection.query_row(
+            "SELECT (SELECT count(*) FROM contacts) + (SELECT count(*) FROM groups)
+                  + (SELECT count(*) FROM direct_messages) + (SELECT count(*) FROM group_messages)
+                  + (SELECT count(*) FROM local_messages)",
+            [], |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    fn replace_attached(&self, snapshot_path: Option<String>) -> Result<RestoreReport> {
+        let tables = table_names(&self.connection, "main")?;
+        let source_tables = table_names(&self.connection, "src")?;
+        let tx = self.connection.unchecked_transaction()?;
+        let mut inserted = 0u64;
+        for table in &tables {
+            // Names come from sqlite_master; double quotes are still rejected so a
+            // quoted identifier can never break out of the statement.
+            if table.contains('"') { return Err(rusqlite::Error::InvalidQuery); }
+            tx.execute(&format!("DELETE FROM main.\"{table}\""), [])?;
+            if !source_tables.contains(table) { continue; }
+            let source_columns = table_columns(&tx, "src", table)?;
+            let main_columns = table_columns(&tx, "main", table)?;
+            let shared: Vec<String> = main_columns.into_iter().filter(|column| source_columns.contains(column)).collect();
+            if shared.is_empty() { continue; }
+            let list = shared.iter().map(|column| format!("\"{column}\"")).collect::<Vec<_>>().join(", ");
+            inserted += tx.execute(
+                &format!("INSERT INTO main.\"{table}\"({list}) SELECT {list} FROM src.\"{table}\""), [],
+            )? as u64;
+        }
+        tx.commit()?;
+        Ok(RestoreReport { mode: "overwrite".into(), inserted, skipped: 0, conflicts: 0, snapshot_path, restored_attachments: 0 })
     }
 
     fn restore_attached(&self, overwrite: bool, snapshot_path: Option<String>) -> Result<RestoreReport> {
@@ -4862,6 +4974,25 @@ fn directory_usage(dir: &Path) -> u64 {
         total
     }
     walk(dir, 0)
+}
+
+/// User tables of one schema, in the order sqlite_master reports them. Views,
+/// virtual tables and internals are skipped: the archive copy is row data only.
+fn table_names(connection: &Connection, schema: &str) -> Result<Vec<String>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT name FROM {schema}.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    ))?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    rows.collect()
+}
+
+/// Column names of one table, used to copy only the columns both sides share so a
+/// snapshot written by an older schema still imports.
+fn table_columns(connection: &Connection, schema: &str, table: &str) -> Result<Vec<String>> {
+    if table.contains('"') { return Err(rusqlite::Error::InvalidQuery); }
+    let mut statement = connection.prepare(&format!("PRAGMA {schema}.table_info(\"{table}\")"))?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+    rows.collect()
 }
 
 fn group_message_row(row: &rusqlite::Row<'_>) -> Result<GroupMessage> {

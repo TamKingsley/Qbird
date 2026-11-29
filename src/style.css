@@ -1044,7 +1044,7 @@ body.ws-open .shell{padding-right:var(--ws-width,420px)}
 .ob-steps li.current>span{color:#ffd9c4}
 .ob-steps li.done{color:rgba(255,246,238,.78)}
 .ob-brand-foot{margin:auto 0 0;font-size:11px;color:rgba(255,246,238,.55)}
-.ob-main{padding:38px 48px 26px;overflow:auto;background:var(--surface)}
+.ob-main{padding:38px 48px 58px;overflow:auto;background:var(--surface)}
 .ob-page{display:flex;flex-direction:column;min-height:100%}
 .ob-page h1{margin:6px 0 0;font-size:26px;letter-spacing:.01em}
 .ob-page .lede{margin:9px 0 0;max-width:540px;font-size:13px;line-height:1.75;color:var(--text-2)}
@@ -1198,6 +1198,21 @@ body.ws-open .shell{padding-right:var(--ws-width,420px)}
 .close-dialog-actions{display:flex;align-items:center;gap:10px;margin-top:18px;flex-wrap:wrap}
 .close-dialog-actions .outline{margin:0;padding:9px 14px}
 .close-dialog-actions .linkish{margin-left:auto;font-size:var(--fs-meta)}
+
+/* User archive: a returning user's secondary entry on the onboarding page and the
+   import preview dialog shared with Settings. */
+.ob-import{position:fixed;right:30px;bottom:12px;z-index:2;padding:3px 6px;border:0;border-radius:6px;background:var(--surface);color:var(--text-3);font-size:12px;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.ob-import:hover{color:var(--text-2)}
+.ua-dialog{width:min(460px,calc(100% - 40px));max-height:calc(100vh - 60px);overflow:auto}
+.ua-dialog>p{margin:0 0 10px}
+.ua-dialog label{display:block;margin-top:12px;font-size:var(--fs-meta);color:var(--text-2)}
+.ua-dialog input{width:100%}
+.ua-path{margin:6px 0 0;font-size:11px;color:var(--text-3);word-break:break-all}
+.ua-preview{display:grid;gap:6px;margin:14px 0 0;padding:12px 14px;border:1px dashed var(--line);border-radius:var(--r-md);background:var(--surface-warm);font-size:var(--fs-meta)}
+.ua-preview div{display:flex;justify-content:space-between;gap:12px}
+.ua-preview dt{color:var(--text-3)}
+.ua-preview dd{margin:0;font-weight:600;color:var(--text-1);word-break:break-all;text-align:right}
+.ua-notice{margin:12px 0 0;font-size:var(--fs-meta);color:var(--text-2);min-height:1em}
 
 
 /* ---------- contacts page ---------- */
