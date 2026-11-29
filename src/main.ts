@@ -1013,7 +1013,7 @@ function settingsView(): string {
   return `<section class="card settings-card">
     <span class="eyebrow">${t('settings.eyebrow')}</span><h2>${tab.label()}</h2>
     ${settingsTab === 'privacy' ? privacySettingsHtml() : settingsTab === 'backup' ? backupSettingsHtml() : settingsTab === 'workspace' ? workspaceSettingsHtml() : settingsTab === 'experimental' ? experimentalSettingsHtml() : settingsTab === 'debug' ? debugSettingsHtml() : generalSettingsHtml()}
-  </section>`;
+  </section>${uaDialogOpen ? userArchiveDialogHtml() : ''}`;
 }
 
 function generalSettingsHtml(): string {
@@ -1147,6 +1147,7 @@ function backupSettingsHtml(): string {
       <div class="probe-row"><button class="outline" data-action="backup-restore-merge" ${backupBusy || !backupPath ? 'disabled' : ''}>${t('pr.merge')}</button><button class="outline danger" data-action="backup-restore-overwrite" ${backupBusy || !backupPath ? 'disabled' : ''}>${t('pr.overwrite')}</button></div>
       <p id="backup-notice" role="status">${backupNotice}</p>
       <small>${t('pr.backupHint')}</small>
+      <p class="hint">${t('pr.noIdentityNotice')}</p>
     </div>
     <div class="probe-box"><h3>${t('导出会话')}</h3>
       <p>${t('按联系人（单聊/群聊/自聊）选择会话，导出全部聊天记录；每个会话分别生成加密的 .qchat 文件。')}</p>
@@ -1175,7 +1176,8 @@ function backupSettingsHtml(): string {
       <div class="probe-row"><button class="outline" data-action="import-chat-archive" ${chatArchiveBusy ? 'disabled' : ''}>${t('pr.importArchive')}</button></div>
       <p id="chat-archive-import-notice" role="status">${chatArchiveNotice}</p>
       <small>${t('pr.archiveHint')}</small>
-    </div>`;
+    </div>
+    ${userArchiveSettingsHtml()}`;
 }
 
 function privacySettingsHtml(): string {
@@ -1633,6 +1635,141 @@ async function restoreBackup(overwrite: boolean): Promise<void> {
   finally { backupBusy = false; if (page === 'settings') render(); }
 }
 
+/* ---------- user archive: identity and data migration ---------- */
+
+type UserArchiveManifest = {
+  format: number; exported_at: number; fingerprint: string; qbird_id: string;
+  nickname: string; username: string; message_count: number; conversation_count: number;
+  attachment_count: number; sticker_count: number; include_chat: boolean;
+};
+
+let uaDialogOpen = false;
+let uaPath = '';
+let uaPassword = '';
+let uaManifest: UserArchiveManifest | null = null;
+let uaBusy = false;
+let uaNotice = '';
+let uaExportNotice = '';
+
+function userArchiveDialogHtml(): string {
+  const preview = uaManifest;
+  const rows = preview ? `<dl class="ua-preview">
+      <div><dt>${t('ua.qbid')}</dt><dd>${escapeText(preview.qbird_id)}</dd></div>
+      <div><dt>${t('ua.fingerprint')}</dt><dd>${escapeText(preview.fingerprint.slice(0, 8).toUpperCase())}</dd></div>
+      <div><dt>${t('ua.nickname')}</dt><dd>${escapeText(preview.nickname)}${preview.username ? ` · @${escapeText(preview.username)}` : ''}</dd></div>
+      <div><dt>${t('ua.conversations')}</dt><dd>${preview.conversation_count}${preview.include_chat ? ` · ${t('ua.messages', { n: preview.message_count })}` : ''}</dd></div>
+      <div><dt>${t('ua.exportedAt')}</dt><dd>${new Date(preview.exported_at * 1000).toLocaleString()}</dd></div>
+    </dl>` : '';
+  return `<div class="close-dialog-backdrop">
+    <section class="close-dialog ua-dialog" role="dialog" aria-modal="true" aria-labelledby="ua-title">
+      <span class="eyebrow">${t('ua.eyebrow')}</span>
+      <h2 id="ua-title">${t('ua.title')}</h2>
+      <p>${t('ua.intro')}</p>
+      <p class="hint">${t('ua.hint')}</p>
+      <div class="probe-row"><button class="outline" data-action="ua-pick" ${uaBusy ? 'disabled' : ''}>${uaPath ? t('ua.changeFile') : t('ua.pickFile')}</button></div>
+      <p class="ua-path">${uaPath ? escapeText(uaPath) : t('ua.noFile')}</p>
+      <label for="ua-password">${t('ua.password')}</label>
+      <input id="ua-password" type="password" maxlength="256" autocomplete="off" spellcheck="false" value="${escapeText(uaPassword)}">
+      <div class="probe-row"><button class="outline" data-action="ua-verify" ${uaBusy || !uaPath ? 'disabled' : ''}>${t('ua.verify')}</button></div>
+      ${rows}
+      <p class="ua-notice" role="status">${escapeText(uaNotice)}</p>
+      <small>${t('ua.warning')}</small>
+      <div class="close-dialog-actions">
+        <button class="outline" data-action="ua-close">${t('取消')}</button>
+        <button class="outline danger" data-action="ua-import" ${uaBusy || !preview ? 'disabled' : ''}>${t('ua.import')}</button>
+      </div>
+    </section>
+  </div>`;
+}
+
+function userArchiveSettingsHtml(): string {
+  return `<div class="probe-box"><h3>${t('ua.section')}</h3>
+      <p>${t('ua.sectionIntro')}</p>
+      <label for="ua-export-password">${t('ua.password')}</label>
+      <input id="ua-export-password" type="password" maxlength="256" autocomplete="new-password">
+      <p><label><input id="ua-include-chat" type="checkbox" checked> ${t('pr.includeChat')}</label></p>
+      <div class="probe-row"><button class="outline" data-action="ua-export" ${uaBusy ? 'disabled' : ''}>${t('ua.export')}</button><button class="outline" data-action="ua-open" ${uaBusy ? 'disabled' : ''}>${t('ua.importEntry')}</button></div>
+      <p id="ua-export-notice" role="status">${escapeText(uaExportNotice)}</p>
+      <small>${t('ua.sectionHint')}</small>
+    </div>`;
+}
+
+function openUserArchiveDialog(): void {
+  uaDialogOpen = true;
+  uaNotice = '';
+  uaManifest = null;
+  uaPassword = '';
+  uaPath = '';
+  render();
+}
+
+async function pickUserArchive(): Promise<void> {
+  if (!isTauri() || uaBusy) return;
+  const picked = await openFileDialog({
+    title: t('ua.pickTitle'),
+    multiple: false,
+    filters: [{ name: t('ua.fileFilter'), extensions: ['quser'] }],
+  }).catch(() => null);
+  if (!picked || Array.isArray(picked)) return;
+  // The previous preview belonged to the previous file, so it must not stay visible.
+  uaPath = picked;
+  uaManifest = null;
+  uaNotice = '';
+  render();
+}
+
+async function verifyUserArchive(): Promise<void> {
+  if (!isTauri() || uaBusy || !uaPath) return;
+  if (uaPassword.length < 8) { uaNotice = t('ua.passwordShort'); render(); return; }
+  uaBusy = true; uaNotice = t('ua.verifying'); uaManifest = null;
+  render();
+  try {
+    uaManifest = await invoke<UserArchiveManifest>('v1_inspect_user_archive', { password: uaPassword, path: uaPath });
+    uaNotice = t('ua.verified');
+  } catch (error) { uaManifest = null; uaNotice = trError(error, t('ua.verifyFailed')); }
+  finally { uaBusy = false; render(); }
+}
+
+async function importUserArchive(): Promise<void> {
+  if (!isTauri() || uaBusy || !uaManifest) return;
+  if (!window.confirm(t('ua.confirm', { name: uaManifest.nickname, id: uaManifest.qbird_id }))) return;
+  uaBusy = true;
+  uaNotice = t('ua.importing');
+  render();
+  try {
+    await invoke('v1_import_user_archive', { password: uaPassword, path: uaPath });
+    // The backend restarts the app so the restored identity takes effect; the reply
+    // usually arrives just before the process goes away.
+    uaNotice = t('ua.restarting');
+  } catch (error) {
+    uaBusy = false;
+    uaNotice = trError(error, t('ua.importFailed'));
+  }
+  render();
+}
+
+async function exportUserArchive(): Promise<void> {
+  if (!isTauri() || uaBusy) return;
+  const password = app.querySelector<HTMLInputElement>('#ua-export-password')?.value ?? '';
+  if (password.length < 8) { uaExportNotice = t('ua.passwordShort'); if (page === 'settings') render(); return; }
+  const includeChat = app.querySelector<HTMLInputElement>('#ua-include-chat')?.checked ?? true;
+  const date = new Date();
+  const stamp = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`;
+  const target = await saveFileDialog({
+    title: t('ua.exportTitle'),
+    defaultPath: `qbird-user-${stamp}.quser`,
+    filters: [{ name: t('ua.fileFilter'), extensions: ['quser'] }],
+  }).catch(() => null);
+  if (!target) return;
+  uaBusy = true; uaExportNotice = t('ua.exporting');
+  if (page === 'settings') render();
+  try {
+    const manifest = await invoke<UserArchiveManifest>('v1_export_user_archive', { password, path: target, includeChat });
+    uaExportNotice = t('ua.exported', { id: manifest.qbird_id, n: manifest.conversation_count });
+  } catch (error) { uaExportNotice = trError(error, t('ua.exportFailed')); }
+  finally { uaBusy = false; if (page === 'settings') render(); }
+}
+
 function shortId(value: string): string {
   const upper = (value || '').toUpperCase();
   return upper.length >= 8 ? `QB-${upper.slice(0, 4)}-${upper.slice(4, 8)}` : 'QB-0000-0000';
@@ -1729,6 +1866,8 @@ function onboardingView(): string {
           <button class="ob-primary" data-action="ob-finish" ${onboardingBusy ? 'disabled' : ''}>${onboardingBusy ? t('ob.finishing') : t('ob.finish')}</button></div>
       </div>`}
     </div>
+    <button class="ob-import" data-action="ua-open">${t('ua.entry')}</button>
+    ${uaDialogOpen ? userArchiveDialogHtml() : ''}
   </div>`;
 }
 
@@ -3494,6 +3633,7 @@ app.addEventListener('input', (event) => {
   if (target.id === 'group-search-member') { groupChat.searchDraft('member', target.value); return; }
   if (target.id === 'group-search-category') { groupChat.searchDraft('category', target.value); return; }
   if (target.id === 'backup-password') { backupPassword = target.value; return; }
+  if (target.id === 'ua-password') { uaPassword = target.value; return; }
   if (target.id === 'contact-search') { contactQuery = target.value; void refreshContacts(); return; }
   if (target.id === 'lan-search') { lanQuery = target.value; paintLanPeopleList(app.querySelector<HTMLUListElement>('#lan-list')); return; }
   if (target.id === 'ob-nickname') { onboardingDraft.nickname = target.value; paintOnboardingAvatar(); return; }
@@ -3683,6 +3823,12 @@ app.addEventListener('click', (event) => {
   if (action?.dataset.action === 'backup-inspect') { void inspectBackup(); return; }
   if (action?.dataset.action === 'backup-restore-merge') { void restoreBackup(false); return; }
   if (action?.dataset.action === 'backup-restore-overwrite') { void restoreBackup(true); return; }
+  if (action?.dataset.action === 'ua-open') { openUserArchiveDialog(); return; }
+  if (action?.dataset.action === 'ua-close') { uaDialogOpen = false; uaNotice = ''; render(); return; }
+  if (action?.dataset.action === 'ua-pick') { void pickUserArchive(); return; }
+  if (action?.dataset.action === 'ua-verify') { void verifyUserArchive(); return; }
+  if (action?.dataset.action === 'ua-import') { void importUserArchive(); return; }
+  if (action?.dataset.action === 'ua-export') { void exportUserArchive(); return; }
   if (action?.dataset.action === 'save-profile') { void saveProfile(); return; }
   if (action?.dataset.action === 'save-composer') { void saveComposer(); return; }
   if (action?.dataset.action === 'save-listen-port') { void saveListenPort(); return; }
