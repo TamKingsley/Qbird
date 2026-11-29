@@ -1,0 +1,325 @@
+/* Standalone chat-records window (records.html).
+   Lives in its own file so UI fixes to this one window never force a full
+   reformat of the large shared style.css. These rules intentionally override
+   the legacy .records-* block in style.css. */
+
+.records-window {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: #f7f2ec;
+  color: #3d342a;
+}
+
+.records-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid #e4d9cc;
+  user-select: none;
+}
+
+.records-titlebar strong {
+  font-size: 14px;
+}
+
+.records-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #8b7b6a;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.records-close:hover {
+  background: #ece2d5;
+  color: #3d342a;
+}
+
+/* Toolbar: every control shares one height so the row reads as a single band. */
+.records-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #e4d9cc;
+}
+
+.records-toolbar input[type="search"] {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #d8cbbd;
+  border-radius: 8px;
+  background: #fffdf9;
+  color: inherit;
+}
+
+/* Tabs, the query button and outline buttons all share the same box, and the
+   global .outline margin-top is reset so nothing sits off-centre. */
+.records-tab,
+.records-toolbar .outline,
+.records-query {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 34px;
+  margin: 0;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.records-tab {
+  background: transparent;
+  color: #8b7d6b;
+}
+
+.records-tab:hover {
+  background: #efe7db;
+}
+
+.records-tab.active {
+  background: #e9dcc9;
+  color: #3d342a;
+  font-weight: 600;
+}
+
+.records-query {
+  border-color: #b98a6d;
+  background: #b98a6d;
+  color: #fff;
+  font-weight: 600;
+}
+
+.records-query:hover {
+  border-color: #a97a5d;
+  background: #a97a5d;
+}
+
+.records-select-all {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  height: 34px;
+  padding: 0 2px;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.records-select-all input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+
+.records-toolbar .outline {
+  border-color: #d8cbbd;
+  background: #fffdf9;
+  color: #6d5d4b;
+}
+
+.records-toolbar .outline:hover:not(:disabled) {
+  background: #f4ece2;
+}
+
+.records-toolbar .danger {
+  border-color: #e0b6a8;
+  background: transparent;
+  color: #b3402a;
+}
+
+.records-toolbar .danger:hover:not(:disabled) {
+  background: #f7e6e0;
+}
+
+/* Date row: previously unstyled, so labels wrapped and the hint overflowed. */
+.records-date-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #e4d9cc;
+  background: #faf6f0;
+}
+
+.records-date-filter label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #6d5d4b;
+  white-space: nowrap;
+}
+
+.records-date-filter input[type="date"] {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid #d8cbbd;
+  border-radius: 8px;
+  background: #fffdf9;
+  color: inherit;
+  font: inherit;
+}
+
+.records-date-filter small {
+  flex: 1 1 100%;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #9a8c7e;
+}
+
+.records-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 14px;
+}
+
+.records-empty {
+  text-align: center;
+  color: #8b7b6a;
+  padding: 32px 0;
+}
+
+.records-error {
+  color: #b3402a;
+}
+
+.records-row {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.records-row:hover {
+  background: #efe7db;
+}
+
+.records-row.selected {
+  background: #e9dcc9;
+}
+
+.records-meta {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 170px;
+}
+
+.records-meta b {
+  font-size: 13px;
+}
+
+.records-meta time {
+  font-size: 12px;
+  color: #8b7b6a;
+}
+
+.records-body {
+  font-size: 13px;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.records-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 8px 14px;
+  font-size: 12px;
+  color: #6d5d4b;
+}
+
+.records-pagination .outline {
+  height: 28px;
+  margin: 0;
+  padding: 0 12px;
+  border: 1px solid #d8cbbd;
+  border-radius: 8px;
+  background: #fffdf9;
+  color: #6d5d4b;
+}
+
+.records-export {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid #e4d9cc;
+  background: #faf6f0;
+}
+
+.records-export > input {
+  width: min(100%, 360px);
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid #d8cbbd;
+  border-radius: 8px;
+  background: #fffdf9;
+  color: inherit;
+}
+
+.records-export-options,
+.records-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.records-export-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.records-export-actions .outline {
+  height: 30px;
+  margin: 0;
+  padding: 0 12px;
+  border: 1px solid #d8cbbd;
+  border-radius: 8px;
+  background: #fffdf9;
+  color: #a35d42;
+}
+
+.records-export-actions .outline:hover:not(:disabled) {
+  background: #f4ece2;
+}
+
+.records-export p {
+  margin: 0;
+  min-height: 1.2em;
+  font-size: 12px;
+  color: #6d5d4b;
+  overflow-wrap: anywhere;
+}
+
+.records-foot {
+  padding: 8px 14px;
+  border-top: 1px solid #e4d9cc;
+  font-size: 12px;
+  color: #8b7b6a;
+}

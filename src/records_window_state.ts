@@ -31,3 +31,26 @@ export function historyDateRange(from: string, to: string): HistoryDateRange {
     || (since !== null && until !== null && since > until);
   return { since: invalid ? null : since, until: invalid ? null : until, invalid };
 }
+
+/// Formats a local calendar day the way an `<input type="date">` expects it.
+/// The records window opens on today, so this also seeds the default filter.
+export function todayValue(now: Date = new Date()): string {
+  const pad = (n: number) => `${n}`.padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+export type ConversationHandle =
+  | { kind: "self" | "direct" | "group"; target: string }
+  | { kind: null; target: "" };
+
+/// Normalises the conversation handle from the window URL. The storage layer
+/// keys the self conversation off the literal "self" target and rejects an
+/// empty id, so self must never carry the `id` parameter. Invalid kinds are
+/// reported as null so the caller can fail instead of firing a broken IPC.
+export function normalizeConversation(
+  kind: string | null,
+  id: string | null,
+): ConversationHandle {
+  if (kind !== "self" && kind !== "direct" && kind !== "group") return { kind: null, target: "" };
+  return { kind, target: kind === "self" ? "self" : (id ?? "") };
+}
