@@ -700,6 +700,25 @@ pub fn v1_set_chat_display(state: tauri::State<'_, AppState>, show_seconds: bool
     Ok(ChatDisplaySettings { show_seconds })
 }
 
+/// Interface preferences (sidebar layout, member-name display) reuse the small
+/// key/value settings table, so they survive a restart without a migration. The
+/// `ui_` prefix is enforced here so these commands can never rewrite feature
+/// flags such as `chat_show_seconds`; storage still caps key/value length.
+#[tauri::command]
+pub fn v1_ui_pref(state: tauri::State<'_, AppState>, key: String) -> Result<Option<String>, String> {
+    if !key.starts_with("ui_") { return Err("界面偏好键名不合法".to_owned()); }
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    store.get_setting(&key).map_err(|_| "无法读取界面偏好".to_owned())
+}
+
+#[tauri::command]
+pub fn v1_set_ui_pref(state: tauri::State<'_, AppState>, key: String, value: Option<String>) -> Result<(), String> {
+    if !key.starts_with("ui_") { return Err("界面偏好键名不合法".to_owned()); }
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    store.set_setting(&key, value.as_deref()).map_err(|_| "无法保存界面偏好".to_owned())?;
+    Ok(())
+}
+
 /// Exportable conversations for the archive wizard: self, verified direct
 /// contacts and active groups.
 #[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]

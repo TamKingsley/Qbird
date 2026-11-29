@@ -7,7 +7,8 @@ import { recallItems, showContextMenu } from './context_menu';
 import { workspace, type LoadedTab } from './workspace';
 import { linkifiedText } from './linkify';
 import { t, trError } from './i18n';
-import { formatStamp } from './chat_prefs';
+import { formatStamp, readUiPref, writeUiPref } from './chat_prefs';
+import { clampSideWidth, parseSidePanel, serializeSidePanel, SIDE_PANEL_DEFAULT_WIDTH } from './side_panel';
 import { loadUntilFound } from './search_navigation';
 import { groupedMessage, invalidatePeerAvatars, messageAvatar } from './message_avatar';
 import { confirmGroupExit, groupExitCommand } from './group_exit';
@@ -43,6 +44,14 @@ export class GroupChat {
   private owner = '';
   private isOwner = false;
   private dissolved = false;
+  /// Right-hand sidebar: the collapsed flag and the width persist in
+  /// `ui_group_side`, so a restart restores the layout the user left behind.
+  private sideOpen = true;
+  private sideWidth = SIDE_PANEL_DEFAULT_WIDTH;
+  private sidePrefsLoaded = false;
+  private noticeExpanded = false;
+  private noticeOverflows = false;
+  private memberFilter = '';
   notice = '';
   noticeOpen = false;
   private self = '';
@@ -55,7 +64,6 @@ export class GroupChat {
   private generation = 0;
   private drafts = new Map<string, string>();
   private refreshBefore: Cursor | null = null;
-  private membersOpen = false;
   private hideNames = false;
   private quoted: Quoted | null = null;
   private mentionQuery: string | null = null;
@@ -85,12 +93,49 @@ export class GroupChat {
   /// What clicking a file card does; the workspace previews it or the system app opens it.
   fileOpenMode: 'workspace' | 'system' = 'workspace';
 
-  constructor(private root: HTMLElement, private onChange: () => void, private selfName: () => string = () => '') {}
+  constructor(private root: HTMLElement, private onChange: () => void, private selfName: () => string = () => '') {
+    // Both listeners are delegated: `view()` rebuilds the whole section on
+    // every render, so per-node handlers would be dropped on the next tick.
+    this.root.addEventListener('input', (event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.id !== 'group-member-filter') return;
+      this.memberFilter = (target as HTMLInputElement).value;
+      this.paintMembers();
+    });
+    this.root.addEventListener('pointerdown', (event) => this.startSideResize(event));
+  }
+
+  /// Drag the sidebar's left edge to resize; the width is clamped and saved once
+  /// the pointer is released, not on every move.
+  private startSideResize(event: PointerEvent): void {
+    const handle = event.target as HTMLElement | null;
+    if (!handle?.classList.contains('side-resizer') || !this.sideOpen) return;
+    const side = this.root.querySelector<HTMLElement>('#group-side');
+    if (!side) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = this.sideWidth;
+    handle.setPointerCapture(event.pointerId);
+    const move = (moveEvent: PointerEvent) => {
+      this.sideWidth = clampSideWidth(startWidth + (startX - moveEvent.clientX));
+      side.style.setProperty('--side-width', `${this.sideWidth}px`);
+    };
+    const finish = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', finish);
+      handle.removeEventListener('pointercancel', finish);
+      void writeUiPref(GROUP_SIDE_PREF, serializeSidePanel({ open: this.sideOpen, width: this.sideWidth }));
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', finish);
+    handle.addEventListener('pointercancel', finish);
+  }
 
   view(): string {
-    return `<section class="self-chat" aria-label="${t('群聊')}">
-      <header class="chat-header"><div class="chat-identity"><span class="chat-avatar" id="group-avatar">${t('群')}</span><div><strong id="group-name"></strong><small id="group-subtitle">${t('群聊')}</small></div></div><div class="group-actions"><button class="outline" id="group-avatar-button" data-action="choose-group-avatar" hidden>${t('群头像')}</button><button class="outline" id="group-avatar-remove" data-action="clear-group-avatar" hidden>${t('移除头像')}</button><button class="outline chat-more" data-action="chat-menu" data-kind="group" aria-label="${t('会话菜单')}" title="${t('会话菜单')}">⋯</button><button class="outline" data-action="toggle-group-search">${t('搜索')}</button><button class="outline" data-action="toggle-group-members">${t('成员')}</button><button class="outline" id="group-leave" data-action="leave-group" ${this.readOnly ? 'hidden' : ''}>${this.isOwner ? t('解散群聊') : t('退出群聊')}</button></div></header>
-      <div class="group-notice-bar" id="group-notice-bar" hidden><span class="notice-tag">${t('公告')}</span><span class="notice-text" id="group-notice-text"></span><button class="outline" data-action="group-notice-edit"></button></div>
+    const sideLabel = this.sideOpen ? t('收起群信息') : t('展开群信息');
+    return `<section class="self-chat has-info" aria-label="${t('群聊')}">
+      <div class="chat-main">
+      <header class="chat-header"><div class="chat-identity"><span class="chat-avatar" id="group-avatar">${t('群')}</span><div><strong id="group-name"></strong><small id="group-subtitle">${t('群聊')}</small></div></div><div class="group-actions"><button class="outline" id="group-avatar-button" data-action="choose-group-avatar" hidden>${t('群头像')}</button><button class="outline" id="group-avatar-remove" data-action="clear-group-avatar" hidden>${t('移除头像')}</button><button class="outline chat-more" data-action="chat-menu" data-kind="group" aria-label="${t('会话菜单')}" title="${t('会话菜单')}">⋯</button><button class="outline" data-action="toggle-group-search">${t('搜索')}</button><button class="outline" id="group-leave" data-action="leave-group" ${this.readOnly ? 'hidden' : ''}>${this.isOwner ? t('解散群聊') : t('退出群聊')}</button></div></header>
       <div class="group-notice-editor" id="group-notice-editor" hidden><label for="group-notice-input">${t('群公告')}</label><textarea id="group-notice-input" rows="4" maxlength="2048" placeholder="${t('写下群公告，所有成员都会看到')}"></textarea><p id="group-notice-status" role="status"></p><div class="notice-actions"><button class="outline" data-action="group-notice-save">${t('保存')}</button><button class="outline danger" data-action="group-notice-clear">${t('清除公告')}</button><button class="outline" data-action="group-notice-close">${t('关闭')}</button></div></div>
       <div class="group-search" id="group-search" hidden>
         <div class="search-row">
@@ -103,7 +148,7 @@ export class GroupChat {
         <p id="group-search-status" role="status"></p>
         <ul id="group-search-results" class="search-results"></ul>
       </div>
-      <div class="chat-history" id="group-history" aria-label="${t('群聊记录')}"><div class="group-members" id="group-members" hidden></div><button class="load-older" data-action="group-older" hidden>${t('加载更早消息')}</button><div id="group-offers" class="direct-offers" hidden></div><div id="group-messages"></div></div>
+      <div class="chat-history" id="group-history" aria-label="${t('群聊记录')}"><button class="load-older" data-action="group-older" hidden>${t('加载更早消息')}</button><div id="group-offers" class="direct-offers" hidden></div><div id="group-messages"></div></div>
       <p class="readonly-note" id="group-readonly-note" ${this.readOnly ? '' : 'hidden'}>${this.dissolved ? t('这个群已解散（无效群），只能查看历史记录；记录会一直保留，除非主动删除。') : t('你已退出这个群，只能查看历史记录；记录会一直保留，除非主动删除。')}</p>
       <div class="chat-compose" ${this.readOnly ? 'hidden' : ''}>
         <div class="reply-bar" id="reply-bar" hidden><span id="reply-bar-text"></span><button class="outline" data-action="group-cancel-reply">${t('取消引用')}</button></div>
@@ -115,12 +160,30 @@ export class GroupChat {
         <p id="group-file-status" role="status"></p>
         <p id="group-error" role="status"></p>
       </div>
+      </div>
+      <aside class="chat-side${this.sideOpen ? '' : ' collapsed'}" id="group-side" style="--side-width:${this.sideWidth}px" aria-label="${t('群信息')}">
+        <button class="side-handle" data-action="toggle-group-side" aria-label="${sideLabel}" title="${sideLabel}">${this.sideOpen ? '‹' : '›'}</button>
+        <div class="side-resizer" aria-hidden="true"></div>
+        <div class="side-body">
+          <section class="side-card">
+            <div class="side-card-head"><span>${t('群公告')}</span><button class="linkish" data-action="group-notice-edit" hidden>${t('编辑')}</button></div>
+            <p class="side-notice" id="group-notice-text"></p>
+            <button class="linkish side-more" id="group-notice-more" data-action="toggle-notice-more" hidden></button>
+          </section>
+          <section class="side-card">
+            <div class="side-card-head"><span>${t('群成员')}</span><b class="side-count" id="group-member-count"></b></div>
+            <input class="side-search" id="group-member-filter" type="search" maxlength="64" placeholder="${t('搜索成员')}" aria-label="${t('搜索成员')}" value="${escapeHtml(this.memberFilter)}">
+            <div class="group-members" id="group-members"></div>
+          </section>
+        </div>
+      </aside>
     </section>`;
   }
 
   clear(): void {
     if (this.groupId) invalidatePeerAvatars();
-    this.groupId = ''; this.readOnly = false; this.generation++; this.membersOpen = false; this.notice = ''; this.noticeOpen = false; this.quoted = null;
+    this.groupId = ''; this.readOnly = false; this.generation++; this.notice = ''; this.noticeOpen = false; this.quoted = null;
+    this.noticeExpanded = false; this.noticeOverflows = false; this.memberFilter = '';
     this.setGroupAvatar(null);
     this.thumbs.clear(); this.thumbPending.clear(); this.offers = [];
     this.staged = []; this.paintStaging();
@@ -149,10 +212,12 @@ export class GroupChat {
     this.readOnly = readOnly;
     this.dissolved = dissolved;
     this.groupId = groupId; this.name = name; this.messages = []; this.hasOlder = false;
-    this.refreshBefore = null; this.loading = false; this.membersOpen = false; this.noticeOpen = false;
+    this.refreshBefore = null; this.loading = false; this.noticeOpen = false;
+    this.noticeExpanded = false; this.noticeOverflows = false; this.memberFilter = '';
     this.quoted = null; this.mentionQuery = null; this.mentioned.clear(); this.closeSearch();
     this.onChange();
     if (!this.self) { try { this.self = await invoke<string>('identity_fingerprint'); } catch { this.self = ''; } }
+    await this.loadSidePrefs();
     await Promise.all([this.load(false, true), this.loadMembers(), this.loadAvatar(), this.loadOffers()]);
     void this.loadNotice();
   }
@@ -547,19 +612,73 @@ export class GroupChat {
     } catch (error) { if (generation === this.generation) this.status('#group-error', trError(error, t('无法转让群主'))); }
   }
 
-  toggleMembers(): void { this.membersOpen = !this.membersOpen; this.paintMembers(); }
+  /// The header used to carry a 成员 button that toggled an inline panel; the
+  /// sidebar now owns that content, so the entry point moves to the same handle.
+  toggleMembers(): void { this.toggleSide(); }
+
+  toggleSide(): void {
+    this.sideOpen = !this.sideOpen;
+    this.applySide();
+    void writeUiPref(GROUP_SIDE_PREF, serializeSidePanel({ open: this.sideOpen, width: this.sideWidth }));
+  }
+
+  toggleNoticeExpanded(): void {
+    this.noticeExpanded = !this.noticeExpanded;
+    this.paintNotice();
+  }
+
+  get sideVisible(): boolean { return this.sideOpen; }
+
+  /// Reflects the in-memory sidebar state onto the DOM. Called after every
+  /// re-render because `view()` rebuilds the whole section.
+  private applySide(): void {
+    const side = this.root.querySelector<HTMLElement>('#group-side');
+    if (!side) return;
+    side.classList.toggle('collapsed', !this.sideOpen);
+    side.style.setProperty('--side-width', `${this.sideWidth}px`);
+    const handle = side.querySelector<HTMLButtonElement>('.side-handle');
+    if (handle) {
+      const label = this.sideOpen ? t('收起群信息') : t('展开群信息');
+      handle.textContent = this.sideOpen ? '‹' : '›';
+      handle.setAttribute('aria-label', label);
+      handle.title = label;
+    }
+    this.paintNotice();
+  }
+
+  private async loadSidePrefs(): Promise<void> {
+    if (this.sidePrefsLoaded) return;
+    this.sidePrefsLoaded = true;
+    const prefs = parseSidePanel(await readUiPref(GROUP_SIDE_PREF));
+    this.sideOpen = prefs.open;
+    this.sideWidth = prefs.width;
+    this.applySide();
+  }
 
   toggleNoticeEditor(): void { this.noticeOpen = !this.noticeOpen; this.paintNotice(); }
 
+  /// The notice is read from the sidebar card; the editor stays a full-width
+  /// strip above the history because it is a form, not a read view.
   private paintNotice(): void {
-    const bar = this.root.querySelector<HTMLElement>('#group-notice-bar');
-    if (bar) {
-      bar.hidden = (!this.notice && !this.noticeOpen);
-      const text = bar.querySelector<HTMLElement>('#group-notice-text');
-      if (text) text.textContent = this.notice || t('暂无公告');
-      const edit = bar.querySelector<HTMLButtonElement>('button[data-action="group-notice-edit"]');
-      if (edit) edit.textContent = this.isOwner ? t('编辑') : t('查看');
+    const text = this.root.querySelector<HTMLElement>('#group-notice-text');
+    if (text) {
+      text.textContent = this.notice || t('暂无公告');
+      text.classList.toggle('expanded', this.noticeExpanded);
+      text.classList.toggle('empty', !this.notice);
+      // Measured only while clamped and visible: an expanded block always fits
+      // its own box, and a collapsed sidebar reports zero for both values, so
+      // the cached result is what keeps the collapse control on screen.
+      if (this.notice && !this.noticeExpanded && text.clientHeight > 0) {
+        this.noticeOverflows = text.scrollHeight - text.clientHeight > 1;
+      }
     }
+    const more = this.root.querySelector<HTMLButtonElement>('#group-notice-more');
+    if (more) {
+      more.hidden = !this.notice || !this.noticeOverflows;
+      more.textContent = this.noticeExpanded ? t('收起') : t('展开');
+    }
+    const edit = this.root.querySelector<HTMLButtonElement>('button[data-action="group-notice-edit"]');
+    if (edit) edit.hidden = !this.isOwner || this.readOnly;
     const editor = this.root.querySelector<HTMLElement>('#group-notice-editor');
     if (editor) {
       editor.hidden = !this.noticeOpen;
@@ -730,47 +849,58 @@ export class GroupChat {
     }
   }
 
+  /// The sidebar card is the only member list now: avatar, name, owner badge and
+  /// a head count, filtered locally by display name.
   private paintMembers(): void {
     const box = this.root.querySelector<HTMLElement>('#group-members');
+    const count = this.root.querySelector<HTMLElement>('#group-member-count');
+    const active = this.members.filter(member => member.active);
+    if (count) count.textContent = `${active.length}/${MAX_GROUP_MEMBERS}`;
     if (!box) return;
-    box.hidden = !this.membersOpen;
-    if (!this.membersOpen) return;
     box.replaceChildren();
-    const heading = document.createElement('p'); heading.className = 'group-members-title';
-    heading.textContent = `${t('群成员（')}${this.members.filter(member => member.active).length}）`;
-    box.append(heading);
-    for (const member of this.members) {
-      if (!member.active) continue;
+    const query = this.memberFilter.trim().toLowerCase();
+    const visible = query ? active.filter(member => member.display_name.toLowerCase().includes(query)) : active;
+    if (!visible.length) {
+      const empty = document.createElement('p');
+      empty.className = 'side-empty';
+      empty.textContent = query ? t('没有匹配的成员') : t('暂无成员');
+      box.append(empty);
+    }
+    for (const member of visible) {
       const row = document.createElement('div'); row.className = 'group-member-row';
+      const avatar = messageAvatar(member.member, member.display_name);
+      avatar.classList.add('side-member-avatar');
       const name = document.createElement('span');
-      name.textContent = `${member.display_name}${member.role === 'owner' ? t(' · 群主') : ''}${member.member === this.self ? t(' · 我') : ''}`;
-      const joined = document.createElement('small');
-      joined.className = 'file-meta';
-      joined.textContent = member.joined_at > 0 ? `${formatJoined(member.joined_at)}${t('进群')}` : t('进群时间未知');
-      row.append(name, joined);
+      name.className = 'side-member-name';
+      name.textContent = member.member === this.self ? `${member.display_name}${t(' · 我')}` : member.display_name;
+      row.append(avatar, name);
+      if (member.role === 'owner') {
+        const badge = document.createElement('small'); badge.className = 'side-badge'; badge.textContent = t('群主');
+        row.append(badge);
+      }
       if (this.isOwner && member.role !== 'owner') {
         const transfer = document.createElement('button');
-        transfer.className = 'outline'; transfer.textContent = t('转让群主');
+        transfer.className = 'linkish'; transfer.textContent = t('转让群主');
         transfer.dataset.action = 'group-transfer-owner'; transfer.dataset.member = member.member;
         const remove = document.createElement('button');
-        remove.className = 'outline'; remove.textContent = t('移除');
+        remove.className = 'linkish'; remove.textContent = t('移除');
         remove.dataset.action = 'remove-group-member'; remove.dataset.member = member.member;
         row.append(transfer, remove);
       }
       box.append(row);
     }
-    this.paintAddMember(box);
+    // Inviting is a browse action; hiding it while filtering keeps the results list honest.
+    if (!query) this.paintAddMember(box, new Set(active.map(member => member.member)));
     if (this.isOwner) {
       const danger = document.createElement('button');
-      danger.className = 'outline danger'; danger.textContent = t('解散群聊');
+      danger.className = 'outline danger side-dissolve'; danger.textContent = t('解散群聊');
       danger.dataset.action = 'group-dissolve';
       box.append(danger);
     }
   }
 
-  private paintAddMember(box: HTMLElement): void {
+  private paintAddMember(box: HTMLElement, inGroup: Set<string>): void {
     if (!this.isOwner) return;
-    const inGroup = new Set(this.members.filter(member => member.active).map(member => member.member));
     const candidates = this.contacts.filter(contact => !inGroup.has(contact.fingerprint));
     if (!candidates.length) return;
     const row = document.createElement('div'); row.className = 'group-member-row';
@@ -1140,6 +1270,20 @@ export class GroupChat {
     }
   }
 
+  /// Re-fills the sidebar and the header after `view()` rebuilt the section.
+  /// `render()` cannot be reused for this because it also snaps the message
+  /// list to the bottom, which would fight the user's scroll position on every
+  /// conversation-refresh tick.
+  repaintSide(): void {
+    if (!this.groupId) return;
+    this.paintAvatar();
+    const name = this.root.querySelector<HTMLElement>('#group-name');
+    if (name) name.textContent = this.name;
+    this.paintSubtitle();
+    this.paintMembers();
+    this.applySide();
+  }
+
   render(): void {
     this.paintAvatar();
     const button = this.root.querySelector<HTMLButtonElement>('#group-avatar-button');
@@ -1157,9 +1301,16 @@ export class GroupChat {
     this.paintMentionPicker();
     this.paintSearchMembers();
     this.paintSearch();
+    this.applySide();
     this.paint('bottom');
   }
 }
+
+/// Mirrors `MAX_GROUP_MEMBERS` in protocol.rs; the sidebar card head count
+/// reads "members/limit" so a group near the ceiling is visible at a glance.
+const MAX_GROUP_MEMBERS = 256;
+/// Settings key holding `{ open, width }` for the group sidebar.
+const GROUP_SIDE_PREF = 'ui_group_side';
 
 /// Copies into a fresh ArrayBuffer so Blob accepts it under strict DOM typings.
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -1176,12 +1327,6 @@ function previewKind(name: string): 'image' | 'pdf' | 'html' | 'markdown' | 'tex
   if (['md', 'markdown'].includes(extension)) return 'markdown';
   if (['txt', 'log', 'csv', 'json', 'xml', 'ini', 'toml', 'yaml', 'yml'].includes(extension)) return 'text';
   return 'other';
-}
-
-function formatJoined(seconds: number): string {
-  const date = new Date(seconds * 1000);
-  if (Number.isNaN(date.getTime())) return t('进群时间未知');
-  return date.toLocaleDateString();
 }
 
 function previewOf(body: string): string {

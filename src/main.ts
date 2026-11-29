@@ -406,7 +406,10 @@ function openChatMenu(button: HTMLElement, event: MouseEvent): void {
   const kind = button.dataset.kind as 'self' | 'direct' | 'group';
   const items: ContextItem[] = [
     { label: t('聊天记录'), run: () => { void openRecordsWindow(kind); } },
-    ...(kind === 'group' ? [{ label: t('群公告'), run: () => { groupChat.toggleNoticeEditor(); } }] : []),
+    ...(kind === 'group' ? [
+      { label: groupChat.sideVisible ? t('隐藏群信息') : t('显示群信息'), run: () => { groupChat.toggleSide(); } },
+      { label: t('群公告'), run: () => { groupChat.toggleNoticeEditor(); } },
+    ] : []),
     { label: t('不显示此会话'), danger: true, run: () => {
       if (kind === 'direct') void direct.hide();
       else if (kind === 'group') void groupChat.hide();
@@ -3108,6 +3111,7 @@ function render(): void {
     void refreshConversations();
     paintSearchList();
     if (direct.peer) direct.render();
+    if (groupChat.groupId) groupChat.repaintSide();
     if (selfOpen) {
       const input = app.querySelector<HTMLTextAreaElement>('#self-input'); if (input) input.value = selfDraft;
       paintSelfMessages('bottom');
@@ -3807,7 +3811,8 @@ app.addEventListener('click', (event) => {
     void deleteDissolvedGroup(action.dataset.group, action.dataset.name || t('该群'));
     return;
   }
-  if (action?.dataset.action === 'toggle-group-members') { groupChat.toggleMembers(); return; }
+  if (action?.dataset.action === 'toggle-group-side') { groupChat.toggleSide(); return; }
+  if (action?.dataset.action === 'toggle-notice-more') { groupChat.toggleNoticeExpanded(); return; }
   if (action?.dataset.action === 'group-notice-edit' || action?.dataset.action === 'group-notice-close') { groupChat.toggleNoticeEditor(); return; }
   if (action?.dataset.action === 'group-notice-save') {
     const input = app.querySelector<HTMLTextAreaElement>('#group-notice-input');

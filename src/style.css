@@ -236,21 +236,19 @@
 
 
 
-.group-members{margin-bottom:14px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-sunken)}
+.group-members{margin:0;padding:0}
 
 
 
 
 
 
-.group-members[hidden]{display:none}
 
 
 
 
 
 
-.group-members-title{margin:0 0 8px;font-size:12px;color:var(--text-2);font-weight:700}
 
 
 
@@ -1326,12 +1324,8 @@ body.ws-open .shell{padding-right:var(--ws-width,420px)}
 .records-foot { padding: 8px 14px; border-top: 1px solid #e4d9cc; font-size: 12px; color: #8b7b6a; }
 
 /* ── Group announcement banner & editor ─────────────────────────────────── */
-.group-notice-bar { display: flex; align-items: center; gap: 8px; margin: 8px 16px 0; padding: 6px 10px; background: #f3ead9; border: 1px solid #e4d5b8; border-radius: 8px; font-size: 13px; }
-.group-notice-bar .notice-tag { flex: none; font-weight: 600; color: #8a6d3b; }
-.group-notice-bar .notice-text { flex: 1; color: #5c5142; word-break: break-word; white-space: pre-wrap; max-height: 3.6em; overflow-y: auto; }
-.group-notice-bar .outline { flex: none; padding: 2px 10px; }
 .group-notice-editor { margin: 8px 16px; padding: 12px; background: #fffdf9; border: 1px solid #e4d9cc; border-radius: 10px; display: flex; flex-direction: column; gap: 8px; }
-.group-notice-bar[hidden], .group-notice-editor[hidden] { display: none; }
+.group-notice-editor[hidden] { display: none; }
 .group-notice-editor label { font-size: 13px; font-weight: 600; color: #5c5142; }
 .group-notice-editor textarea { resize: vertical; min-height: 80px; padding: 8px 10px; border: 1px solid #d8cbbd; border-radius: 8px; background: #fff; color: inherit; font: inherit; }
 .notice-actions { display: flex; gap: 8px; }
@@ -1356,3 +1350,33 @@ body.ws-open .shell{padding-right:var(--ws-width,420px)}
 .message-row.grouped { margin-top: 4px; }
 .message-row.grouped .message-avatar { visibility: hidden; }
 .message-row.grouped .message-sender, .messages-hide-names .message-sender { display: none; }
+
+/* ── Right-hand conversation sidebar ────────────────────────────────────── */
+/* `.self-chat` stays untouched for direct and self chats; only a group adds
+   `.has-info`, which turns the section into a row and hands the original grid
+   to `.chat-main`. Width comes from `--side-width`, set inline from prefs. */
+.self-chat.has-info { display: flex; align-items: stretch; }
+.chat-main { flex: 1; min-width: 320px; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.chat-side { position: relative; flex: none; display: flex; flex-direction: column; width: var(--side-width, 280px); min-height: 0; background: var(--surface); border-left: 1px solid var(--line); box-shadow: -12px 0 30px rgba(80, 60, 40, .10); }
+.chat-side.collapsed { width: 16px; }
+.chat-side.collapsed .side-body, .chat-side.collapsed .side-resizer { display: none; }
+.side-handle { position: absolute; left: -1px; top: 50%; z-index: 2; display: grid; place-items: center; width: 16px; height: 48px; padding: 0; transform: translateY(-50%); border: 1px solid var(--line); border-left: 0; border-radius: 0 8px 8px 0; background: var(--surface-sunken); color: var(--text-3); font-size: 11px; line-height: 1; cursor: pointer; }
+.side-handle:hover { color: var(--accent); background: var(--accent-wash); }
+.chat-side.collapsed .side-handle { top: 0; bottom: 0; height: auto; transform: none; border-left: 1px solid var(--line); border-radius: 0; background: var(--surface-hover); color: var(--accent); font-size: 12px; }
+.side-resizer { position: absolute; left: -3px; top: 0; bottom: 0; z-index: 1; width: 6px; cursor: col-resize; }
+.side-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px 12px; overflow-y: auto; }
+.side-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-sunken); }
+.side-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 12px; font-weight: 700; color: var(--text-2); }
+.side-card-head .linkish { font-weight: 400; }
+.side-count { font-size: 11px; font-weight: 400; color: var(--text-3); }
+.side-notice { margin: 0; font-size: 13px; line-height: 1.55; color: #5c5142; white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.side-notice.empty { color: var(--text-3); }
+.side-notice.expanded { display: block; overflow: visible; }
+.side-more { margin-top: 6px; }
+.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1px solid var(--line-input); border-radius: 7px; background: var(--surface); color: var(--text); font-size: 12px; }
+.side-card .group-member-row { gap: 6px; padding: 5px 0; flex-wrap: wrap; }
+.side-member-avatar { flex: 0 0 26px; width: 26px; height: 26px; border-radius: 8px; font-size: 11px; }
+.side-member-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5c5046; font-size: 12px; }
+.side-badge { flex: none; padding: 1px 6px; border-radius: 999px; background: #f3ead9; color: #8a6d3b; font-size: 10px; font-weight: 700; }
+.side-empty { margin: 4px 0; font-size: 12px; color: var(--text-3); }
+.side-dissolve { width: 100%; margin-top: 8px; }
