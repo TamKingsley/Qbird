@@ -1,21 +1,143 @@
-:root { color-scheme: light; }
-html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
-.notice-body { font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; }
-.notice-card {
-  display: flex; align-items: center; gap: 10px; width: calc(100% - 2px); height: calc(100% - 2px);
-  margin: 1px; padding: 12px 14px; box-sizing: border-box; border: 1px solid #e6ddd2; border-radius: 12px;
-  background: #fffaf4; box-shadow: 0 8px 24px rgba(80, 60, 40, 0.18); cursor: pointer; text-align: left;
-  font: inherit; color: #3f3327;
+:root {
+  color-scheme: light;
 }
-.notice-card:hover { background: #fff4e6; }
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+.notice-body {
+  font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+}
+
+.notice-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: calc(100% - 2px);
+  margin: 1px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  border: 1px solid #e6ddd2;
+  border-radius: 14px;
+  background: #fffaf4;
+  box-shadow: 0 10px 28px rgba(80, 60, 40, 0.2);
+  color: #3f3327;
+}
+
+.notice-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 0 2px 2px;
+}
+.notice-head strong {
+  font-size: 13px;
+}
+.notice-total {
+  font-size: 11px;
+  color: #8a7a68;
+}
+
+.notice-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.notice-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.notice-row:hover,
+.notice-row:focus-visible {
+  background: #fff1e2;
+  outline: none;
+}
+
 .notice-avatar {
-  flex: none; width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center;
-  justify-content: center; background: #b1705a; color: #fff; font-size: 18px; font-weight: 600;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #b1705a;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
 }
-.notice-body-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.notice-body-text strong { font-size: 14px; }
-.notice-body-text span { font-size: 12px; color: #6b5c4c; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notice-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.notice-row-text strong {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notice-row-text span {
+  font-size: 12px;
+  color: #6b5c4c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .notice-count {
-  margin-left: auto; flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
-  background: #b1705a; color: #fff; font-size: 12px; display: flex; align-items: center; justify-content: center;
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: #d64541;
+  color: #fff;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.notice-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px 0;
+}
+.notice-action {
+  border: none;
+  background: none;
+  padding: 2px 4px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  color: #9a6b58;
+}
+.notice-action:hover {
+  color: #7a4c3a;
+  text-decoration: underline;
+}
+.notice-action-end {
+  margin-left: auto;
+}
+/* Author display rules above otherwise beat the UA `[hidden]` rule, so
+   panel.hidden / head.hidden would have no visual effect. */
+.notice-panel[hidden],
+.notice-head[hidden] {
+  display: none;
 }

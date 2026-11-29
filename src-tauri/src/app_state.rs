@@ -2954,6 +2954,10 @@ pub struct NoticeSettings {
     pub mode: String,
     pub raise_window: bool,
     pub preview: bool,
+    /// Direct-message alert behavior: `standard` (notification) or `raise`
+    /// (restore the main window and open the conversation). Groups always use
+    /// the standard notification path.
+    pub dm_alert: String,
 }
 
 fn read_notice_settings(store: &crate::storage::Store) -> Result<NoticeSettings, String> {
@@ -2963,7 +2967,9 @@ fn read_notice_settings(store: &crate::storage::Store) -> Result<NoticeSettings,
         .as_deref() == Some("1");
     let preview = store.get_setting("notice_preview").map_err(|_| "无法读取提醒设置".to_owned())?
         .as_deref() != Some("0");
-    Ok(NoticeSettings { mode, raise_window, preview })
+    let dm_alert = store.get_setting("notice_dm_alert").map_err(|_| "无法读取提醒设置".to_owned())?
+        .unwrap_or_else(|| "standard".into());
+    Ok(NoticeSettings { mode, raise_window, preview, dm_alert })
 }
 
 #[tauri::command]
@@ -2973,13 +2979,16 @@ pub fn v1_notice_settings(state: tauri::State<'_, AppState>) -> Result<NoticeSet
 }
 
 #[tauri::command]
-pub fn v1_set_notice_settings(state: tauri::State<'_, AppState>, mode: String, raise_window: bool, preview: bool)
-    -> Result<NoticeSettings, String> {
+pub fn v1_set_notice_settings(
+    state: tauri::State<'_, AppState>, mode: String, raise_window: bool, preview: bool, dm_alert: String
+) -> Result<NoticeSettings, String> {
     if !matches!(mode.as_str(), "popup" | "tray" | "off") { return Err("未知的提醒方式".into()); }
+    if !matches!(dm_alert.as_str(), "standard" | "raise") { return Err("未知的私信提醒方式".into()); }
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
     store.set_setting("notice_mode", Some(&mode)).map_err(|_| "无法保存提醒设置".to_owned())?;
     store.set_setting("notice_raise_window", Some(if raise_window { "1" } else { "0" })).map_err(|_| "无法保存提醒设置".to_owned())?;
     store.set_setting("notice_preview", Some(if preview { "1" } else { "0" })).map_err(|_| "无法保存提醒设置".to_owned())?;
+    store.set_setting("notice_dm_alert", Some(&dm_alert)).map_err(|_| "无法保存提醒设置".to_owned())?;
     read_notice_settings(&store)
 }
 

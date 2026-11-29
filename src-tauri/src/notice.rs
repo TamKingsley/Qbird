@@ -53,7 +53,10 @@ pub fn preview(body: &str) -> String {
 
 pub fn incoming(kind: &str, id: &str, preview: String) {
     let Some(app) = APP.get() else { return };
-    let _ = app.emit("qbird://notice", serde_json::json!({
+    // Target the main window only: the popup window listens for the same event
+    // name but receives its payload via v1_show_notice, so a global broadcast
+    // would paint the popup twice and double the pending count.
+    let _ = app.emit_to("main", "qbird://notice", serde_json::json!({
         "kind": kind,
         "id": id,
         "preview": preview,
@@ -83,18 +86,76 @@ pub fn v1_flash_tray(label: String) {
     });
 }
 
+/// Flashes the taskbar/window button for new messages. Windows uses the native
+/// `FlashWindowEx`; other platforms rely on the tray flash already in place.
+/// Never flashes when the main window already has foreground focus.
+#[tauri::command]
+pub fn v1_flash_window(app: tauri::AppHandle) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FlashWindowEx, GetForegroundWindow, FLASHWINFO, FLASHW_ALL, FLASHW_TIMERNOFG,
+        };
+        let Some(window) = app.get_webview_window("main") else { return };
+        let Ok(hwnd) = window.hwnd() else { return };
+        // Tauri returns the `windows` crate's HWND wrapper; windows-sys expects
+        // the raw pointer, so unwrap it once for both the compare and the call.
+        let raw = hwnd.0;
+        if unsafe { GetForegroundWindow() } == raw { return; }
+        let mut info = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd: raw,
+            dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
+            uCount: 0,
+            dwTimeout: 0,
+        };
+        unsafe { FlashWindowEx(&mut info); }
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+/// Places the popup at the bottom-right of the monitor's *work area*, so the
+/// Windows taskbar never covers it.
+fn position_notice(window: &tauri::WebviewWindow) {
+    let monitor = window.current_monitor().ok().flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else { return };
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(360, 120));
+    let area_x = area.position.x as f64 / scale;
+    let area_y = area.position.y as f64 / scale;
+    let area_w = area.size.width as f64 / scale;
+    let area_h = area.size.height as f64 / scale;
+    let win_w = size.width as f64 / scale;
+    let win_h = size.height as f64 / scale;
+    let x = area_x + area_w - win_w - 16.0;
+    let y = area_y + area_h - win_h - 16.0;
+    let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+}
+
 #[tauri::command]
 pub fn v1_show_notice(app: tauri::AppHandle, payload: serde_json::Value) -> Result<(), String> {
     let Some(window) = app.get_webview_window("notice") else { return Ok(()) };
-    if let (Ok(Some(monitor)), Ok(size)) = (window.current_monitor(), window.outer_size()) {
-        let scale = monitor.scale_factor();
-        let monitor_size = monitor.size().to_logical::<f64>(scale);
-        let x = monitor.position().x as f64 / scale + monitor_size.width - size.width as f64 / scale - 24.0;
-        let y = monitor.position().y as f64 / scale + monitor_size.height - size.height as f64 / scale - 24.0;
-        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
-    }
-    let _ = window.emit("qbird://notice", payload);
+    position_notice(&window);
+    // Dedicated event name: the main window listens on `qbird://notice` for real
+    // incoming messages. Reusing that name here made the popup payload bounce
+    // back into handleIncomingNotice, which called v1_show_notice again — an
+    // endless loop (observed: 6000+ repaints, sender name clobbered).
+    let _ = app.emit_to("notice", "qbird://notice-popup", payload);
     let _ = window.show();
+    Ok(())
+}
+
+/// Resizes the popup to fit its current content and keeps it anchored to the
+/// bottom-right corner. Called by the popup after each render.
+#[tauri::command]
+pub fn v1_resize_notice(app: tauri::AppHandle, height: f64) -> Result<(), String> {
+    let Some(window) = app.get_webview_window("notice") else { return Ok(()) };
+    let h = height.clamp(80.0, 560.0);
+    let _ = window.set_size(tauri::LogicalSize::new(360.0, h));
+    position_notice(&window);
     Ok(())
 }
 
@@ -103,10 +164,24 @@ pub fn v1_hide_notice(app: tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("notice") { let _ = window.hide(); }
 }
 
+/// True when the main window is minimized or hidden (e.g. in the tray), i.e. the
+/// user is not looking at it. `document.hasFocus()` only tells "unfocused", which
+/// also covers "another app is in front" — raising the window there would steal
+/// focus mid-task, so the DM raise path must gate on this real background state.
+#[tauri::command]
+pub fn v1_main_window_in_background(app: tauri::AppHandle) -> bool {
+    match app.get_webview_window("main") {
+        Some(window) => {
+            window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true)
+        }
+        None => false,
+    }
+}
+
 /// Opens the conversation behind a notice and brings the main window forward.
 #[tauri::command]
 pub fn v1_open_notice(app: tauri::AppHandle, payload: serde_json::Value) {
     if let Some(window) = app.get_webview_window("notice") { let _ = window.hide(); }
     crate::show_main_window(&app);
-    let _ = app.emit("qbird://open-chat", payload);
+    let _ = app.emit_to("main", "qbird://open-chat", payload);
 }
