@@ -404,6 +404,10 @@ const dict: Record<string, Entry> = {
   'status.backupGenerated': { zh: '备份已生成：{n} 条消息。请妥善保管密码。', tw: '備份已產生：{n} 條訊息。請妥善保管密碼。', en: 'Backup created: {n} messages. Keep the password safe.' },
   'status.backupExportErr': { zh: '导出备份失败', tw: '匯出備份失敗', en: 'Backup export failed' },
 
+  // group membership: leaving and dissolving share one confirmation helper
+  'group.leave.confirm': { zh: '确定退出这个群聊？退出后将不再收到新消息，本机的聊天记录会保留。', tw: '確定退出這個群聊？退出後將不再收到新訊息，本機的聊天記錄會保留。', en: 'Leave this group? You will no longer receive messages. The chat history on this device is kept.' },
+  'group.dissolve.confirm': { zh: '确定解散这个群聊？所有成员都会被移出，群聊将无法再收到消息；本机的聊天记录会保留，之后可在会话列表里删除。', tw: '確定解散這個群聊？所有成員都會被移出，群聊將無法再收到訊息；本機的聊天記錄會保留，之後可在會話列表裡刪除。', en: 'Dissolve this group? All members will be removed and the group can no longer receive messages. The chat history on this device is kept and can be deleted from the conversation list afterwards.' },
+
 };
 
 
@@ -829,6 +833,7 @@ const bySource: Record<string, Entry> = {
   '退出群聊': { zh: '退出群聊', tw: '退出群聊', en: 'Leave group' },
   '删除联系人': { zh: '删除联系人', tw: '刪除聯絡人', en: 'Remove contact' },
   '已退出': { zh: '已退出', tw: '已退出', en: 'Left' },
+  '已解散': { zh: '已解散', tw: '已解散', en: 'Dissolved' },
   '已删除': { zh: '已删除', tw: '已刪除', en: 'Removed' },
   '确定退出群聊': { zh: '确定退出群聊', tw: '確定退出群聊', en: 'Leave group' },
   '发消息': { zh: '发消息', tw: '發訊息', en: 'Message' },

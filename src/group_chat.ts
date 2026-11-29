@@ -10,6 +10,7 @@ import { t, trError } from './i18n';
 import { formatStamp } from './chat_prefs';
 import { loadUntilFound } from './search_navigation';
 import { groupedMessage, invalidatePeerAvatars, messageAvatar } from './message_avatar';
+import { confirmGroupExit, groupExitCommand } from './group_exit';
 
 type TextPreview = { name: string; kind: string; text: string };
 
@@ -486,20 +487,29 @@ export class GroupChat {
   }
 
   async leave(): Promise<void> {
+    await this.exitGroup();
+  }
+
+  async dissolve(): Promise<void> {
+    if (!this.isOwner) return;
+    await this.exitGroup();
+  }
+
+  /// Single path for both exits: ask, then leave or dissolve, then drop the open
+  /// chat. Nothing is invoked unless the confirmation is accepted.
+  private async exitGroup(): Promise<void> {
     if (!this.groupId) return;
+    const kind = confirmGroupExit(this.isOwner, t);
+    if (!kind) return;
     const groupId = this.groupId, generation = this.generation;
-    if (this.isOwner) {
-      if (!window.confirm(t('解散后所有成员都会被移出这个群，历史记录会保留为无效群。确定解散？'))) return;
-      try {
-        await invoke('v1_dissolve_group', { groupId });
-        if (generation === this.generation) { this.clear(); this.onChange(); }
-      } catch (error) { if (generation === this.generation) this.status('#group-error', trError(error, t('无法解散群聊'))); }
-      return;
-    }
     try {
-      await invoke('v1_leave_group', { groupId });
+      await invoke(groupExitCommand(kind), { groupId });
       if (generation === this.generation) { this.clear(); this.onChange(); }
-    } catch (error) { if (generation === this.generation) this.status('#group-error', trError(error, t('无法退出群聊'))); }
+    } catch (error) {
+      if (generation === this.generation) {
+        this.status('#group-error', trError(error, t(kind === 'dissolve' ? '无法解散群聊' : '无法退出群聊')));
+      }
+    }
   }
 
   async addMember(): Promise<void> {
@@ -535,16 +545,6 @@ export class GroupChat {
         this.dispatchChanged();
       }
     } catch (error) { if (generation === this.generation) this.status('#group-error', trError(error, t('无法转让群主'))); }
-  }
-
-  async dissolve(): Promise<void> {
-    if (!this.groupId || !this.isOwner) return;
-    const groupId = this.groupId, generation = this.generation;
-    if (!window.confirm(t('确认解散该群聊？所有成员的群会话都会结束，本机聊天记录会保留但不能再发送。'))) return;
-    try {
-      await invoke('v1_dissolve_group', { groupId });
-      if (generation === this.generation) { this.clear(); this.onChange(); }
-    } catch (error) { if (generation === this.generation) this.status('#group-error', trError(error, t('无法解散群聊'))); }
   }
 
   toggleMembers(): void { this.membersOpen = !this.membersOpen; this.paintMembers(); }

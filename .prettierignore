@@ -23,6 +23,12 @@ Cargo.lock
 # 大体量文档，避免无关重排
 docs/PRD.md
 
+# 手写密集风格的既有前端文件：Prettier 会把「一行多条语句」整文件拆开，
+# 一次小改动就产生上万行 diff。新文件仍按 Prettier 格式书写。
+src/main.ts
+src/i18n.ts
+src/group_chat.ts
+
 # 二进制 / 资源
 *.png
 *.jpg
