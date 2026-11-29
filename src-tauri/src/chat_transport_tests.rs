@@ -190,6 +190,99 @@ fn group_recall_reaches_received_and_offline_members() {
 }
 
 #[test]
+fn mixed_group_image_auto_accepts_while_regular_file_still_requires_confirmation() {
+    let alice = side("alice-mixed-group");
+    let bob = side("bob-mixed-group");
+    trust(&alice, &bob);
+    trust(&bob, &alice);
+    bob.store.lock().unwrap().set_auto_join_groups(true).unwrap();
+    bob.store.lock().unwrap().set_file_accept_mode(crate::storage::FileAcceptMode::Always).unwrap();
+    let (alice_id, bob_id) = (alice.identity.fingerprint(), bob.identity.fingerprint());
+    let group = alice.store.lock().unwrap().create_group(&alice_id, "Team", &[bob_id.clone()], 1).unwrap();
+
+    let image_path = file_fixture("mixed-group-image", b"group image payload");
+    let image_hash = crate::files::sha256_file(&image_path).unwrap();
+    let image = alice.store.lock().unwrap().queue_group_file(&alice_id, &group.id, "photo.png",
+        fs::metadata(&image_path).unwrap().len(), &image_hash, &image_path, 10).unwrap();
+    let batch = alice.store.lock().unwrap().new_batch_id().unwrap();
+    let content = crate::protocol::MixedContent { parts: vec![
+        crate::protocol::MixedContentPart::Text { text: "群里先看".into() },
+        crate::protocol::MixedContentPart::Image { message_id: image.id.clone() },
+        crate::protocol::MixedContentPart::Text { text: "再讨论".into() },
+    ] };
+    alice.store.lock().unwrap().attach_mixed_image_batch(&image.id, &batch, "群里先看再讨论", &content, 10).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (identity, store) = (Arc::clone(&bob.identity), Arc::clone(&bob.store));
+    let worker = thread::spawn(move || accept_one(&identity, &store, listener.accept().unwrap().0).unwrap());
+    send_group_one(&alice.identity, &alice.store, &bob_id, address, &image.id).unwrap();
+    worker.join().unwrap();
+    assert_eq!(bob.store.lock().unwrap().group_file_transfer(&image.id).unwrap().unwrap().status, "completed");
+    assert_eq!(bob.store.lock().unwrap().image_mixed_content_of(&image.id).unwrap(), Some(content));
+    assert!(bob.store.lock().unwrap().list_group_messages(&group.id, 10, None).unwrap().iter().any(|m| m.id == image.id));
+
+    let file_path = file_fixture("mixed-group-document", b"ordinary group document");
+    let file_hash = crate::files::sha256_file(&file_path).unwrap();
+    let file = alice.store.lock().unwrap().queue_group_file(&alice_id, &group.id, "report.pdf",
+        fs::metadata(&file_path).unwrap().len(), &file_hash, &file_path, 11).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (identity, store) = (Arc::clone(&bob.identity), Arc::clone(&bob.store));
+    let worker = thread::spawn(move || accept_one(&identity, &store, listener.accept().unwrap().0).is_err());
+    assert!(send_group_one(&alice.identity, &alice.store, &bob_id, address, &file.id).is_err());
+    assert!(worker.join().unwrap());
+    assert_eq!(bob.store.lock().unwrap().list_group_file_offer_requests(&group.id).unwrap()[0].message_id, file.id);
+    crate::files::remove_quietly(&image_path);
+    crate::files::remove_quietly(&file_path);
+}
+
+#[test]
+fn mixed_direct_image_auto_accepts_while_regular_file_still_requires_confirmation() {
+    let alice = side("alice-mixed-direct");
+    let bob = side("bob-mixed-direct");
+    trust(&alice, &bob);
+    trust(&bob, &alice);
+    bob.store.lock().unwrap().set_file_accept_mode(crate::storage::FileAcceptMode::Always).unwrap();
+    let (alice_id, bob_id) = (alice.identity.fingerprint(), bob.identity.fingerprint());
+
+    let image_path = file_fixture("mixed-direct-image", b"image payload");
+    let image_hash = crate::files::sha256_file(&image_path).unwrap();
+    let image = alice.store.lock().unwrap().queue_direct_file(&alice_id, &bob_id, "photo.png",
+        fs::metadata(&image_path).unwrap().len(), &image_hash, &image_path, 10).unwrap();
+    let batch = alice.store.lock().unwrap().new_batch_id().unwrap();
+    let content = crate::protocol::MixedContent { parts: vec![
+        crate::protocol::MixedContentPart::Text { text: "先看".into() },
+        crate::protocol::MixedContentPart::Image { message_id: image.id.clone() },
+        crate::protocol::MixedContentPart::Text { text: "再聊".into() },
+    ] };
+    alice.store.lock().unwrap().attach_mixed_image_batch(&image.id, &batch, "先看再聊", &content, 10).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (identity, store) = (Arc::clone(&bob.identity), Arc::clone(&bob.store));
+    let worker = thread::spawn(move || accept_one(&identity, &store, listener.accept().unwrap().0).unwrap());
+    send_one(&alice.identity, &alice.store, &bob_id, address, &image.id).unwrap();
+    worker.join().unwrap();
+    assert_eq!(bob.store.lock().unwrap().file_transfer(&image.id).unwrap().unwrap().status, "completed");
+    assert_eq!(bob.store.lock().unwrap().image_mixed_content_of(&image.id).unwrap(), Some(content));
+    assert!(bob.store.lock().unwrap().file_offer_status(&image.id).unwrap().is_none());
+
+    let file_path = file_fixture("mixed-direct-document", b"ordinary document");
+    let file_hash = crate::files::sha256_file(&file_path).unwrap();
+    let file = alice.store.lock().unwrap().queue_direct_file(&alice_id, &bob_id, "report.pdf",
+        fs::metadata(&file_path).unwrap().len(), &file_hash, &file_path, 11).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (identity, store) = (Arc::clone(&bob.identity), Arc::clone(&bob.store));
+    let worker = thread::spawn(move || accept_one(&identity, &store, listener.accept().unwrap().0).is_err());
+    assert!(send_one(&alice.identity, &alice.store, &bob_id, address, &file.id).is_err());
+    assert!(worker.join().unwrap());
+    assert_eq!(bob.store.lock().unwrap().file_offer_status(&file.id).unwrap().as_deref(), Some("pending"));
+    assert_eq!(bob.store.lock().unwrap().list_file_offer_requests(&alice_id).unwrap()[0].message_id, file.id);
+    crate::files::remove_quietly(&image_path);
+    crate::files::remove_quietly(&file_path);
+}
+
+#[test]
 fn recall_waits_until_pending_group_invitation_is_accepted() {
     let alice = side("alice-pending-invite-recall");
     let bob = side("bob-pending-invite-recall");
