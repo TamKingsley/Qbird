@@ -11,12 +11,17 @@ import { formatStamp } from "./chat_prefs";
 import { loadUntilFound } from "./search_navigation";
 import { groupedMessage, invalidatePeerAvatars, messageAvatar } from "./message_avatar";
 import {
-  insertImageMarker,
-  moveImageMarker,
-  parseComposerParts,
-  removeImageMarker,
+  caretTextBefore,
+  createImageNode,
+  editorParts,
+  editorQueueParts,
+  editorText,
+  insertImageNode,
+  moveImageNode,
+  removeImageNode,
+  replaceCaretMention,
+  setEditorText,
   stripImageMarkers,
-  toMixedQueueParts,
   type MixedContentManifestPart,
   type StagedImageRef,
 } from "./mixed_content";
@@ -163,7 +168,7 @@ export class GroupChat {
         <div class="reply-bar" id="reply-bar" hidden><span id="reply-bar-text"></span><button class="outline" data-action="group-cancel-reply">${t("取消引用")}</button></div>
         <label for="group-input">${t("消息")}</label>
         <div class="compose-staging" id="group-staging" aria-label="${t("待发送附件")}" hidden></div>
-        <textarea id="group-input" rows="3" maxlength="32768" placeholder="${t("发消息给群里的人…输入 @ 可选择成员")}"></textarea>
+        <div id="group-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("发消息给群里的人…输入 @ 可选择成员")}"></div>
         <div class="mention-picker" id="mention-picker" hidden></div>
         ${composerTools("group", t("Enter 发送 · Shift+Enter 换行"))}
         <p id="group-file-status" role="status"></p>
@@ -192,11 +197,11 @@ export class GroupChat {
     this.closeSearch();
   }
 
-  draft(value: string): void {
+  draft(value: string, beforeCaret = value): void {
     if (!this.groupId) return;
     const plainText = stripImageMarkers(value, this.imageRefs());
     this.drafts.set(this.groupId, plainText);
-    const match = /(?:^|\s)@([^\s@]{0,32})$/.exec(plainText);
+    const match = /(?:^|\s)@([^\s@]{0,32})$/.exec(beforeCaret);
     this.mentionQuery = match ? match[1] : null;
     this.paintMentionPicker();
   }
@@ -465,40 +470,32 @@ export class GroupChat {
         if (this.staged.some((item) => item.path === path)) continue;
         const name = path.split(/[\\/]/).pop() ?? path;
         const image = /\.(png|jpe?g|gif|webp|bmp)$/i.test(path);
-        let token: string | null = null;
-        if (image) {
-          const input = this.root.querySelector<HTMLTextAreaElement>("#group-input");
-          const value = input?.value ?? "";
-          let marker = "";
-          do {
-            marker = `【${t("图片")}${++this.markerSequence}】`;
-          } while (value.includes(marker) || this.staged.some((item) => item.token === marker));
-          token = marker;
-        }
-        const staged: Staged = { path, name, image, preview: null, token };
-        this.staged.push(staged);
-        if (token) {
-          const input = this.root.querySelector<HTMLTextAreaElement>("#group-input");
-          if (input) {
-            const inserted = insertImageMarker(
-              input.value,
-              token,
-              input.selectionStart ?? input.value.length,
-            );
-            input.value = inserted.value;
-            input.setSelectionRange(inserted.caret, inserted.caret);
-            this.draft(input.value);
-          }
-        }
         let preview: string | null = null;
         if (image) preview = await invoke<string>("v1_local_preview", { path }).catch(() => null);
-        staged.preview = preview;
+        let token: string | null = null;
+        if (image) {
+          const input = this.root.querySelector<HTMLElement>("#group-input");
+          if (input) {
+            let marker = "";
+            do {
+              marker = `【${t("图片")}${++this.markerSequence}】`;
+            } while (
+              input.textContent?.includes(marker) ||
+              this.staged.some((item) => item.token === marker)
+            );
+            token = marker;
+            insertImageNode(input, createImageNode(input.ownerDocument, marker, name, preview));
+            const text = editorText(input);
+            this.draft(text, caretTextBefore(input));
+          }
+        }
+        this.staged.push({ path, name, image, preview, token });
       }
       this.paintStaging();
       this.status(
         "#group-file-status",
         this.staged.length
-          ? `${t("已添加")}${this.staged.length}${t("个附件：图片标记可放在文字之间，点「发送」一起发出。")}`
+          ? `${t("已添加")}${this.staged.length}${t("个附件：图片已插入光标位置，点「发送」一起发出。")}`
           : "",
       );
     } finally {
@@ -509,13 +506,9 @@ export class GroupChat {
   unstage(index: number): void {
     if (index < 0 || index >= this.staged.length) return;
     const [item] = this.staged.splice(index, 1);
-    if (item.token) {
-      const input = this.root.querySelector<HTMLTextAreaElement>("#group-input");
-      if (input) {
-        input.value = removeImageMarker(input.value, item.token);
-        this.draft(input.value);
-      }
-    }
+    const input = this.root.querySelector<HTMLElement>("#group-input");
+    if (item.token && input) removeImageNode(input, item.token);
+    if (input) this.draft(editorText(input), caretTextBefore(input));
     this.paintStaging();
     this.status(
       "#group-file-status",
@@ -525,48 +518,41 @@ export class GroupChat {
 
   moveImage(index: number, direction: -1 | 1): void {
     const item = this.staged[index];
-    const input = this.root.querySelector<HTMLTextAreaElement>("#group-input");
+    const input = this.root.querySelector<HTMLElement>("#group-input");
     if (!item?.token || !input) return;
-    input.value = moveImageMarker(input.value, this.imageRefs(), item.token, direction);
-    this.draft(input.value);
+    moveImageNode(input, item.token, direction);
     this.paintStaging();
+  }
+
+  /** Node-level controls rendered inside the composer. */
+  unstageByToken(token: string): void {
+    const index = this.staged.findIndex((item) => item.token === token);
+    if (index >= 0) this.unstage(index);
+  }
+
+  moveByToken(token: string, direction: -1 | 1): void {
+    const index = this.staged.findIndex((item) => item.token === token);
+    if (index >= 0) this.moveImage(index, direction);
   }
 
   private paintStaging(): void {
     const box = this.root.querySelector<HTMLElement>("#group-staging");
     if (!box) return;
-    box.hidden = this.staged.length === 0;
-    if (!this.staged.length) {
+    const files = this.staged
+      .map((item, index) => ({ item, index }))
+      .filter(({ item }) => !item.image);
+    box.hidden = files.length === 0;
+    if (!files.length) {
       box.innerHTML = "";
       return;
     }
-    const refs = this.imageRefs();
-    const value = this.root.querySelector<HTMLTextAreaElement>("#group-input")?.value ?? "";
-    const order = new Map(
-      parseComposerParts(value, refs)
-        .filter((part) => part.kind === "image")
-        .map((part, index) => [part.token, index]),
-    );
-    const items = this.staged
-      .map((item, index) => ({ item, index }))
-      .sort(
-        (a, b) =>
-          (a.item.token
-            ? (order.get(a.item.token) ?? Number.MAX_SAFE_INTEGER)
-            : Number.MAX_SAFE_INTEGER) -
-          (b.item.token
-            ? (order.get(b.item.token) ?? Number.MAX_SAFE_INTEGER)
-            : Number.MAX_SAFE_INTEGER),
-      );
     box.innerHTML =
-      items
-        .map(({ item, index }) =>
-          item.image
-            ? `<div class="staged-item is-image" title="${escapeHtml(item.name)}"><img src="${item.preview ?? ""}" alt="${escapeHtml(item.name)}"><div class="staged-order"><button type="button" data-action="group-move-image" data-index="${index}" data-direction="-1" aria-label="${t("向前移动图片")}">↑</button><button type="button" data-action="group-move-image" data-index="${index}" data-direction="1" aria-label="${t("向后移动图片")}">↓</button></div><button type="button" class="staged-remove" data-action="group-unstage" data-index="${index}" aria-label="${t("移除")}${escapeHtml(item.name)}">×</button></div>`
-            : `<div class="staged-item is-file" title="${escapeHtml(item.name)}"><span class="staged-name">${escapeHtml(item.name)}</span><button type="button" class="staged-remove" data-action="group-unstage" data-index="${index}" aria-label="${t("移除")}${escapeHtml(item.name)}">×</button></div>`,
+      files
+        .map(
+          ({ item, index }) =>
+            `<div class="staged-item is-file" title="${escapeHtml(item.name)}"><span class="staged-name">${escapeHtml(item.name)}</span><button type="button" class="staged-remove" data-action="group-unstage" data-index="${index}" aria-label="${t("移除")}${escapeHtml(item.name)}">×</button></div>`,
         )
-        .join("") +
-      `<span class="staged-hint">${t("图片标记可调整顺序；普通文件单独确认接收")}</span>`;
+        .join("") + `<span class="staged-hint">${t("普通文件单独确认接收")}</span>`;
   }
 
   async queueImages(paths: string[]): Promise<void> {
@@ -678,15 +664,16 @@ export class GroupChat {
   }
 
   async send(): Promise<void> {
-    const input = this.root.querySelector<HTMLTextAreaElement>("#group-input");
+    const input = this.root.querySelector<HTMLElement>("#group-input");
     const button = this.root.querySelector<HTMLButtonElement>('button[data-action="group-send"]');
     if (!this.groupId || this.readOnly || !input || this.sending) return;
     const groupId = this.groupId,
       generation = this.generation,
-      body = input.value;
+      parts = editorParts(input),
+      body = editorText(input);
     const staged = this.staged.slice();
     const imageRefs = this.imageRefs(staged);
-    const plainBody = stripImageMarkers(body, imageRefs);
+    const plainBody = body;
     if (!this.members.some((member) => member.member === this.self && member.active)) {
       this.status("#group-error", t("该群聊已解散，或你已不在群中"));
       return;
@@ -706,12 +693,15 @@ export class GroupChat {
         const images = staged.filter((item) => item.image);
         const files = staged.filter((item) => !item.image).map((item) => item.path);
         if (images.length) {
-          const parts = toMixedQueueParts(body, imageRefs);
-          if (parts.filter((part) => part.kind === "image").length !== images.length) {
-            this.status("#group-error", t("图片标记被修改，请移除并重新添加图片"));
+          const queueParts = editorQueueParts(parts, imageRefs);
+          if (queueParts.filter((part) => part.kind === "image").length !== images.length) {
+            this.status("#group-error", t("图片节点已改变，请移除并重新添加图片"));
             return;
           }
-          const sent = await invoke<GroupMessage[]>("v1_queue_group_mixed", { groupId, parts });
+          const sent = await invoke<GroupMessage[]>("v1_queue_group_mixed", {
+            groupId,
+            parts: queueParts,
+          });
           for (const item of sent) {
             if (!this.messages.some((existing) => existing.id === item.id))
               this.messages.push(item);
@@ -733,7 +723,7 @@ export class GroupChat {
         this.paintStaging();
         if (this.drafts.get(groupId) === plainBody) this.drafts.set(groupId, "");
         if (generation === this.generation) {
-          if (input.isConnected && input.value === body) input.value = "";
+          if (input.isConnected && editorText(input) === body) setEditorText(input, "");
           this.quoted = null;
           this.mentioned.clear();
           this.mentionQuery = null;
@@ -759,7 +749,7 @@ export class GroupChat {
       });
       if (this.drafts.get(groupId) === plainBody) this.drafts.set(groupId, "");
       if (generation === this.generation) {
-        if (input.isConnected && input.value === body) input.value = "";
+        if (input.isConnected && editorText(input) === body) setEditorText(input, "");
         if (!this.messages.some((item) => item.id === message.id)) {
           this.messages.push(message);
           this.messages.sort(compare);
@@ -1045,7 +1035,7 @@ export class GroupChat {
     }
     this.quoted = { id: message.id, name: message.sender_name, preview: previewOf(message.body) };
     this.paintReplyBar();
-    const input = this.root.querySelector<HTMLTextAreaElement>("#group-input");
+    const input = this.root.querySelector<HTMLElement>("#group-input");
     input?.focus();
   }
 
@@ -1076,12 +1066,11 @@ export class GroupChat {
 
   selectMention(member: string): void {
     const target = this.members.find((item) => item.member === member && item.active);
-    const input = this.root.querySelector<HTMLTextAreaElement>("#group-input");
+    const input = this.root.querySelector<HTMLElement>("#group-input");
     if (!target || !input) return;
     const name = target.display_name;
-    const value = input.value.replace(/(^|\s)@[^\s@]*$/, `$1@${name} `);
-    input.value = value;
-    this.drafts.set(this.groupId, value);
+    replaceCaretMention(input, name);
+    this.drafts.set(this.groupId, editorText(input));
     this.mentioned.set(member, name);
     this.mentionQuery = null;
     this.paintMentionPicker();
@@ -1785,9 +1774,9 @@ export class GroupChat {
     const remove = this.root.querySelector<HTMLButtonElement>("#group-avatar-remove");
     if (remove) remove.hidden = !this.isOwner;
     const name = this.root.querySelector<HTMLElement>("#group-name");
-    const input = this.root.querySelector<HTMLTextAreaElement>("#group-input");
+    const input = this.root.querySelector<HTMLElement>("#group-input");
     if (name) name.textContent = this.name;
-    if (input) input.value = this.drafts.get(this.groupId) ?? "";
+    if (input) setEditorText(input, this.drafts.get(this.groupId) ?? "");
     this.paintStaging();
     this.paintSubtitle();
     this.paintMembers();

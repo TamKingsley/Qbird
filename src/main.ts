@@ -18,6 +18,7 @@ import { recallItems, showContextMenu, type ContextItem } from "./context_menu";
 import { t, trError, getLang, setLang, syncLangToBackend, LANG_LABEL, type Lang } from "./i18n";
 import { loadUntilFound } from "./search_navigation";
 import { moreMenuHtml } from "./more_menu";
+import { caretTextBefore, editorText } from "./mixed_content";
 
 type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile";
 const root = document.querySelector<HTMLDivElement>("#app");
@@ -1325,10 +1326,15 @@ function paintStickers(panel: HTMLElement): void {
     .join("");
 }
 
-function insertAtCursor(input: HTMLTextAreaElement, text: string): void {
-  const start = input.selectionStart ?? input.value.length;
-  const end = input.selectionEnd ?? start;
-  input.setRangeText(text, start, end, "end");
+function insertAtCursor(input: HTMLTextAreaElement | HTMLElement, text: string): void {
+  if (input instanceof HTMLTextAreaElement) {
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? start;
+    input.setRangeText(text, start, end, "end");
+  } else {
+    input.focus();
+    document.execCommand("insertText", false, text);
+  }
   input.focus();
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
@@ -1407,10 +1413,11 @@ function isSendKey(event: KeyboardEvent): boolean {
 
 /// Applies composer preferences to the current DOM without a full re-render.
 function applyComposerSettings(): void {
-  for (const id of ["direct-input", "group-input", "self-input"]) {
-    const input = app.querySelector<HTMLTextAreaElement>("#" + id);
-    if (input) input.rows = composer.rows;
-  }
+  // direct/group composers are contenteditable; only the self textarea uses rows.
+  const self = app.querySelector<HTMLTextAreaElement>("#self-input");
+  if (self) self.rows = composer.rows;
+  for (const editor of app.querySelectorAll<HTMLElement>(".compose-editor"))
+    editor.style.minHeight = `${composer.rows * 1.5 + 2}em`;
   for (const hint of app.querySelectorAll<HTMLElement>(".compose-footer > span"))
     hint.textContent = sendHint();
 }
@@ -4851,12 +4858,12 @@ async function probePeer(address: string): Promise<void> {
 
 app.addEventListener("input", (event) => {
   const target = event.target;
-  if (target instanceof HTMLTextAreaElement && target.id === "direct-input") {
-    direct.draft(target.value);
+  if (target instanceof HTMLElement && target.id === "direct-input") {
+    direct.draft(editorText(target));
     return;
   }
-  if (target instanceof HTMLTextAreaElement && target.id === "group-input") {
-    groupChat.draft(target.value);
+  if (target instanceof HTMLElement && target.id === "group-input") {
+    groupChat.draft(editorText(target), caretTextBefore(target));
     return;
   }
   if (target instanceof HTMLTextAreaElement && target.id === "self-input") {
@@ -4926,7 +4933,10 @@ app.addEventListener("input", (event) => {
 });
 app.addEventListener("keydown", (event) => {
   const target = event.target;
-  if (!(target instanceof HTMLTextAreaElement) || !isSendKey(event)) return;
+  const composer =
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLElement && target.isContentEditable);
+  if (!composer || !isSendKey(event)) return;
   if (target.id === "direct-input") {
     event.preventDefault();
     void direct.send();
@@ -5126,6 +5136,19 @@ app.addEventListener("click", (event) => {
       Number(action.dataset.index ?? "-1"),
       action.dataset.direction === "-1" ? -1 : 1,
     );
+    return;
+  }
+  if (action?.dataset.action === "composer-remove-image" && action.dataset.token) {
+    const token = action.dataset.token;
+    if (action.closest("#direct-input")) direct.unstageByToken(token);
+    else if (action.closest("#group-input")) groupChat.unstageByToken(token);
+    return;
+  }
+  if (action?.dataset.action === "composer-move-image" && action.dataset.token) {
+    const token = action.dataset.token;
+    const direction = action.dataset.direction === "-1" ? -1 : 1;
+    if (action.closest("#direct-input")) direct.moveByToken(token, direction);
+    else if (action.closest("#group-input")) groupChat.moveByToken(token, direction);
     return;
   }
   if (action?.dataset.action === "accept-contact" && action.dataset.peer) {
@@ -5341,7 +5364,9 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action?.dataset.action === "pick-emoji" && action.dataset.emoji) {
-    const input = action.closest(".chat-compose")?.querySelector<HTMLTextAreaElement>("textarea");
+    const input = action
+      .closest(".chat-compose")
+      ?.querySelector<HTMLElement>(".compose-editor, textarea");
     if (input) insertAtCursor(input, action.dataset.emoji);
     return;
   }
@@ -5899,6 +5924,23 @@ window.setInterval(() => {
 }, 4000);
 if (isTauri()) {
   document.addEventListener("paste", (event) => {
+    // Plain-text paste into a contenteditable composer: strip rich HTML so no
+    // foreign markup or inline <img> ends up inside the atomic-node model.
+    const target = event.target as HTMLElement | null;
+    const editor = target?.closest?.(".compose-editor") as HTMLElement | null;
+    if (editor && event.clipboardData) {
+      const hasImage = Array.from(event.clipboardData.items).some(
+        (item) => item.kind === "file" && item.type.startsWith("image/"),
+      );
+      if (!hasImage) {
+        const text = event.clipboardData.getData("text/plain");
+        if (text) {
+          event.preventDefault();
+          document.execCommand("insertText", false, text);
+          editor.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
+    }
     void handleImagePaste(event);
   });
   // A cropped capture lands in the composer staging area, never straight in the chat.

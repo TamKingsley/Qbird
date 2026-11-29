@@ -11,12 +11,15 @@ import { formatStamp } from "./chat_prefs";
 import { loadUntilFound } from "./search_navigation";
 import { groupedMessage, messageAvatar } from "./message_avatar";
 import {
-  insertImageMarker,
-  moveImageMarker,
-  parseComposerParts,
-  removeImageMarker,
+  createImageNode,
+  editorParts,
+  editorQueueParts,
+  editorText,
+  insertImageNode,
+  moveImageNode,
+  removeImageNode,
+  setEditorText,
   stripImageMarkers,
-  toMixedQueueParts,
   type MixedContentManifestPart,
   type StagedImageRef,
 } from "./mixed_content";
@@ -103,7 +106,7 @@ export class DirectChat {
     return `<section class="self-chat" aria-label="${t("单聊")}">
       <header class="chat-header"><div><strong id="direct-name"></strong><span id="direct-presence" class="presence-dot" hidden></span><span id="direct-presence-text" class="presence-text"></span><small>${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
       <div class="chat-history" id="direct-history" aria-label="${t("单聊记录")}"><div class="direct-address"><label for="direct-address">${t("联系人地址（仅连接提示）")}</label><div class="probe-row"><input id="direct-address" type="text" placeholder="192.168.1.8:42853"><button class="outline" data-action="save-direct-address">${t("保存地址")}</button></div><small>${t("地址不代表身份，连接时仍核对指纹。请在发现页面启动聊天服务；离线消息与文件须双方同时在线才能补发或续传。")}</small><p id="direct-address-status" role="status"></p></div><button class="load-older" data-action="direct-older" hidden>${t("加载更早消息")}</button><div id="direct-messages"></div><div id="direct-offers" class="direct-offers" hidden></div></div>
-      <div class="chat-compose"><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><textarea id="direct-input" rows="3" maxlength="32768" placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></textarea>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"))}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
+      <div class="chat-compose"><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><div id="direct-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></div>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"))}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
     </section>`;
   }
 
@@ -183,15 +186,16 @@ export class DirectChat {
   }
 
   async send(): Promise<void> {
-    const input = this.root.querySelector<HTMLTextAreaElement>("#direct-input");
+    const input = this.root.querySelector<HTMLElement>("#direct-input");
     const button = this.root.querySelector<HTMLButtonElement>('button[data-action="direct-send"]');
     if (!this.peer || !input || this.sending) return;
     const peer = this.peer,
       generation = this.generation,
-      body = input.value;
+      parts = editorParts(input),
+      body = editorText(input);
     const staged = this.staged.slice();
     const imageRefs = this.imageRefs(staged);
-    const plainBody = stripImageMarkers(body, imageRefs);
+    const plainBody = body;
     if (!body.trim() && !staged.length) {
       this.status("#direct-error", t("请输入消息，或先添加图片/文件"));
       return;
@@ -204,12 +208,12 @@ export class DirectChat {
         const images = staged.filter((item) => item.image);
         const files = staged.filter((item) => !item.image).map((item) => item.path);
         if (images.length) {
-          const parts = toMixedQueueParts(body, imageRefs);
-          if (parts.filter((part) => part.kind === "image").length !== images.length) {
-            this.status("#direct-error", t("图片标记被修改，请移除并重新添加图片"));
+          const queueParts = editorQueueParts(parts, imageRefs);
+          if (queueParts.filter((part) => part.kind === "image").length !== images.length) {
+            this.status("#direct-error", t("图片节点已改变，请移除并重新添加图片"));
             return;
           }
-          await invoke<DirectMessage[]>("v1_queue_direct_mixed", { peer, parts });
+          await invoke<DirectMessage[]>("v1_queue_direct_mixed", { peer, parts: queueParts });
         }
         for (const path of files)
           await invoke<DirectMessage>("v1_queue_direct_file", { peer, path });
@@ -219,7 +223,7 @@ export class DirectChat {
         this.paintStaging();
         if (this.drafts.get(peer) === plainBody) this.drafts.set(peer, "");
         if (generation === this.generation) {
-          if (input.isConnected && input.value === body) input.value = "";
+          if (input.isConnected && editorText(input) === body) setEditorText(input, "");
           await this.load(false, true);
           this.onChangeConversations();
           this.status(
@@ -234,7 +238,7 @@ export class DirectChat {
       const message = await invoke<DirectMessage>("v1_queue_direct", { peer, body });
       if (this.drafts.get(peer) === plainBody) this.drafts.set(peer, "");
       if (generation === this.generation) {
-        if (input.isConnected && input.value === body) input.value = "";
+        if (input.isConnected && editorText(input) === body) setEditorText(input, "");
         if (!this.messages.some((item) => item.id === message.id)) {
           this.messages.push(message);
           this.messages.sort(compare);
@@ -354,40 +358,31 @@ export class DirectChat {
         if (this.staged.some((item) => item.path === path)) continue;
         const name = path.split(/[\\/]/).pop() ?? path;
         const image = /\.(png|jpe?g|gif|webp|bmp)$/i.test(path);
-        let token: string | null = null;
-        if (image) {
-          const input = this.root.querySelector<HTMLTextAreaElement>("#direct-input");
-          const value = input?.value ?? "";
-          let marker = "";
-          do {
-            marker = `【${t("图片")}${++this.markerSequence}】`;
-          } while (value.includes(marker) || this.staged.some((item) => item.token === marker));
-          token = marker;
-        }
-        const staged: Staged = { path, name, image, preview: null, token };
-        this.staged.push(staged);
-        if (token) {
-          const input = this.root.querySelector<HTMLTextAreaElement>("#direct-input");
-          if (input) {
-            const inserted = insertImageMarker(
-              input.value,
-              token,
-              input.selectionStart ?? input.value.length,
-            );
-            input.value = inserted.value;
-            input.setSelectionRange(inserted.caret, inserted.caret);
-            this.draft(input.value);
-          }
-        }
         let preview: string | null = null;
         if (image) preview = await invoke<string>("v1_local_preview", { path }).catch(() => null);
-        staged.preview = preview;
+        let token: string | null = null;
+        if (image) {
+          const input = this.root.querySelector<HTMLElement>("#direct-input");
+          if (input) {
+            let marker = "";
+            do {
+              marker = `【${t("图片")}${++this.markerSequence}】`;
+            } while (
+              input.textContent?.includes(marker) ||
+              this.staged.some((item) => item.token === marker)
+            );
+            token = marker;
+            insertImageNode(input, createImageNode(input.ownerDocument, marker, name, preview));
+            this.draft(editorText(input));
+          }
+        }
+        this.staged.push({ path, name, image, preview, token });
       }
       this.paintStaging();
       this.status(
         "#direct-file-status",
         this.staged.length
-          ? `${t("已添加")}${this.staged.length}${t("个附件：图片标记可放在文字之间，点「发送」一起发出。")}`
+          ? `${t("已添加")}${this.staged.length}${t("个附件：图片已插入光标位置，点「发送」一起发出。")}`
           : "",
       );
     } finally {
@@ -398,13 +393,9 @@ export class DirectChat {
   unstage(index: number): void {
     if (index < 0 || index >= this.staged.length) return;
     const [item] = this.staged.splice(index, 1);
-    if (item.token) {
-      const input = this.root.querySelector<HTMLTextAreaElement>("#direct-input");
-      if (input) {
-        input.value = removeImageMarker(input.value, item.token);
-        this.draft(input.value);
-      }
-    }
+    const input = this.root.querySelector<HTMLElement>("#direct-input");
+    if (item.token && input) removeImageNode(input, item.token);
+    if (input) this.draft(editorText(input));
     this.paintStaging();
     this.status(
       "#direct-file-status",
@@ -414,48 +405,41 @@ export class DirectChat {
 
   moveImage(index: number, direction: -1 | 1): void {
     const item = this.staged[index];
-    const input = this.root.querySelector<HTMLTextAreaElement>("#direct-input");
+    const input = this.root.querySelector<HTMLElement>("#direct-input");
     if (!item?.token || !input) return;
-    input.value = moveImageMarker(input.value, this.imageRefs(), item.token, direction);
-    this.draft(input.value);
+    moveImageNode(input, item.token, direction);
     this.paintStaging();
+  }
+
+  /** Node-level controls rendered inside the composer. */
+  unstageByToken(token: string): void {
+    const index = this.staged.findIndex((item) => item.token === token);
+    if (index >= 0) this.unstage(index);
+  }
+
+  moveByToken(token: string, direction: -1 | 1): void {
+    const index = this.staged.findIndex((item) => item.token === token);
+    if (index >= 0) this.moveImage(index, direction);
   }
 
   private paintStaging(): void {
     const box = this.root.querySelector<HTMLElement>("#direct-staging");
     if (!box) return;
-    box.hidden = this.staged.length === 0;
-    if (!this.staged.length) {
+    const files = this.staged
+      .map((item, index) => ({ item, index }))
+      .filter(({ item }) => !item.image);
+    box.hidden = files.length === 0;
+    if (!files.length) {
       box.innerHTML = "";
       return;
     }
-    const refs = this.imageRefs();
-    const value = this.root.querySelector<HTMLTextAreaElement>("#direct-input")?.value ?? "";
-    const order = new Map(
-      parseComposerParts(value, refs)
-        .filter((part) => part.kind === "image")
-        .map((part, index) => [part.token, index]),
-    );
-    const items = this.staged
-      .map((item, index) => ({ item, index }))
-      .sort(
-        (a, b) =>
-          (a.item.token
-            ? (order.get(a.item.token) ?? Number.MAX_SAFE_INTEGER)
-            : Number.MAX_SAFE_INTEGER) -
-          (b.item.token
-            ? (order.get(b.item.token) ?? Number.MAX_SAFE_INTEGER)
-            : Number.MAX_SAFE_INTEGER),
-      );
     box.innerHTML =
-      items
-        .map(({ item, index }) =>
-          item.image
-            ? `<div class="staged-item is-image" title="${escapeHtml(item.name)}"><img src="${item.preview ?? ""}" alt="${escapeHtml(item.name)}"><div class="staged-order"><button type="button" data-action="direct-move-image" data-index="${index}" data-direction="-1" aria-label="${t("向前移动图片")}">↑</button><button type="button" data-action="direct-move-image" data-index="${index}" data-direction="1" aria-label="${t("向后移动图片")}">↓</button></div><button type="button" class="staged-remove" data-action="direct-unstage" data-index="${index}" aria-label="${t("移除")}${escapeHtml(item.name)}">×</button></div>`
-            : `<div class="staged-item is-file" title="${escapeHtml(item.name)}"><span class="staged-name">${escapeHtml(item.name)}</span><button type="button" class="staged-remove" data-action="direct-unstage" data-index="${index}" aria-label="${t("移除")}${escapeHtml(item.name)}">×</button></div>`,
+      files
+        .map(
+          ({ item, index }) =>
+            `<div class="staged-item is-file" title="${escapeHtml(item.name)}"><span class="staged-name">${escapeHtml(item.name)}</span><button type="button" class="staged-remove" data-action="direct-unstage" data-index="${index}" aria-label="${t("移除")}${escapeHtml(item.name)}">×</button></div>`,
         )
-        .join("") +
-      `<span class="staged-hint">${t("图片标记可调整顺序；普通文件单独确认接收")}</span>`;
+        .join("") + `<span class="staged-hint">${t("普通文件单独确认接收")}</span>`;
   }
 
   /// Opens one completed attachment in the global workspace panel. The workspace
@@ -1145,10 +1129,10 @@ export class DirectChat {
 
   render(): void {
     const name = this.root.querySelector<HTMLElement>("#direct-name");
-    const input = this.root.querySelector<HTMLTextAreaElement>("#direct-input");
+    const input = this.root.querySelector<HTMLElement>("#direct-input");
     const address = this.root.querySelector<HTMLInputElement>("#direct-address");
     if (name) name.textContent = this.name;
-    if (input) input.value = this.drafts.get(this.peer) ?? "";
+    if (input) setEditorText(input, this.drafts.get(this.peer) ?? "");
     if (address) address.value = this.addressDrafts.get(this.peer) ?? this.address;
     this.paintStaging();
     this.paint("bottom");

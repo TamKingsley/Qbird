@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  editorQueueParts,
+  editorParts,
+  editorText,
   insertImageMarker,
   moveImageMarker,
   parseComposerParts,
@@ -47,4 +50,56 @@ test("removes markers and cleans them from saved text drafts", () => {
   assert.equal(removeImageMarker(value, first.token), `keep  this ${second.token}`);
   assert.equal(stripImageMarkers(value, [first, second]), "keep  this ");
   assert.deepEqual(parseComposerParts("plain text", []), [{ kind: "text", text: "plain text" }]);
+});
+
+// Minimal DOM stubs for the contenteditable layer (node:test has no document).
+const textNode = (text) => ({ nodeType: 3, textContent: text, childNodes: [] });
+const elementNode = (tag, children, attrs = {}) => ({
+  nodeType: 1,
+  tagName: tag,
+  childNodes: children,
+  getAttribute: (key) => attrs[key] ?? null,
+});
+const imageNode = (token) => elementNode("SPAN", [], { "data-img-token": token });
+
+test("editorParts walks DOM order across text and atomic image nodes", () => {
+  const root = elementNode("DIV", [
+    textNode("先看"),
+    imageNode(first.token),
+    textNode("，再看"),
+    imageNode(second.token),
+    textNode("。"),
+  ]);
+  assert.deepEqual(editorParts(root), [
+    { kind: "text", text: "先看" },
+    { kind: "image", token: first.token },
+    { kind: "text", text: "，再看" },
+    { kind: "image", token: second.token },
+    { kind: "text", text: "。" },
+  ]);
+  assert.equal(editorText(root), "先看，再看。");
+});
+
+test("editorQueueParts maps DOM parts to ordered paths and drops orphans", () => {
+  const parts = [
+    { kind: "text", text: "A" },
+    { kind: "image", token: first.token },
+    { kind: "image", token: "【图片99】" },
+    { kind: "text", text: "B" },
+  ];
+  assert.deepEqual(editorQueueParts(parts, [first, second]), [
+    { kind: "text", text: "A" },
+    { kind: "image", path: first.path },
+    { kind: "text", text: "B" },
+  ]);
+});
+
+test("editorParts turns line breaks into text separators", () => {
+  const root = elementNode("DIV", [
+    textNode("one"),
+    elementNode("BR", []),
+    textNode("two"),
+    elementNode("DIV", [textNode("three")]),
+  ]);
+  assert.deepEqual(editorParts(root), [{ kind: "text", text: "one\ntwo\nthree" }]);
 });
