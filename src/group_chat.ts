@@ -568,7 +568,7 @@ export class GroupChat {
           message_id: string;
           batch_id: string;
           caption: string;
-          mixed_content: MixedContentManifestPart[] | null;
+          mixed_content: { parts: MixedContentManifestPart[] } | null;
         }[]
       >("v1_image_batches", { kind: "group", target: this.groupId });
       this.batches.clear();
@@ -577,7 +577,11 @@ export class GroupChat {
       for (const row of rows) {
         this.batches.set(row.message_id, row.batch_id);
         this.batchCaptions.set(row.batch_id, row.caption);
-        if (row.mixed_content) this.batchContents.set(row.batch_id, row.mixed_content);
+        // Rust sends `{ parts: [...] }`; guard the shape so a field change cannot
+        // turn the bubble loop into "content is not iterable".
+        if (Array.isArray(row.mixed_content?.parts)) {
+          this.batchContents.set(row.batch_id, row.mixed_content!.parts);
+        }
       }
     } catch {
       /* keep the previous grouping */
@@ -693,6 +697,12 @@ export class GroupChat {
         const images = staged.filter((item) => item.image);
         const files = staged.filter((item) => !item.image).map((item) => item.path);
         if (images.length) {
+          // A mixed bubble cannot carry a quote or @mentions yet; fail loudly
+          // instead of silently dropping them (and leaving a stale quote armed).
+          if (this.quoted || mentions.length) {
+            this.status("#group-error", t("引用和@提醒暂不能与图片一起发送，请分开发送"));
+            return;
+          }
           const queueParts = editorQueueParts(parts, imageRefs);
           if (queueParts.filter((part) => part.kind === "image").length !== images.length) {
             this.status("#group-error", t("图片节点已改变，请移除并重新添加图片"));

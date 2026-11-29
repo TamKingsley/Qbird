@@ -292,7 +292,7 @@ export class DirectChat {
           message_id: string;
           batch_id: string;
           caption: string;
-          mixed_content: MixedContentManifestPart[] | null;
+          mixed_content: { parts: MixedContentManifestPart[] } | null;
         }[]
       >("v1_image_batches", { kind: "direct", target: this.peer });
       this.batches.clear();
@@ -301,7 +301,11 @@ export class DirectChat {
       for (const row of rows) {
         this.batches.set(row.message_id, row.batch_id);
         this.batchCaptions.set(row.batch_id, row.caption);
-        if (row.mixed_content) this.batchContents.set(row.batch_id, row.mixed_content);
+        // Rust sends `{ parts: [...] }`; guard the shape so a field change cannot
+        // turn the bubble loop into "content is not iterable".
+        if (Array.isArray(row.mixed_content?.parts)) {
+          this.batchContents.set(row.batch_id, row.mixed_content!.parts);
+        }
       }
     } catch {
       /* keep the previous grouping */

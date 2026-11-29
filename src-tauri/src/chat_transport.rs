@@ -9,6 +9,9 @@ const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 /// Raw chunk frames are length-prefixed and never pass through JSON.
 pub const CHUNK_SIZE: usize = 256 * 1024;
 const PROGRESS_STEP: u64 = 1024 * 1024;
+/// Mixed-message images skip the accept prompt, so cap them well below the
+/// ordinary file limit to keep auto-accepted bytes bounded.
+const MIXED_IMAGE_AUTO_ACCEPT_MAX: u64 = 20 * 1024 * 1024;
 
 /// Apply an absolute deadline to every underlying socket operation. Each long
 /// operation (file chunks) resets it, so a stalled peer still fails promptly.
@@ -348,7 +351,7 @@ fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate
     {
         let store = store.lock().map_err(|_| invalid("store unavailable"))?;
         let mode = store.file_accept_mode()?;
-        let skip_prompt = mixed_image || match mode {
+        let skip_prompt = (mixed_image && size <= MIXED_IMAGE_AUTO_ACCEPT_MAX) || match mode {
             crate::storage::FileAcceptMode::Auto => true,
             crate::storage::FileAcceptMode::Remember => store.is_file_source_remembered(peer)?,
             crate::storage::FileAcceptMode::Always => false,
@@ -485,7 +488,7 @@ fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>
         let store = store.lock().map_err(|_| invalid("store unavailable"))?;
         let mode = store.file_accept_mode()?;
         let source = format!("group:{group_id}");
-        let skip_prompt = mixed_image || match mode {
+        let skip_prompt = (mixed_image && size <= MIXED_IMAGE_AUTO_ACCEPT_MAX) || match mode {
             crate::storage::FileAcceptMode::Auto => true,
             crate::storage::FileAcceptMode::Remember => store.is_file_source_remembered(&source)?,
             crate::storage::FileAcceptMode::Always => false,
