@@ -8,6 +8,7 @@ import { listen } from '@tauri-apps/api/event';
 import { version as appVersion } from '../package.json';
 import { DirectChat } from './direct_chat';
 import { GroupChat } from './group_chat';
+import { confirmGroupExit, groupExitCommand } from './group_exit';
 import { groupedMessage, messageAvatar } from './message_avatar';
 import { composerTools, toolIcon } from './ui_icons';
 import { showClosePrompt } from './close_prompt';
@@ -2632,12 +2633,13 @@ async function removeContact(contact: Contact, label: string): Promise<void> {
   if (page === 'contacts') render();
 }
 
-/// Leaves a group from the address book card context menu.
+/// Leaves or dissolves a group from the address book card context menu.
 async function leaveGroupFromCard(group: Group): Promise<void> {
-  if (!window.confirm(`${t('确定退出群聊')}「${group.name}」？历史记录会保留在本机。`)) return;
+  const kind = confirmGroupExit(group.is_owner, t);
+  if (!kind) return;
   try {
-    await invoke('v1_leave_group', { groupId: group.id });
-    contactNotice = `${t('已退出')}「${group.name}」`;
+    await invoke(groupExitCommand(kind), { groupId: group.id });
+    contactNotice = `${t(kind === 'dissolve' ? '已解散' : '已退出')}「${group.name}」`;
     await refreshContacts();
   } catch (error) { contactNotice = displayError(error); }
   if (page === 'contacts') render();
@@ -3007,7 +3009,7 @@ function paintGroups(contacts: Contact[]): void {
         if (!group) return;
         showContextMenu(event, [
           { label: t('发消息'), run: () => { page = 'messages'; render(); void groupChat.open(group.id, group.name); } },
-          { label: t('退出群聊'), danger: true, run: () => { void leaveGroupFromCard(group); } },
+          { label: group.is_owner ? t('解散群聊') : t('退出群聊'), danger: true, run: () => { void leaveGroupFromCard(group); } },
         ]);
       });
     }
