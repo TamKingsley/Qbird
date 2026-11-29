@@ -4,7 +4,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { t } from "./i18n";
 import { loadChatDisplay, getShowSeconds } from "./chat_prefs";
-import { historyDateRange, recordsListState, todayValue } from "./records_window_state";
+import {
+  historyDateRange,
+  normalizeConversation,
+  recordsListState,
+  todayValue,
+} from "./records_window_state";
 
 /// Standalone chat-records window served from records.html. The conversation
 /// arrives via the query string (?kind=&id=). Offers search, type
@@ -79,12 +84,14 @@ function formatTime(seconds: number): string {
 
 function parseConversation(): boolean {
   const params = new URLSearchParams(window.location.search);
-  kind = params.get("kind") ?? "self";
-  // The storage layer keys the self conversation off the literal "self" target,
-  // not an empty id; search rejects anything else. Normalise it once here so
-  // search, export and delete all agree on the same conversation handle.
-  peerId = kind === "self" ? "self" : (params.get("id") ?? "");
-  return ["self", "direct", "group"].includes(kind);
+  // Normalise once here so search, export and delete all agree on the same
+  // conversation handle; the storage layer keys self off the literal "self"
+  // target and rejects an empty id.
+  const parsed = normalizeConversation(params.get("kind") ?? "self", params.get("id"));
+  if (!parsed.kind) return false;
+  kind = parsed.kind;
+  peerId = parsed.target;
+  return true;
 }
 
 function fail(message: string): void {
@@ -282,6 +289,7 @@ function render(): void {
       <div class="records-date-filter">
         <label><span>${t("开始日期")}</span><input id="records-date-from" type="date" value="${escapeText(fromDate)}"></label>
         <label><span>${t("结束日期")}</span><input id="records-date-to" type="date" value="${escapeText(toDate)}"></label>
+        <button class="records-tab" id="records-all-dates" title="${t("清除日期范围，查看与导出全部历史")}">${t("全部时间")}</button>
         <small>${t("记录窗口日期筛选提示")}</small>
       </div>
       <div class="records-list" id="records-list">
@@ -297,7 +305,7 @@ function render(): void {
         </div>
         <div class="records-export-actions">
           <button class="outline" id="records-export-selected" ${exportBusy || !selected.size ? "disabled" : ""}>${t("导出所选")}（${selected.size}）</button>
-          <button class="outline" id="records-export-all" ${exportBusy || loading || !!loadError ? "disabled" : ""}>${t("导出全部会话")}</button>
+          <button class="outline" id="records-export-all" ${exportBusy || loading || !!loadError ? "disabled" : ""}>${fromDate || toDate ? t("导出当前范围") : t("导出全部会话")}</button>
         </div>
         <p id="records-export-status" role="status">${escapeText(exportNotice)}</p>
       </section>
@@ -332,6 +340,11 @@ function render(): void {
   document.getElementById("records-date-to")!.addEventListener("change", (event) => {
     toDate = (event.target as HTMLInputElement).value;
     scheduleLoadRows();
+  });
+  document.getElementById("records-all-dates")!.addEventListener("click", () => {
+    fromDate = "";
+    toDate = "";
+    scheduleLoadRows(true);
   });
   document.getElementById("tab-all")?.addEventListener("click", () => {
     typeFilter = "all";

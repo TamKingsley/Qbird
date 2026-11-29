@@ -280,6 +280,8 @@ const dict: Record<string, Entry> = {
   '下一页': { zh: '下一页', tw: '下一頁', en: 'Next page' },
   '导出所选': { zh: '导出所选', tw: '匯出所選', en: 'Export selected' },
   '导出全部会话': { zh: '导出全部会话', tw: '匯出整個會話', en: 'Export entire conversation' },
+  '清除日期范围，查看与导出全部历史': { zh: '清除日期范围，查看与导出全部历史', tw: '清除日期範圍，查看與匯出全部歷史', en: 'Clear dates to view and export all history' },
+  '导出当前范围': { zh: '导出当前范围', tw: '匯出目前範圍', en: 'Export current range' },
   '导出所选聊天记录': { zh: '导出所选聊天记录', tw: '匯出所選聊天記錄', en: 'Export selected chat records' },
   '导出全部聊天记录': { zh: '导出全部聊天记录', tw: '匯出全部聊天記錄', en: 'Export full conversation history' },
   '按联系人（单聊/群聊/自聊）选择会话，导出全部聊天记录；每个会话分别生成加密的 .qchat 文件。': { zh: '按联系人（单聊/群聊/自聊）选择会话，导出全部聊天记录；每个会话分别生成加密的 .qchat 文件。', tw: '按聯絡人（單聊／群聊／自聊）選擇會話，匯出全部聊天記錄；每個會話分別產生加密的 .qchat 檔案。', en: 'Select direct, group, or self conversations to export all history; each conversation is saved as a separate encrypted .qchat file.' },

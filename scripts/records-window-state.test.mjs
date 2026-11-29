@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { recordsListState } from "../src/records_window_state.ts";
-import { historyDateRange, todayValue } from "../src/records_window_state.ts";
+import {
+  historyDateRange,
+  normalizeConversation,
+  todayValue,
+} from "../src/records_window_state.ts";
 import { loadUntilFound } from "../src/search_navigation.ts";
 
 test("shows a loading state before asynchronous history queries finish", () => {
@@ -65,4 +70,22 @@ test("the records window defaults its range to the current local day", () => {
 
 test("the default day is zero padded for single-digit months and days", () => {
   assert.equal(todayValue(new Date(2026, 0, 5, 8, 0)), "2026-01-05");
+});
+
+test("self history always targets the literal self id", () => {
+  assert.deepEqual(normalizeConversation("self", ""), { kind: "self", target: "self" });
+  assert.deepEqual(normalizeConversation("self", null), { kind: "self", target: "self" });
+  assert.deepEqual(normalizeConversation("self", "other-id"), { kind: "self", target: "self" });
+});
+
+test("direct and group keep their ids; invalid kinds are rejected", () => {
+  assert.deepEqual(normalizeConversation("direct", "abc"), { kind: "direct", target: "abc" });
+  assert.deepEqual(normalizeConversation("group", null), { kind: "group", target: "" });
+  assert.deepEqual(normalizeConversation("Self", "abc"), { kind: null, target: "" });
+});
+
+test("records window command stays async to avoid a main-thread deadlock", () => {
+  const source = readFileSync(new URL("../src-tauri/src/app_state.rs", import.meta.url), "utf8");
+  assert.match(source, /pub async fn v1_open_records_window/);
+  assert.doesNotMatch(source, /\bpub fn v1_open_records_window/);
 });
