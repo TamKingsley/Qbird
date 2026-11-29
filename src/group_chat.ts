@@ -135,7 +135,7 @@ export class GroupChat {
     const sideLabel = this.sideOpen ? t('收起群信息') : t('展开群信息');
     return `<section class="self-chat has-info" aria-label="${t('群聊')}">
       <div class="chat-main">
-      <header class="chat-header"><div class="chat-identity"><span class="chat-avatar" id="group-avatar">${t('群')}</span><div><strong id="group-name"></strong><small id="group-subtitle">${t('群聊')}</small></div></div><div class="group-actions"><button class="outline" id="group-avatar-button" data-action="choose-group-avatar" hidden>${t('群头像')}</button><button class="outline" id="group-avatar-remove" data-action="clear-group-avatar" hidden>${t('移除头像')}</button><button class="outline chat-more" data-action="chat-menu" data-kind="group" aria-label="${t('会话菜单')}" title="${t('会话菜单')}">⋯</button><button class="outline" data-action="toggle-group-search">${t('搜索')}</button><button class="outline" id="group-leave" data-action="leave-group" ${this.readOnly ? 'hidden' : ''}>${this.isOwner ? t('解散群聊') : t('退出群聊')}</button></div></header>
+      <header class="chat-header"><div class="chat-identity"><span class="chat-avatar" id="group-avatar">${t('群')}</span><div><strong id="group-name"></strong><small id="group-subtitle">${t('群聊')}</small></div></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="group" aria-label="${t('会话菜单')}" title="${t('会话菜单')}">⋯</button></div></header>
       <div class="group-notice-editor" id="group-notice-editor" hidden><label for="group-notice-input">${t('群公告')}</label><textarea id="group-notice-input" rows="4" maxlength="2048" placeholder="${t('写下群公告，所有成员都会看到')}"></textarea><p id="group-notice-status" role="status"></p><div class="notice-actions"><button class="outline" data-action="group-notice-save">${t('保存')}</button><button class="outline danger" data-action="group-notice-clear">${t('清除公告')}</button><button class="outline" data-action="group-notice-close">${t('关闭')}</button></div></div>
       <div class="group-search" id="group-search" hidden>
         <div class="search-row">
@@ -272,8 +272,6 @@ export class GroupChat {
       this.members = members;
       this.contacts = contacts.filter(contact => contact.trust_state === 'verified');
       if (members.length) { this.owner = members.find(member => member.role === 'owner')?.member ?? this.owner; this.isOwner = this.owner === this.self; }
-      const leave = this.root.querySelector<HTMLButtonElement>('#group-leave');
-      if (leave) leave.textContent = this.isOwner ? t('解散群聊') : t('退出群聊');
       this.paintMembers();
       this.paintSubtitle();
       this.paintSearchMembers();
@@ -628,6 +626,10 @@ export class GroupChat {
   }
 
   get sideVisible(): boolean { return this.sideOpen; }
+
+  /// `isOwner` is resolved from the member list, so the header menu needs a
+  /// public read to decide which group-only entries to show.
+  get isGroupOwner(): boolean { return this.isOwner; }
 
   /// Reflects the in-memory sidebar state onto the DOM. Called after every
   /// re-render because `view()` rebuilds the whole section.
@@ -1286,10 +1288,6 @@ export class GroupChat {
 
   render(): void {
     this.paintAvatar();
-    const button = this.root.querySelector<HTMLButtonElement>('#group-avatar-button');
-    if (button) button.hidden = !this.isOwner;
-    const remove = this.root.querySelector<HTMLButtonElement>('#group-avatar-remove');
-    if (remove) remove.hidden = !this.isOwner;
     const name = this.root.querySelector<HTMLElement>('#group-name');
     const input = this.root.querySelector<HTMLTextAreaElement>('#group-input');
     if (name) name.textContent = this.name;

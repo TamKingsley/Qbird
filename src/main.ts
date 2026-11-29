@@ -407,8 +407,14 @@ function openChatMenu(button: HTMLElement, event: MouseEvent): void {
   const items: ContextItem[] = [
     { label: t('聊天记录'), run: () => { void openRecordsWindow(kind); } },
     ...(kind === 'group' ? [
-      { label: groupChat.sideVisible ? t('隐藏群信息') : t('显示群信息'), run: () => { groupChat.toggleSide(); } },
+      { label: t('搜索聊天记录'), run: () => { groupChat.toggleSearch(); } },
       { label: t('群公告'), run: () => { groupChat.toggleNoticeEditor(); } },
+      { label: groupChat.sideVisible ? t('隐藏群信息') : t('显示群信息'), run: () => { groupChat.toggleSide(); } },
+      ...(groupChat.isGroupOwner ? [
+        { label: t('群头像'), run: () => { void chooseGroupAvatar(); } },
+        { label: t('移除群头像'), run: () => { void clearGroupAvatar(); } },
+      ] : []),
+      { label: groupChat.isGroupOwner ? t('解散群聊') : t('退出群聊'), danger: true, run: () => { void groupChat.leave(); } },
     ] : []),
     { label: t('不显示此会话'), danger: true, run: () => {
       if (kind === 'direct') void direct.hide();
@@ -3792,7 +3798,6 @@ app.addEventListener('click', (event) => {
   if (action?.dataset.action === 'reject-group-file-offer' && action.dataset.id) { void groupChat.resolveOffer(action.dataset.id, false); return; }
   if (action?.dataset.action === 'group-older') { void groupChat.load(true); return; }
   if (action?.dataset.action === 'hide-group') { void groupChat.hide(); return; }
-  if (action?.dataset.action === 'leave-group') { void groupChat.leave(); return; }
   if (action?.dataset.action === 'save-notice-settings') { void saveNoticeSettings(); return; }
   if (action?.dataset.action === 'save-contact-privacy') { void saveContactPrivacy(); return; }
   if (action?.dataset.action === 'accept-request' && action.dataset.id) { void respondContactRequest(action.dataset.id, true); return; }
@@ -3843,8 +3848,6 @@ app.addEventListener('click', (event) => {
   if (action?.dataset.action === 'save-team-name') { void saveTeamName(); return; }
   if (action?.dataset.action === 'choose-team-logo') { void chooseTeamLogo(); return; }
   if (action?.dataset.action === 'clear-team-logo') { void clearTeamLogo(); return; }
-  if (action?.dataset.action === 'choose-group-avatar') { void chooseGroupAvatar(); return; }
-  if (action?.dataset.action === 'clear-group-avatar') { void clearGroupAvatar(); return; }
   if (action?.dataset.action === 'search-groups') { void searchGroups(); return; }
   if (action?.dataset.action === 'join-group' && action.dataset.group) {
     void requestJoin(action.dataset.group, action.dataset.name ?? '', action.dataset.owner ?? ''); return;
@@ -3872,7 +3875,6 @@ app.addEventListener('click', (event) => {
   if (action?.dataset.action === 'select-outbound' && remoteFingerprint) { selectFingerprint(remoteFingerprint); return; }
   if (action?.dataset.action === 'select-inbound' && action.dataset.fingerprint) { selectFingerprint(action.dataset.fingerprint); return; }
   if (action?.dataset.action === 'confirm-contact') { void confirmContact(); return; }
-  if (action?.dataset.action === 'toggle-group-search') { groupChat.toggleSearch(); return; }
   if (action?.dataset.action === 'group-search-close') { groupChat.closeSearch(); return; }
   if (action?.dataset.action === 'group-search-run') { void groupChat.runSearch(); return; }
   if (action?.dataset.action === 'group-reply' && action.dataset.id) { void groupChat.quote(action.dataset.id); return; }
