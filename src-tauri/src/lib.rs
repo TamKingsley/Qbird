@@ -22,8 +22,9 @@ pub mod probe;
 pub mod probe_service;
 pub mod protocol;
 pub mod retry_queue;
-pub mod stickers;
+pub mod user_archive;
 pub mod scan;
+pub mod stickers;
 pub mod storage;
 pub mod tls;
 
@@ -344,6 +345,9 @@ pub fn run() {
             app_state::v1_create_backup,
             app_state::v1_inspect_backup,
             app_state::v1_restore_backup,
+            app_state::v1_export_user_archive,
+            app_state::v1_inspect_user_archive,
+            app_state::v1_import_user_archive,
             app_state::v1_set_storage_quota,
             app_state::v1_deliver_direct,
             app_state::v1_flush_direct,

@@ -15,7 +15,7 @@ const MAGIC: &[u8; 14] = b"QBIRD-BACKUP-1";
 /// Format 2 wraps the v1 payload plus the attachment files, so chat images and
 /// files travel with the backup and are restored to the local attachments dir.
 const MAGIC2: &[u8; 14] = b"QBIRD-BACKUP-2";
-const MAX_ATTACH_TOTAL: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_ATTACH_TOTAL: u64 = 512 * 1024 * 1024;
 const SNAP_MAGIC: &[u8; 10] = b"QBIRDSNAP1";
 const FORMAT_VERSION: u8 = 1;
 const ITERATIONS: u32 = 200_000;
@@ -25,7 +25,7 @@ const KEY_LEN: usize = 32;
 const MIN_PASSWORD: usize = 8;
 const MAX_PASSWORD: usize = 256;
 const MAX_SNAPSHOT: u64 = 256 * 1024 * 1024;
-const MAX_BACKUP: u64 = MAX_SNAPSHOT + 4096;
+pub(crate) const MAX_BACKUP: u64 = MAX_SNAPSHOT + 4096;
 const CHECKSUM_HEX: usize = 64;
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -38,7 +38,9 @@ pub struct BackupInfo {
 
 fn invalid(message: &str) -> String { message.to_owned() }
 
-fn validate_password(password: &str) -> Result<(), String> {
+/// Password rules are shared with the user archive so both containers accept the
+/// same range and reject the same mistakes.
+pub(crate) fn validate_password(password: &str) -> Result<(), String> {
     let length = password.chars().count();
     if length < MIN_PASSWORD || length > MAX_PASSWORD {
         return Err(format!("备份密码需为 {MIN_PASSWORD}–{MAX_PASSWORD} 个字符"));
@@ -142,7 +144,11 @@ fn decrypt(password: &str, data: &[u8]) -> Result<Vec<u8>, String> {
     decrypt_with(MAGIC, password, data, MAX_BACKUP)
 }
 
-fn build_payload(snapshot: &[u8], include_chat: bool, message_count: u64, created_at: i64) -> (BackupInfo, Vec<u8>) {
+/// Builds the verified v1 payload layout: magic, flags, creation time, message
+/// count, SHA-256 of the snapshot, then the raw SQLite bytes. The user archive
+/// stores this same payload in `snapshot_b64` so both containers share one
+/// integrity check.
+pub(crate) fn build_payload(snapshot: &[u8], include_chat: bool, message_count: u64, created_at: i64) -> (BackupInfo, Vec<u8>) {
     let checksum = Sha256::digest(snapshot).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let info = BackupInfo { created_at, include_chat, message_count, checksum: checksum.clone() };
     let mut payload = Vec::with_capacity(SNAP_MAGIC.len() + 1 + 8 + 8 + CHECKSUM_HEX + snapshot.len());
@@ -165,7 +171,7 @@ fn parse_payload(password: &str, data: &[u8]) -> Result<(BackupInfo, Vec<u8>), S
 /// snapshot) from already-decrypted bytes. Shared by the v1 path and the
 /// format-2 bundle, whose `snapshot_b64` stores this exact payload, so the
 /// returned snapshot is the raw SQLite database and nothing else.
-fn parse_plaintext_payload(plaintext: &[u8]) -> Result<(BackupInfo, Vec<u8>), String> {
+pub(crate) fn parse_plaintext_payload(plaintext: &[u8]) -> Result<(BackupInfo, Vec<u8>), String> {
     let header = SNAP_MAGIC.len() + 1 + 8 + 8 + CHECKSUM_HEX;
     if plaintext.len() < header || &plaintext[..SNAP_MAGIC.len()] != SNAP_MAGIC {
         return Err("备份内容损坏".into());
@@ -196,7 +202,7 @@ fn parse_plaintext_payload(plaintext: &[u8]) -> Result<(BackupInfo, Vec<u8>), St
     Ok((BackupInfo { created_at, include_chat, message_count, checksum }, snapshot))
 }
 
-fn count_messages(snapshot_path: &Path) -> Result<u64, String> {
+pub(crate) fn count_messages(snapshot_path: &Path) -> Result<u64, String> {
     let connection = rusqlite::Connection::open_with_flags(snapshot_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|_| invalid("无法读取备份数据库"))?;
     let count: i64 = connection.query_row(
@@ -288,13 +294,15 @@ pub fn restore(password: &str, path: &Path, store: &mut Store, overwrite: bool) 
 
 // ---- Format 2: snapshot + attachments -------------------------------------
 
+/// One file inside a container. Shared with the user archive, which stores
+/// attachments and personalization files in the same shape.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct AttachEntry { path: String, data_b64: String }
+pub(crate) struct AttachEntry { pub path: String, pub data_b64: String }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct BackupBundle { info: BackupInfo, snapshot_b64: String, files: Vec<AttachEntry> }
 
-fn collect_attachments(store: &Store) -> Result<Vec<AttachEntry>, String> {
+pub(crate) fn collect_attachments(store: &Store) -> Result<Vec<AttachEntry>, String> {
     let root = store.attachments_dir();
     let mut files = Vec::new();
     let mut total = 0u64;
@@ -321,8 +329,23 @@ fn collect_attachments(store: &Store) -> Result<Vec<AttachEntry>, String> {
     Ok(files)
 }
 
-fn write_attachments(store: &Store, files: &[AttachEntry]) -> Result<u64, String> {
-    let root = store.attachments_dir();
+pub(crate) fn write_attachments(store: &Store, files: &[AttachEntry]) -> Result<u64, String> {
+    write_files(&store.attachments_dir(), files)
+}
+
+/// Writes container files under `root`, refusing absolute paths, drive letters and
+/// parent traversal. Existing files are kept so a restore never overwrites data.
+pub(crate) fn write_files(root: &std::path::Path, files: &[AttachEntry]) -> Result<u64, String> {
+    write_files_impl(root, files, false)
+}
+
+/// Same, but replaces existing files. The user archive owns the personalization
+/// files outright, so an import must not keep the previous avatar or tab layout.
+pub(crate) fn write_files_overwriting(root: &std::path::Path, files: &[AttachEntry]) -> Result<u64, String> {
+    write_files_impl(root, files, true)
+}
+
+fn write_files_impl(root: &std::path::Path, files: &[AttachEntry], overwrite: bool) -> Result<u64, String> {
     let mut restored = 0u64;
     for entry in files {
         // Path safety: reject absolute paths, parent traversal and drive letters.
@@ -332,7 +355,7 @@ fn write_attachments(store: &Store, files: &[AttachEntry]) -> Result<u64, String
             return Err("备份附件路径无效".into());
         }
         let target = root.join(rel);
-        if target.exists() { continue; }
+        if target.exists() && !overwrite { continue; }
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|_| invalid("无法创建附件目录"))?;
         }
