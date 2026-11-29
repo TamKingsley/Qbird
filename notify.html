@@ -6,14 +6,19 @@
     <title>Qbird 提醒</title>
   </head>
   <body class="notice-body">
-    <button id="notice-card" class="notice-card" type="button">
-      <span id="notice-avatar" class="notice-avatar">Q</span>
-      <span class="notice-body-text">
-        <strong id="notice-title">新消息</strong>
-        <span id="notice-preview"></span>
-      </span>
-      <span id="notice-count" class="notice-count" hidden></span>
-    </button>
+    <div id="notice-panel" class="notice-panel" hidden>
+      <div id="notice-head" class="notice-head" hidden>
+        <strong id="notice-head-title">新消息</strong>
+        <span id="notice-total" class="notice-total"></span>
+      </div>
+      <ul id="notice-list" class="notice-list" role="list"></ul>
+      <div class="notice-actions">
+        <button id="notice-dismiss" class="notice-action" type="button">忽略全部</button>
+        <button id="notice-expand" class="notice-action notice-action-end" type="button" hidden>
+          查看全部
+        </button>
+      </div>
+    </div>
     <script type="module" src="/src/notify.ts"></script>
   </body>
 </html>
