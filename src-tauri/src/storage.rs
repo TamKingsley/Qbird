@@ -4887,7 +4887,9 @@ fn quote_preview(body: &str) -> String {
 fn valid_reply_metadata(reply_to: Option<&str>, reply_sender: Option<&str>, reply_preview: Option<&str>) -> bool {
     reply_to.is_none_or(valid_message_id)
         && reply_sender.is_none_or(|value| !value.is_empty() && value.chars().count() <= 128 && !value.chars().any(char::is_control))
-        && reply_preview.is_none_or(|value| value.chars().count() <= REPLY_PREVIEW_MAX)
+        // Match protocol::MAX_REPLY_PREVIEW (320) so a frame the transport accepts is
+        // never rejected on ingest (which would drop the whole connection).
+        && reply_preview.is_none_or(|value| value.chars().count() <= REPLY_PREVIEW_MAX * 2)
         && reply_to.is_some() == reply_preview.is_some()
         && (reply_to.is_some() || reply_sender.is_none())
 }
@@ -4913,14 +4915,17 @@ fn direct_quote(connection: &Connection, self_id: &str, peer: &str, reply_to: Op
     } else {
         quote_preview(&body)
     };
-    let display_name = if quoted_sender == self_id {
+    // Never send the local first-person "我": the receiver would render it as its
+    // own words. Use the sender's own nickname (the peer knows this identity);
+    // when it is unset, omit it so the far end falls back to a neutral label.
+    let display_name: Option<String> = if quoted_sender == self_id {
         connection.query_row("SELECT value FROM settings WHERE key = 'profile_nickname'", [], |row| row.get::<_, String>(0))
-            .optional()?.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "我".into())
+            .optional()?.filter(|name| !name.trim().is_empty())
     } else {
         connection.query_row("SELECT COALESCE(NULLIF(remark, ''), display_name) FROM contacts WHERE fingerprint = ?1", [peer], |row| row.get::<_, String>(0))
-            .optional()?.unwrap_or_else(|| "联系人".into())
+            .optional()?.unwrap_or_else(|| "联系人".into()).into()
     };
-    Ok((Some(display_name), Some(preview)))
+    Ok((display_name, Some(preview)))
 }
 
 fn group_quote(connection: &Connection, group_id: &str, reply_to: Option<&str>)
@@ -5900,7 +5905,10 @@ mod tests {
         store.attach_image_batch(&direct_image.id, &batch, "直聊图片说明", 2).unwrap();
         let direct_reply = store.queue_direct_file_with_reply(&me, &peer, "reply.jpg", 4, &"d".repeat(64), Path::new("reply.jpg"), 3, Some(&direct_image.id)).unwrap();
         assert_eq!(direct_reply.reply_to.as_deref(), Some(direct_image.id.as_str()));
-        assert_eq!(direct_reply.reply_sender.as_deref(), Some("我"));
+        // Self-authored quotes must not carry the local "我"; with no nickname set the
+        // sender is omitted so the peer falls back to a neutral label instead of
+        // rendering "我" as if it were their own message.
+        assert_eq!(direct_reply.reply_sender, None);
         assert_eq!(direct_reply.reply_preview.as_deref(), Some("直聊图片说明"));
         let listed_direct = store.list_direct(&peer, 10, None).unwrap();
         let persisted_direct = listed_direct.iter().find(|message| message.id == direct_reply.id).unwrap();

@@ -15,9 +15,9 @@ pub enum Payload {
     Ready {},
     Text {
         id: String, body: String, created_at: i64, logical: i64,
-        #[serde(default)] reply_to: Option<String>,
-        #[serde(default)] reply_sender: Option<String>,
-        #[serde(default)] reply_preview: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_sender: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_preview: Option<String>,
     },
     Ack { id: String },
     /// Metadata only; the bytes follow as raw chunk frames after an accepted offer.
@@ -25,9 +25,9 @@ pub enum Payload {
     FileOffer {
         id: String, name: String, size: u64, sha256: String, created_at: i64, logical: i64,
         batch_id: Option<String>, caption: Option<String>,
-        #[serde(default)] reply_to: Option<String>,
-        #[serde(default)] reply_sender: Option<String>,
-        #[serde(default)] reply_preview: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_sender: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_preview: Option<String>,
     },
     FileAccept { id: String, offset: u64 },
     FileReject { id: String, reason: String },
@@ -38,9 +38,9 @@ pub enum Payload {
     GroupText {
         id: String, group_id: String, name: String, owner: String, members: Vec<String>,
         body: String, created_at: i64, logical: i64,
-        #[serde(default)] reply_to: Option<String>,
-        #[serde(default)] reply_sender: Option<String>,
-        #[serde(default)] reply_preview: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_sender: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_preview: Option<String>,
         #[serde(default)] mentions: Vec<String>,
     },
     /// A group file message. Bytes follow the same accept / raw chunk / complete
@@ -49,9 +49,9 @@ pub enum Payload {
         id: String, group_id: String, name: String, owner: String, members: Vec<String>,
         file_name: String, size: u64, sha256: String, created_at: i64, logical: i64,
         batch_id: Option<String>, caption: Option<String>,
-        #[serde(default)] reply_to: Option<String>,
-        #[serde(default)] reply_sender: Option<String>,
-        #[serde(default)] reply_preview: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_sender: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_preview: Option<String>,
     },
     /// Owner handover, signed by the current owner like a roster update.
     GroupTransfer { id: String, group_id: String, name: String, owner: String, members: Vec<String> },
@@ -156,8 +156,12 @@ fn valid_message_id(value: &str) -> bool {
 fn valid_quote(reply_to: Option<&str>, sender: Option<&str>, preview: Option<&str>) -> bool {
     reply_to.is_none_or(valid_message_id)
         && sender.is_none_or(|value| !value.is_empty() && value.chars().count() <= 128 && !value.chars().any(char::is_control))
-        && preview.is_none_or(|value| value.chars().count() <= MAX_REPLY_PREVIEW)
+        && preview.is_none_or(|value| value.chars().count() <= MAX_REPLY_PREVIEW
+            && !value.chars().any(char::is_control))
         && reply_to.is_some() == preview.is_some()
+        // Mirrors storage::valid_reply_metadata: a sender without a quote target is
+        // malformed and must be rejected here too, or the receiver drops the frame.
+        && (reply_to.is_some() || sender.is_none())
 }
 
 fn is_image_name(name: &str) -> bool {
@@ -533,5 +537,30 @@ mod tests {
         assert_eq!(read_frame(Cursor::new(&bytes)).unwrap(), transfer);
         assert!(write_frame(Vec::new(), &Payload::GroupDissolve { id: "d1".into(), group_id: "short".into() }).is_err());
         assert!(write_frame(Vec::new(), &Payload::GroupDissolve { id: "d1".into(), group_id: "1".repeat(32) }).is_ok());
+    }
+
+    #[test]
+    fn quote_metadata_is_bounded_and_backward_compatible() {
+        // No quote: the reply fields must stay out of the frame, so a peer that
+        // predates quoting (deny_unknown_fields) can still read ordinary text.
+        let plain = Payload::Text { id: "m1".into(), body: "hi".into(), created_at: 1, logical: 1,
+            reply_to: None, reply_sender: None, reply_preview: None };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &plain).unwrap();
+        let wire = String::from_utf8_lossy(&bytes);
+        assert!(!wire.contains("reply_to"), "unused quote fields leaked into the frame");
+
+        // A quote with both an id and a preview is accepted.
+        let quoted = Payload::Text { id: "m2".into(), body: "re".into(), created_at: 1, logical: 2,
+            reply_to: Some("m1".into()), reply_sender: Some("Alice".into()),
+            reply_preview: Some("hi".into()) };
+        assert!(write_frame(Vec::new(), &quoted).is_ok());
+
+        // Oversized previews and a sender without a target are rejected.
+        assert!(write_frame(Vec::new(), &Payload::Text { id: "m3".into(), body: "re".into(), created_at: 1, logical: 3,
+            reply_to: Some("m1".into()), reply_sender: None,
+            reply_preview: Some("p".repeat(MAX_REPLY_PREVIEW + 1)) }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::Text { id: "m4".into(), body: "re".into(), created_at: 1, logical: 4,
+            reply_to: None, reply_sender: Some("Alice".into()), reply_preview: None }).is_err());
     }
 }
