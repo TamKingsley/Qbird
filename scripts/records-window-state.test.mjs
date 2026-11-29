@@ -32,7 +32,10 @@ test("search navigation continues past twenty pages to find older messages", asy
     () => loaded >= 21,
     () => pages < 25,
     () => loaded,
-    async () => { pages += 1; loaded += 1; },
+    async () => {
+      pages += 1;
+      loaded += 1;
+    },
   );
   assert.equal(pages, 21);
 });
@@ -43,7 +46,9 @@ test("search navigation stops when paging makes no progress", async () => {
     () => false,
     () => true,
     () => 10,
-    async () => { pages += 1; },
+    async () => {
+      pages += 1;
+    },
   );
   assert.equal(pages, 1);
 });
@@ -55,8 +60,14 @@ test("date filters include the complete selected local calendar day", () => {
   assert.notEqual(range.until, null);
   const start = new Date(range.since * 1000);
   const nextDay = new Date((range.until + 1) * 1000);
-  assert.deepEqual([start.getFullYear(), start.getMonth(), start.getDate(), start.getHours()], [2026, 10, 23, 0]);
-  assert.deepEqual([nextDay.getFullYear(), nextDay.getMonth(), nextDay.getDate(), nextDay.getHours()], [2026, 10, 24, 0]);
+  assert.deepEqual(
+    [start.getFullYear(), start.getMonth(), start.getDate(), start.getHours()],
+    [2026, 10, 23, 0],
+  );
+  assert.deepEqual(
+    [nextDay.getFullYear(), nextDay.getMonth(), nextDay.getDate(), nextDay.getHours()],
+    [2026, 10, 24, 0],
+  );
 });
 
 test("date filters reject invalid calendar dates and reversed ranges", () => {

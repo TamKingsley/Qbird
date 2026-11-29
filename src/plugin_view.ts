@@ -10,7 +10,8 @@ export function base64ToBytes(text: string): Uint8Array {
 
 /// Injects a policy that blocks network and same-origin access before the plugin runs.
 export function pluginDocument(html: string): string {
-  const policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:\">";
+  const policy =
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:\">";
   const head = /<head[^>]*>/i.exec(html);
   if (head) {
     const at = head.index + head[0].length;
@@ -24,18 +25,22 @@ export function pluginDocument(html: string): string {
   return `${policy}${html}`;
 }
 
-export const PLUGIN_HANDSHAKE = 'qbird:preview';
+export const PLUGIN_HANDSHAKE = "qbird:preview";
 
-export function createPluginFrame(html: string, bytes: Uint8Array, name: string): HTMLIFrameElement {
-  const frame = document.createElement('iframe');
-  frame.className = 'plugin-preview';
-  frame.setAttribute('sandbox', 'allow-scripts');
-  frame.setAttribute('referrerpolicy', 'no-referrer');
+export function createPluginFrame(
+  html: string,
+  bytes: Uint8Array,
+  name: string,
+): HTMLIFrameElement {
+  const frame = document.createElement("iframe");
+  frame.className = "plugin-preview";
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("referrerpolicy", "no-referrer");
   frame.srcdoc = pluginDocument(html);
   // A copy keeps the caller's buffer intact; the frame only ever sees this preview.
   const copy = bytes.slice();
-  frame.addEventListener('load', () => {
-    frame.contentWindow?.postMessage({ type: PLUGIN_HANDSHAKE, name, bytes: copy.buffer }, '*');
+  frame.addEventListener("load", () => {
+    frame.contentWindow?.postMessage({ type: PLUGIN_HANDSHAKE, name, bytes: copy.buffer }, "*");
   });
   return frame;
 }

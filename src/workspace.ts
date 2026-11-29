@@ -7,31 +7,31 @@
 // Tabs are described by serializable sources, so the layout can be written to
 // workspace.json and rebuilt on the next launch. Content is always reloaded by id;
 // nothing binary is persisted.
-import { invoke, isTauri } from '@tauri-apps/api/core';
-import { attachImageViewer } from './image_viewer';
-import { createPluginFrame } from './plugin_view';
-import { t, trError } from './i18n';
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { attachImageViewer } from "./image_viewer";
+import { createPluginFrame } from "./plugin_view";
+import { t, trError } from "./i18n";
 
 export type LoadedTab =
-  | { kind: 'image'; src: string }
-  | { kind: 'pdf'; bytes: ArrayBuffer }
-  | { kind: 'text' | 'markdown' | 'html'; text: string }
-  | { kind: 'plugin'; html: string; bytes: Uint8Array }
-  | { kind: 'unsupported'; reason: string }
-  | { kind: 'error'; message: string };
+  | { kind: "image"; src: string }
+  | { kind: "pdf"; bytes: ArrayBuffer }
+  | { kind: "text" | "markdown" | "html"; text: string }
+  | { kind: "plugin"; html: string; bytes: Uint8Array }
+  | { kind: "unsupported"; reason: string }
+  | { kind: "error"; message: string };
 
 export type TabActions = { systemOpen?: () => void; reveal?: () => void };
 
 /// Only serializable data; loaders and DOM are rebuilt from this on restore.
 export type WorkspaceSource =
-  | { kind: 'direct-file'; messageId: string; name: string }
-  | { kind: 'group-file'; groupId: string; messageId: string; name: string }
-  | { kind: 'web'; url: string };
+  | { kind: "direct-file"; messageId: string; name: string }
+  | { kind: "group-file"; groupId: string; messageId: string; name: string }
+  | { kind: "web"; url: string };
 
 export type ResolvedSource = { title?: string; loaded: LoadedTab; actions?: TabActions };
 export type WorkspaceResolver = (source: WorkspaceSource) => Promise<ResolvedSource>;
 
-type GroupId = 'a' | 'b';
+type GroupId = "a" | "b";
 
 type Tab = {
   key: string;
@@ -41,7 +41,7 @@ type Tab = {
   pane: HTMLElement;
   button: HTMLElement;
   actions: TabActions;
-  kind: LoadedTab['kind'] | 'loading' | 'web';
+  kind: LoadedTab["kind"] | "loading" | "web";
   revoke: (() => void) | null;
   destroy: (() => void) | null;
   reload: (() => void) | null;
@@ -69,7 +69,7 @@ class Workspace {
     b: { tabs: [], active: null },
   };
   private split = false;
-  private focused: GroupId = 'a';
+  private focused: GroupId = "a";
   private width = DEFAULT_WIDTH;
   private root: HTMLElement | null = null;
   private toolbarEl: HTMLElement | null = null;
@@ -82,7 +82,7 @@ class Workspace {
   private resolver: WorkspaceResolver | null = null;
   private canSave = false;
   private saveTimer = 0;
-  private hint = '';
+  private hint = "";
   private hintTimer = 0;
   private keyBound = false;
 
@@ -98,40 +98,45 @@ class Workspace {
   open(source: WorkspaceSource): void {
     this.ensure();
     const existing = this.findTab(keyOf(source));
-    if (existing) { this.activate(existing); return; }
-    const group: GroupId = this.split ? this.focused : 'a';
+    if (existing) {
+      this.activate(existing);
+      return;
+    }
+    const group: GroupId = this.split ? this.focused : "a";
     this.createTab(source, group, true);
   }
 
   openUrl(raw: string): void {
     const url = normalizeUrl(raw);
     if (!url) return;
-    this.open({ kind: 'web', url });
+    this.open({ kind: "web", url });
   }
 
   closeAll(): void {
     for (const tab of this.tabs()) this.dispose(tab);
     this.groups = { a: { tabs: [], active: null }, b: { tabs: [], active: null } };
     this.split = false;
-    this.focused = 'a';
+    this.focused = "a";
     this.paint();
     this.scheduleSave();
   }
 
   /// Kept as a hook for render(): the panel is outside #app, so only layout needs a
   /// refresh, never re-parenting.
-  refreshLayout(): void { if (this.root) this.applyLayout(); }
+  refreshLayout(): void {
+    if (this.root) this.applyLayout();
+  }
 
   /// Hides the panel while the app is locked; tabs and iframes stay alive.
   suspend(): void {
     if (!this.root) return;
-    this.root.style.display = 'none';
-    document.body.classList.remove('ws-open');
+    this.root.style.display = "none";
+    document.body.classList.remove("ws-open");
   }
 
   resume(): void {
     if (!this.root) return;
-    this.root.style.display = '';
+    this.root.style.display = "";
     this.applyLayout();
   }
 
@@ -141,8 +146,8 @@ class Workspace {
     if (this.hintEl) this.hintEl.textContent = text;
     window.clearTimeout(this.hintTimer);
     this.hintTimer = window.setTimeout(() => {
-      this.hint = '';
-      if (this.hintEl) this.hintEl.textContent = '';
+      this.hint = "";
+      if (this.hintEl) this.hintEl.textContent = "";
     }, 6000);
   }
 
@@ -150,44 +155,50 @@ class Workspace {
   async restore(): Promise<void> {
     try {
       if (isTauri()) {
-        const raw = await invoke<string | null>('v1_workspace_state');
+        const raw = await invoke<string | null>("v1_workspace_state");
         if (raw && raw.length <= MAX_STATE_BYTES) this.applyState(parseState(raw));
       }
-    } catch { /* a corrupt or missing layout simply starts empty */ }
+    } catch {
+      /* a corrupt or missing layout simply starts empty */
+    }
     this.canSave = true;
   }
 
   private applyState(state: PersistedState | null): void {
     if (!state) return;
     this.ensure();
-    this.width = Math.min(window.innerWidth * 0.7, Math.max(MIN_WIDTH, state.width || DEFAULT_WIDTH));
+    this.width = Math.min(
+      window.innerWidth * 0.7,
+      Math.max(MIN_WIDTH, state.width || DEFAULT_WIDTH),
+    );
     this.split = state.split;
-    for (const group of ['a', 'b'] as const) {
+    for (const group of ["a", "b"] as const) {
       for (const entry of state.groups[group].tabs) {
         const source = validSource(entry.source);
         if (!source) continue;
         this.createTab(source, group, false);
       }
     }
-    for (const group of ['a', 'b'] as const) {
+    for (const group of ["a", "b"] as const) {
       const requested = state.groups[group].active;
       const groupState = this.groups[group];
-      groupState.active = requested && groupState.tabs.some((tab) => tab.key === requested)
-        ? requested
-        : groupState.tabs[groupState.tabs.length - 1]?.key ?? null;
+      groupState.active =
+        requested && groupState.tabs.some((tab) => tab.key === requested)
+          ? requested
+          : (groupState.tabs[groupState.tabs.length - 1]?.key ?? null);
     }
-    this.focused = state.focused === 'b' && this.groups.b.tabs.length ? 'b' : 'a';
+    this.focused = state.focused === "b" && this.groups.b.tabs.length ? "b" : "a";
     this.paint();
   }
 
   private ensure(): void {
     if (this.root) return;
-    const root = document.createElement('aside');
-    root.id = 'workspace-panel';
-    root.className = 'workspace-panel';
+    const root = document.createElement("aside");
+    root.id = "workspace-panel";
+    root.className = "workspace-panel";
     root.hidden = true;
-    root.dataset.focus = 'a';
-    root.setAttribute('aria-label', t('右侧工作区'));
+    root.dataset.focus = "a";
+    root.setAttribute("aria-label", t("右侧工作区"));
     root.innerHTML = `
       <div class="ws-resizer" data-ws="resizer" aria-hidden="true"></div>
       <header class="ws-header">
@@ -197,8 +208,8 @@ class Workspace {
             <div class="ws-group" data-group="b"><div class="ws-tabs" data-tabs="b" role="tablist"></div></div>
           </div>
           <div class="ws-head-actions">
-            <button type="button" class="outline ws-split" data-ws="split">${t('分屏')}</button>
-            <button type="button" class="outline ws-close-all" data-ws="close-all">${t('全部关闭')}</button>
+            <button type="button" class="outline ws-split" data-ws="split">${t("分屏")}</button>
+            <button type="button" class="outline ws-close-all" data-ws="close-all">${t("全部关闭")}</button>
           </div>
         </div>
         <div class="ws-toolbar" id="ws-toolbar"></div>
@@ -210,21 +221,25 @@ class Workspace {
       </div>`;
     document.body.append(root);
     this.root = root;
-    this.toolbarEl = root.querySelector<HTMLElement>('#ws-toolbar');
-    this.hintEl = root.querySelector<HTMLElement>('#ws-hint');
+    this.toolbarEl = root.querySelector<HTMLElement>("#ws-toolbar");
+    this.hintEl = root.querySelector<HTMLElement>("#ws-hint");
     this.splitButton = root.querySelector<HTMLButtonElement>('[data-ws="split"]');
-    for (const group of ['a', 'b'] as const) {
+    for (const group of ["a", "b"] as const) {
       this.strips[group] = root.querySelector<HTMLElement>(`[data-tabs="${group}"]`)!;
       this.bodies[group] = root.querySelector<HTMLElement>(`[data-body="${group}"]`)!;
       this.bindGroup(this.strips[group], this.bodies[group], group);
     }
-    root.querySelector<HTMLElement>('[data-ws="close-all"]')?.addEventListener('click', () => this.closeAll());
-    this.splitButton?.addEventListener('click', () => this.toggleSplit());
-    root.querySelector<HTMLElement>('[data-ws="resizer"]')?.addEventListener('pointerdown', (event) => this.startResize(event));
+    root
+      .querySelector<HTMLElement>('[data-ws="close-all"]')
+      ?.addEventListener("click", () => this.closeAll());
+    this.splitButton?.addEventListener("click", () => this.toggleSplit());
+    root
+      .querySelector<HTMLElement>('[data-ws="resizer"]')
+      ?.addEventListener("pointerdown", (event) => this.startResize(event));
     if (!this.keyBound) {
       this.keyBound = true;
-      window.addEventListener('keydown', (event) => {
-        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'w') {
+      window.addEventListener("keydown", (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w") {
           const active = this.focusedTab();
           if (!active) return;
           const target = event.target as HTMLElement | null;
@@ -238,33 +253,33 @@ class Workspace {
   }
 
   private bindGroup(strip: HTMLElement, body: HTMLElement, group: GroupId): void {
-    strip.addEventListener('dragover', (event) => {
+    strip.addEventListener("dragover", (event) => {
       if (!this.dragKey) return;
       event.preventDefault();
       this.dropIndex[group] = this.indexAt(strip, event.clientX);
       this.markDrop(group, this.dropIndex[group]);
     });
-    strip.addEventListener('dragleave', (event) => {
+    strip.addEventListener("dragleave", (event) => {
       if (!strip.contains(event.relatedTarget as Node | null)) this.clearDropMarks();
     });
-    strip.addEventListener('drop', (event) => {
+    strip.addEventListener("drop", (event) => {
       event.preventDefault();
       const key = this.dragKey;
       const index = this.dropIndex[group];
       this.clearDropMarks();
       if (key) this.moveTab(key, group, index);
     });
-    body.addEventListener('dragover', (event) => {
+    body.addEventListener("dragover", (event) => {
       if (!this.dragKey) return;
       event.preventDefault();
-      body.classList.add('drop-active');
+      body.classList.add("drop-active");
     });
-    body.addEventListener('dragleave', (event) => {
-      if (!body.contains(event.relatedTarget as Node | null)) body.classList.remove('drop-active');
+    body.addEventListener("dragleave", (event) => {
+      if (!body.contains(event.relatedTarget as Node | null)) body.classList.remove("drop-active");
     });
-    body.addEventListener('drop', (event) => {
+    body.addEventListener("drop", (event) => {
       event.preventDefault();
-      body.classList.remove('drop-active');
+      body.classList.remove("drop-active");
       const key = this.dragKey;
       this.clearDropMarks();
       if (key) this.moveTab(key, group, this.groups[group].tabs.length);
@@ -272,7 +287,7 @@ class Workspace {
   }
 
   private indexAt(strip: HTMLElement, clientX: number): number {
-    const buttons = [...strip.querySelectorAll<HTMLElement>('.ws-tab')];
+    const buttons = [...strip.querySelectorAll<HTMLElement>(".ws-tab")];
     for (let index = 0; index < buttons.length; index += 1) {
       const rect = buttons[index].getBoundingClientRect();
       if (clientX < rect.left + rect.width / 2) return index;
@@ -282,17 +297,18 @@ class Workspace {
 
   private markDrop(group: GroupId, index: number): void {
     this.clearDropMarks();
-    const buttons = [...this.strips[group].querySelectorAll<HTMLElement>('.ws-tab')];
+    const buttons = [...this.strips[group].querySelectorAll<HTMLElement>(".ws-tab")];
     const target = buttons[index];
-    if (target) target.classList.add('drop-before');
-    else this.strips[group].classList.add('drop-end');
+    if (target) target.classList.add("drop-before");
+    else this.strips[group].classList.add("drop-end");
   }
 
   private clearDropMarks(): void {
-    for (const group of ['a', 'b'] as const) {
-      this.strips[group].classList.remove('drop-end');
-      for (const button of this.strips[group].querySelectorAll('.ws-tab')) button.classList.remove('drop-before');
-      this.bodies[group].classList.remove('drop-active');
+    for (const group of ["a", "b"] as const) {
+      this.strips[group].classList.remove("drop-end");
+      for (const button of this.strips[group].querySelectorAll(".ws-tab"))
+        button.classList.remove("drop-before");
+      this.bodies[group].classList.remove("drop-active");
     }
   }
 
@@ -325,19 +341,19 @@ class Workspace {
       if (moved.length) {
         this.groups.b.tabs = [];
         for (const tab of moved) {
-          tab.group = 'a';
+          tab.group = "a";
           this.groups.a.tabs.push(tab);
           this.groups.a.active = tab.key;
           this.placeTab(tab);
         }
-        this.focused = 'a';
+        this.focused = "a";
       } else {
-        this.focused = this.focused === 'b' ? 'a' : this.focused;
+        this.focused = this.focused === "b" ? "a" : this.focused;
       }
       this.split = false;
     } else {
       this.split = true;
-      this.focused = this.groups[this.focused].active ? this.focused : 'a';
+      this.focused = this.groups[this.focused].active ? this.focused : "a";
     }
     this.paint();
     this.scheduleSave();
@@ -351,47 +367,66 @@ class Workspace {
       return existing;
     }
     if (this.tabs().length >= MAX_TABS) {
-      const victim = this.tabs().find((tab) => tab.key !== this.focusedTab()?.key) ?? this.tabs()[0];
+      const victim =
+        this.tabs().find((tab) => tab.key !== this.focusedTab()?.key) ?? this.tabs()[0];
       if (victim) this.closeTab(victim.key);
-      this.hint = `${t('最多同时打开')}${MAX_TABS}${t('个标签，已关闭最早的标签')}`;
+      this.hint = `${t("最多同时打开")}${MAX_TABS}${t("个标签，已关闭最早的标签")}`;
     }
-    const pane = document.createElement('div');
-    pane.className = 'ws-pane';
-    const button = document.createElement('div');
-    button.className = 'ws-tab';
-    button.setAttribute('role', 'tab');
+    const pane = document.createElement("div");
+    pane.className = "ws-pane";
+    const button = document.createElement("div");
+    button.className = "ws-tab";
+    button.setAttribute("role", "tab");
     button.dataset.wsKey = key;
     button.draggable = true;
-    const label = document.createElement('span');
-    label.className = 'ws-tab-title';
+    const label = document.createElement("span");
+    label.className = "ws-tab-title";
     const title = titleOf(source);
     label.textContent = title;
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'ws-tab-close';
-    close.setAttribute('aria-label', `${t('关闭')}${title}`);
-    close.textContent = '×';
-    close.addEventListener('click', (event) => { event.stopPropagation(); this.closeTab(key); });
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "ws-tab-close";
+    close.setAttribute("aria-label", `${t("关闭")}${title}`);
+    close.textContent = "×";
+    close.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.closeTab(key);
+    });
     button.append(label, close);
-    button.addEventListener('click', () => {
+    button.addEventListener("click", () => {
       const tab = this.findTab(key);
       if (tab) this.activate(tab);
     });
-    button.addEventListener('auxclick', (event) => { if (event.button === 1) { event.preventDefault(); this.closeTab(key); } });
-    button.addEventListener('dragstart', (event) => {
-      this.dragKey = key;
-      button.classList.add('dragging');
-      event.dataTransfer?.setData('text/plain', key);
-      if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+    button.addEventListener("auxclick", (event) => {
+      if (event.button === 1) {
+        event.preventDefault();
+        this.closeTab(key);
+      }
     });
-    button.addEventListener('dragend', () => {
-      button.classList.remove('dragging');
+    button.addEventListener("dragstart", (event) => {
+      this.dragKey = key;
+      button.classList.add("dragging");
+      event.dataTransfer?.setData("text/plain", key);
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+    });
+    button.addEventListener("dragend", () => {
+      button.classList.remove("dragging");
       this.dragKey = null;
       this.clearDropMarks();
     });
     const tab: Tab = {
-      key, source, group, title, pane, button, actions: {}, kind: 'loading',
-      revoke: null, destroy: null, reload: null, url: source.kind === 'web' ? source.url : '',
+      key,
+      source,
+      group,
+      title,
+      pane,
+      button,
+      actions: {},
+      kind: "loading",
+      revoke: null,
+      destroy: null,
+      reload: null,
+      url: source.kind === "web" ? source.url : "",
     };
     this.groups[group].tabs.push(tab);
     this.placeTab(tab);
@@ -406,18 +441,19 @@ class Workspace {
   }
 
   private placeTab(tab: Tab): void {
-    if (tab.button.parentElement !== this.strips[tab.group]) this.strips[tab.group].append(tab.button);
+    if (tab.button.parentElement !== this.strips[tab.group])
+      this.strips[tab.group].append(tab.button);
     if (tab.pane.parentElement !== this.bodies[tab.group]) this.bodies[tab.group].append(tab.pane);
   }
 
   private load(tab: Tab): void {
-    if (tab.source.kind === 'web') {
+    if (tab.source.kind === "web") {
       this.paintWeb(tab, tab.source.url);
       return;
     }
     const resolver = this.resolver;
     if (!resolver) {
-      this.paintContent(tab, { kind: 'unsupported', reason: t('预览模块尚未就绪，请稍后重试') });
+      this.paintContent(tab, { kind: "unsupported", reason: t("预览模块尚未就绪，请稍后重试") });
       return;
     }
     void resolver(tab.source)
@@ -425,7 +461,7 @@ class Workspace {
         if (!this.tabs().includes(tab)) return;
         if (resolved.title && resolved.title !== tab.title) {
           tab.title = resolved.title;
-          const label = tab.button.querySelector('.ws-tab-title');
+          const label = tab.button.querySelector(".ws-tab-title");
           if (label) label.textContent = resolved.title;
         }
         tab.actions = resolved.actions ?? {};
@@ -433,7 +469,7 @@ class Workspace {
       })
       .catch((error: unknown) => {
         if (!this.tabs().includes(tab)) return;
-        this.paintContent(tab, { kind: 'error', message: trError(error, t('无法读取该文件')) });
+        this.paintContent(tab, { kind: "error", message: trError(error, t("无法读取该文件")) });
       });
   }
 
@@ -453,10 +489,11 @@ class Workspace {
     group.tabs.splice(index, 1);
     tab.button.remove();
     tab.pane.remove();
-    if (group.active === key) group.active = group.tabs[Math.min(index, group.tabs.length - 1)]?.key ?? null;
+    if (group.active === key)
+      group.active = group.tabs[Math.min(index, group.tabs.length - 1)]?.key ?? null;
     if (this.focused === tab.group && !group.active) {
-      const other: GroupId = tab.group === 'a' ? 'b' : 'a';
-      this.focused = this.groups[other].active ? other : 'a';
+      const other: GroupId = tab.group === "a" ? "b" : "a";
+      this.focused = this.groups[other].active ? other : "a";
     }
     this.paint();
     this.scheduleSave();
@@ -465,7 +502,10 @@ class Workspace {
   private dispose(tab: Tab): void {
     tab.destroy?.();
     tab.destroy = null;
-    if (tab.revoke) { tab.revoke(); tab.revoke = null; }
+    if (tab.revoke) {
+      tab.revoke();
+      tab.revoke = null;
+    }
     tab.reload = null;
   }
 
@@ -480,7 +520,7 @@ class Workspace {
   private focusedTab(): Tab | null {
     const active = this.groups[this.focused].active;
     if (active) return this.findTab(active);
-    const fallback = this.groups[this.focused === 'a' ? 'b' : 'a'].active;
+    const fallback = this.groups[this.focused === "a" ? "b" : "a"].active;
     return fallback ? this.findTab(fallback) : null;
   }
 
@@ -488,54 +528,60 @@ class Workspace {
     if (!this.root) return;
     const total = this.tabs().length;
     this.root.hidden = total === 0;
-    this.root.classList.toggle('split', this.split && total > 0);
+    this.root.classList.toggle("split", this.split && total > 0);
     this.root.dataset.focus = this.focused;
     if (!total) {
       this.root.hidden = true;
-      for (const group of ['a', 'b'] as const) {
+      for (const group of ["a", "b"] as const) {
         this.strips[group].replaceChildren();
         this.bodies[group].replaceChildren();
       }
       this.toolbarEl?.replaceChildren();
-      if (this.hintEl) this.hintEl.textContent = '';
-      this.hint = '';
+      if (this.hintEl) this.hintEl.textContent = "";
+      this.hint = "";
       this.applyLayout();
       return;
     }
-    if (this.splitButton) this.splitButton.textContent = this.split ? t('取消分屏') : t('分屏');
-    for (const group of ['a', 'b'] as const) {
-      const visible = group === 'a' || this.split;
+    if (this.splitButton) this.splitButton.textContent = this.split ? t("取消分屏") : t("分屏");
+    for (const group of ["a", "b"] as const) {
+      const visible = group === "a" || this.split;
       const strip = this.strips[group];
       const body = this.bodies[group];
-      strip.parentElement?.toggleAttribute('hidden', !visible);
+      strip.parentElement?.toggleAttribute("hidden", !visible);
       body.hidden = !visible;
       this.renderEmpty(group);
       for (const tab of this.groups[group].tabs) {
         const active = tab.key === this.groups[group].active;
-        tab.button.classList.toggle('active', active);
-        tab.button.setAttribute('aria-selected', active ? 'true' : 'false');
+        tab.button.classList.toggle("active", active);
+        tab.button.setAttribute("aria-selected", active ? "true" : "false");
         tab.pane.hidden = !active;
       }
       const focused = this.focused === group;
-      this.strips[group].parentElement?.classList.toggle('focused', focused);
+      this.strips[group].parentElement?.classList.toggle("focused", focused);
     }
     this.paintToolbar(this.focusedTab());
     if (this.hintEl) this.hintEl.textContent = this.hint;
-    this.hint = '';
+    this.hint = "";
     this.applyLayout();
     const activeTab = this.focusedTab();
-    activeTab?.button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    activeTab?.button.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   private renderEmpty(group: GroupId): void {
     const body = this.bodies[group];
-    const existing = body.querySelector<HTMLElement>(':scope > .ws-empty');
+    const existing = body.querySelector<HTMLElement>(":scope > .ws-empty");
     const empty = this.groups[group].tabs.length === 0;
-    if (!empty) { existing?.remove(); return; }
+    if (!empty) {
+      existing?.remove();
+      return;
+    }
     if (existing) return;
-    const placeholder = document.createElement('p');
-    placeholder.className = 'ws-empty';
-    placeholder.textContent = group === 'b' ? t('拖一个标签到这里，左右并排查看') : t('这个分屏组还没有标签，可把标签拖进来');
+    const placeholder = document.createElement("p");
+    placeholder.className = "ws-empty";
+    placeholder.textContent =
+      group === "b"
+        ? t("拖一个标签到这里，左右并排查看")
+        : t("这个分屏组还没有标签，可把标签拖进来");
     body.append(placeholder);
   }
 
@@ -543,26 +589,26 @@ class Workspace {
     if (!this.toolbarEl) return;
     this.toolbarEl.replaceChildren();
     if (!tab) return;
-    const title = document.createElement('strong');
-    title.className = 'ws-toolbar-title';
+    const title = document.createElement("strong");
+    title.className = "ws-toolbar-title";
     title.textContent = tab.title;
     this.toolbarEl.append(title);
-    const actions = document.createElement('div');
-    actions.className = 'ws-toolbar-actions';
+    const actions = document.createElement("div");
+    actions.className = "ws-toolbar-actions";
     const add = (label: string, run: () => void) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'outline';
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "outline";
       button.textContent = label;
-      button.addEventListener('click', run);
+      button.addEventListener("click", run);
       actions.append(button);
     };
     if (tab.url) {
-      add(t('刷新'), () => this.reloadWeb(tab));
-      add(t('在系统浏览器打开'), () => this.openExternal(tab.url));
+      add(t("刷新"), () => this.reloadWeb(tab));
+      add(t("在系统浏览器打开"), () => this.openExternal(tab.url));
     }
-    if (tab.actions.systemOpen) add(t('用默认程序打开'), () => tab.actions.systemOpen?.());
-    if (tab.actions.reveal) add(t('打开所在目录'), () => tab.actions.reveal?.());
+    if (tab.actions.systemOpen) add(t("用默认程序打开"), () => tab.actions.systemOpen?.());
+    if (tab.actions.reveal) add(t("打开所在目录"), () => tab.actions.reveal?.());
     this.toolbarEl.append(actions);
   }
 
@@ -570,81 +616,92 @@ class Workspace {
     tab.kind = loaded.kind;
     tab.destroy?.();
     tab.destroy = null;
-    if (tab.revoke) { tab.revoke(); tab.revoke = null; }
+    if (tab.revoke) {
+      tab.revoke();
+      tab.revoke = null;
+    }
     tab.pane.replaceChildren();
-    tab.pane.classList.remove('is-media', 'is-web');
-    if (loaded.kind === 'image') {
-      tab.pane.classList.add('is-media');
+    tab.pane.classList.remove("is-media", "is-web");
+    if (loaded.kind === "image") {
+      tab.pane.classList.add("is-media");
       const viewer = attachImageViewer(loaded.src, tab.title);
       tab.destroy = viewer.destroy;
       tab.pane.append(viewer.element);
-    } else if (loaded.kind === 'pdf') {
-      tab.pane.classList.add('is-media');
-      const blob = new Blob([loaded.bytes], { type: 'application/pdf' });
+    } else if (loaded.kind === "pdf") {
+      tab.pane.classList.add("is-media");
+      const blob = new Blob([loaded.bytes], { type: "application/pdf" });
       const url = URL.createObjectURL(blob);
       tab.revoke = () => URL.revokeObjectURL(url);
-      const frame = document.createElement('iframe');
-      frame.className = 'ws-pdf';
+      const frame = document.createElement("iframe");
+      frame.className = "ws-pdf";
       frame.src = url;
-      frame.setAttribute('referrerpolicy', 'no-referrer');
+      frame.setAttribute("referrerpolicy", "no-referrer");
       frame.title = tab.title;
       tab.pane.append(frame);
-      const tip = document.createElement('p');
-      tip.className = 'ws-note';
-      tip.textContent = t('PDF 由系统 WebView2 内置阅读器渲染；若显示空白，请使用“用默认程序打开”。');
+      const tip = document.createElement("p");
+      tip.className = "ws-note";
+      tip.textContent = t(
+        "PDF 由系统 WebView2 内置阅读器渲染；若显示空白，请使用“用默认程序打开”。",
+      );
       tab.pane.append(tip);
-    } else if (loaded.kind === 'text') {
-      const pre = document.createElement('pre');
-      pre.className = 'ws-text';
+    } else if (loaded.kind === "text") {
+      const pre = document.createElement("pre");
+      pre.className = "ws-text";
       pre.textContent = loaded.text;
       tab.pane.append(pre);
-    } else if (loaded.kind === 'markdown') {
-      const article = document.createElement('article');
-      article.className = 'ws-markdown';
+    } else if (loaded.kind === "markdown") {
+      const article = document.createElement("article");
+      article.className = "ws-markdown";
       article.innerHTML = markdownToHtml(loaded.text);
       tab.pane.append(article);
-    } else if (loaded.kind === 'html') {
-      const frame = document.createElement('iframe');
-      frame.className = 'ws-html';
-      frame.setAttribute('sandbox', '');
-      frame.setAttribute('referrerpolicy', 'no-referrer');
+    } else if (loaded.kind === "html") {
+      const frame = document.createElement("iframe");
+      frame.className = "ws-html";
+      frame.setAttribute("sandbox", "");
+      frame.setAttribute("referrerpolicy", "no-referrer");
       frame.srcdoc = loaded.text;
       tab.pane.append(frame);
-      const tip = document.createElement('p');
-      tip.className = 'ws-note';
-      tip.textContent = t('HTML 在禁用脚本的沙箱中预览；页面样式可能受应用安全策略限制。');
+      const tip = document.createElement("p");
+      tip.className = "ws-note";
+      tip.textContent = t("HTML 在禁用脚本的沙箱中预览；页面样式可能受应用安全策略限制。");
       tab.pane.append(tip);
-    } else if (loaded.kind === 'plugin') {
+    } else if (loaded.kind === "plugin") {
       tab.pane.append(createPluginFrame(loaded.html, loaded.bytes, tab.title));
-      const tip = document.createElement('p');
-      tip.className = 'ws-note';
-      tip.textContent = t('插件在沙箱中运行，只能读取这个文件的字节；第一版为只读预览。');
+      const tip = document.createElement("p");
+      tip.className = "ws-note";
+      tip.textContent = t("插件在沙箱中运行，只能读取这个文件的字节；第一版为只读预览。");
       tab.pane.append(tip);
-    } else if (loaded.kind === 'unsupported') {
+    } else if (loaded.kind === "unsupported") {
       tab.pane.append(note(loaded.reason));
-    } else if (loaded.kind === 'error') {
+    } else if (loaded.kind === "error") {
       tab.pane.append(note(loaded.message));
     }
     this.paintToolbar(this.focusedTab());
   }
 
   private paintWeb(tab: Tab, url: string): void {
-    tab.kind = 'web';
+    tab.kind = "web";
     tab.url = url;
     tab.pane.replaceChildren();
-    tab.pane.classList.remove('is-media');
-    tab.pane.classList.add('is-web');
-    const frame = document.createElement('iframe');
-    frame.className = 'ws-web';
-    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
-    frame.setAttribute('referrerpolicy', 'no-referrer');
+    tab.pane.classList.remove("is-media");
+    tab.pane.classList.add("is-web");
+    const frame = document.createElement("iframe");
+    frame.className = "ws-web";
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+    frame.setAttribute("referrerpolicy", "no-referrer");
     frame.src = url;
     frame.title = tab.title;
-    const warning = note(t('页面仍在加载；若长时间空白，说明站点可能禁止嵌入，或当前网络不可达。'));
+    const warning = note(t("页面仍在加载；若长时间空白，说明站点可能禁止嵌入，或当前网络不可达。"));
     warning.hidden = true;
     let loaded = false;
-    const timer = window.setTimeout(() => { if (!loaded) warning.hidden = false; }, WEB_LOAD_TIMEOUT);
-    frame.addEventListener('load', () => { loaded = true; window.clearTimeout(timer); warning.hidden = true; });
+    const timer = window.setTimeout(() => {
+      if (!loaded) warning.hidden = false;
+    }, WEB_LOAD_TIMEOUT);
+    frame.addEventListener("load", () => {
+      loaded = true;
+      window.clearTimeout(timer);
+      warning.hidden = true;
+    });
     tab.pane.append(frame, warning);
     tab.destroy = () => window.clearTimeout(timer);
     tab.reload = () => this.reloadWeb(tab);
@@ -652,7 +709,7 @@ class Workspace {
   }
 
   private reloadWeb(tab: Tab): void {
-    const iframe = tab.pane.querySelector<HTMLIFrameElement>('iframe');
+    const iframe = tab.pane.querySelector<HTMLIFrameElement>("iframe");
     if (iframe) iframe.src = tab.url;
   }
 
@@ -666,22 +723,25 @@ class Workspace {
     const startX = event.clientX;
     const startWidth = this.width;
     const move = (moveEvent: PointerEvent) => {
-      this.width = Math.min(window.innerWidth * 0.7, Math.max(MIN_WIDTH, startWidth + (startX - moveEvent.clientX)));
+      this.width = Math.min(
+        window.innerWidth * 0.7,
+        Math.max(MIN_WIDTH, startWidth + (startX - moveEvent.clientX)),
+      );
       this.applyLayout();
     };
     const stop = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', stop);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
       this.scheduleSave();
     };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', stop);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
   }
 
   private applyLayout(): void {
     const open = this.tabs().length > 0;
-    document.body.classList.toggle('ws-open', open);
-    document.body.style.setProperty('--ws-width', `${this.width}px`);
+    document.body.classList.toggle("ws-open", open);
+    document.body.style.setProperty("--ws-width", `${this.width}px`);
   }
 
   private scheduleSave(): void {
@@ -695,47 +755,70 @@ class Workspace {
       active: this.groups[id].active,
       tabs: this.groups[id].tabs.map((tab) => ({ key: tab.key, source: tab.source })),
     });
-    return { version: 1, width: this.width, split: this.split, focused: this.focused, groups: { a: group('a'), b: group('b') } };
+    return {
+      version: 1,
+      width: this.width,
+      split: this.split,
+      focused: this.focused,
+      groups: { a: group("a"), b: group("b") },
+    };
   }
 
   private async save(): Promise<void> {
     if (!isTauri()) return;
     const payload = JSON.stringify(this.serialize());
     if (payload.length > MAX_STATE_BYTES) return;
-    try { await invoke('v1_set_workspace_state', { payload }); } catch { /* layout persistence is best effort */ }
+    try {
+      await invoke("v1_set_workspace_state", { payload });
+    } catch {
+      /* layout persistence is best effort */
+    }
   }
 }
 
 function note(text: string): HTMLElement {
-  const element = document.createElement('p');
-  element.className = 'ws-note';
+  const element = document.createElement("p");
+  element.className = "ws-note";
   element.textContent = text;
   return element;
 }
 
 function keyOf(source: WorkspaceSource): string {
-  if (source.kind === 'direct-file') return `d:${source.messageId}`;
-  if (source.kind === 'group-file') return `g:${source.groupId}:${source.messageId}`;
+  if (source.kind === "direct-file") return `d:${source.messageId}`;
+  if (source.kind === "group-file") return `g:${source.groupId}:${source.messageId}`;
   return `url:${source.url}`;
 }
 
 function titleOf(source: WorkspaceSource): string {
-  return source.kind === 'web' ? safeHost(source.url) : source.name;
+  return source.kind === "web" ? safeHost(source.url) : source.name;
 }
 
 function validSource(value: unknown): WorkspaceSource | null {
-  if (!value || typeof value !== 'object') return null;
+  if (!value || typeof value !== "object") return null;
   const source = value as Partial<WorkspaceSource> & Record<string, unknown>;
-  if (source.kind === 'direct-file' && typeof source.messageId === 'string' && typeof source.name === 'string') {
-    return { kind: 'direct-file', messageId: source.messageId, name: source.name };
+  if (
+    source.kind === "direct-file" &&
+    typeof source.messageId === "string" &&
+    typeof source.name === "string"
+  ) {
+    return { kind: "direct-file", messageId: source.messageId, name: source.name };
   }
-  if (source.kind === 'group-file' && typeof source.groupId === 'string'
-    && typeof source.messageId === 'string' && typeof source.name === 'string') {
-    return { kind: 'group-file', groupId: source.groupId, messageId: source.messageId, name: source.name };
+  if (
+    source.kind === "group-file" &&
+    typeof source.groupId === "string" &&
+    typeof source.messageId === "string" &&
+    typeof source.name === "string"
+  ) {
+    return {
+      kind: "group-file",
+      groupId: source.groupId,
+      messageId: source.messageId,
+      name: source.name,
+    };
   }
-  if (source.kind === 'web' && typeof source.url === 'string') {
+  if (source.kind === "web" && typeof source.url === "string") {
     const url = normalizeUrl(source.url);
-    return url ? { kind: 'web', url } : null;
+    return url ? { kind: "web", url } : null;
   }
   return null;
 }
@@ -759,83 +842,130 @@ function parseState(raw: string): PersistedState | null {
           if (source) tabs.push({ key: keyOf(source), source });
         }
       }
-      return { active: typeof entry?.active === 'string' ? entry.active : null, tabs };
+      return { active: typeof entry?.active === "string" ? entry.active : null, tabs };
     };
-    const a = group('a');
-    const b = group('b');
+    const a = group("a");
+    const b = group("b");
     if (a.tabs.length + b.tabs.length > MAX_TABS) return null;
-    const width = typeof value.width === 'number' && Number.isFinite(value.width) ? value.width : DEFAULT_WIDTH;
+    const width =
+      typeof value.width === "number" && Number.isFinite(value.width) ? value.width : DEFAULT_WIDTH;
     return {
       version: 1,
       width,
       split: value.split === true,
-      focused: value.focused === 'b' ? 'b' : 'a',
+      focused: value.focused === "b" ? "b" : "a",
       groups: { a, b },
     };
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 function normalizeUrl(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed) return '';
+  if (!trimmed) return "";
   const candidate = /^www\./i.test(trimmed) ? `https://${trimmed}` : trimmed;
   try {
     const parsed = new URL(candidate);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
     return parsed.href;
-  } catch { return ''; }
+  } catch {
+    return "";
+  }
 }
 
 function safeHost(url: string): string {
-  try { return new URL(url).host || url; } catch { return url; }
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url;
+  }
 }
 
 async function openExternalUrl(url: string): Promise<void> {
-  if (!isTauri()) { window.open(url, '_blank', 'noopener'); return; }
-  try { await invoke('v1_open_external_url', { url }); }
-  catch { window.open(url, '_blank', 'noopener'); }
+  if (!isTauri()) {
+    window.open(url, "_blank", "noopener");
+    return;
+  }
+  try {
+    await invoke("v1_open_external_url", { url });
+  } catch {
+    window.open(url, "_blank", "noopener");
+  }
 }
 
 /// Minimal Markdown renderer reused by the workspace; links are rendered as text so
 /// no remote content or raw HTML can enter the app origin.
 function markdownToHtml(source: string): string {
-  const escape = (value: string): string => value
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const inline = (text: string): string => escape(text)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1（$2）');
+  const escape = (value: string): string =>
+    value
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const inline = (text: string): string =>
+    escape(text)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>")
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1（$2）");
   const lines = source.split(/\r?\n/);
   const html: string[] = [];
   let code: string[] | null = null;
-  let list: 'ul' | 'ol' | null = null;
-  const closeList = () => { if (list) { html.push(`</${list}>`); list = null; } };
+  let list: "ul" | "ol" | null = null;
+  const closeList = () => {
+    if (list) {
+      html.push(`</${list}>`);
+      list = null;
+    }
+  };
   for (const line of lines) {
-    if (line.trimStart().startsWith('```')) {
-      if (code) { html.push(`<pre><code>${escape(code.join('\n'))}</code></pre>`); code = null; }
-      else code = [];
+    if (line.trimStart().startsWith("```")) {
+      if (code) {
+        html.push(`<pre><code>${escape(code.join("\n"))}</code></pre>`);
+        code = null;
+      } else code = [];
       continue;
     }
-    if (code) { code.push(line); continue; }
+    if (code) {
+      code.push(line);
+      continue;
+    }
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
-    if (heading) { closeList(); html.push(`<h${heading[1].length}>${inline(heading[2])}</h${heading[1].length}>`); continue; }
+    if (heading) {
+      closeList();
+      html.push(`<h${heading[1].length}>${inline(heading[2])}</h${heading[1].length}>`);
+      continue;
+    }
     if (/^\s*[-*]\s+/.test(line)) {
-      if (list !== 'ul') { closeList(); html.push('<ul>'); list = 'ul'; }
-      html.push(`<li>${inline(line.replace(/^\s*[-*]\s+/, ''))}</li>`); continue;
+      if (list !== "ul") {
+        closeList();
+        html.push("<ul>");
+        list = "ul";
+      }
+      html.push(`<li>${inline(line.replace(/^\s*[-*]\s+/, ""))}</li>`);
+      continue;
     }
     if (/^\s*\d+\.\s+/.test(line)) {
-      if (list !== 'ol') { closeList(); html.push('<ol>'); list = 'ol'; }
-      html.push(`<li>${inline(line.replace(/^\s*\d+\.\s+/, ''))}</li>`); continue;
+      if (list !== "ol") {
+        closeList();
+        html.push("<ol>");
+        list = "ol";
+      }
+      html.push(`<li>${inline(line.replace(/^\s*\d+\.\s+/, ""))}</li>`);
+      continue;
     }
     closeList();
     if (!line.trim()) continue;
-    if (line.trimStart().startsWith('>')) { html.push(`<blockquote>${inline(line.replace(/^\s*>\s?/, ''))}</blockquote>`); continue; }
+    if (line.trimStart().startsWith(">")) {
+      html.push(`<blockquote>${inline(line.replace(/^\s*>\s?/, ""))}</blockquote>`);
+      continue;
+    }
     html.push(`<p>${inline(line)}</p>`);
   }
   closeList();
-  if (code) html.push(`<pre><code>${escape(code.join('\n'))}</code></pre>`);
-  return html.join('');
+  if (code) html.push(`<pre><code>${escape(code.join("\n"))}</code></pre>`);
+  return html.join("");
 }
 
 export const workspace = new Workspace();

@@ -1,5 +1,5 @@
 /// Entry for the standalone chat-records window (records.html).
 /// Conversation arrives via query: ?kind=<self|direct|group>&id=<conversation id>.
-import { runRecordsWindow } from './records_window';
+import { runRecordsWindow } from "./records_window";
 
 void runRecordsWindow();

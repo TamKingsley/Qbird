@@ -1,22 +1,22 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
-import './notify.css';
-import { t } from './i18n';
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import "./notify.css";
+import { t } from "./i18n";
 
-type Notice = { kind: 'direct' | 'group'; id: string; preview: string; ts: number; name?: string };
+type Notice = { kind: "direct" | "group"; id: string; preview: string; ts: number; name?: string };
 type Entry = Notice & { name: string; count: number };
 
 const COLLAPSED_ROWS = 3;
 /** Keep the list bounded so a long absence cannot grow the window forever. */
 const MAX_BUCKETS = 10;
 
-const panel = document.querySelector<HTMLElement>('#notice-panel');
-const head = document.querySelector<HTMLElement>('#notice-head');
-const headTitle = document.querySelector<HTMLElement>('#notice-head-title');
-const total = document.querySelector<HTMLElement>('#notice-total');
-const list = document.querySelector<HTMLUListElement>('#notice-list');
-const dismiss = document.querySelector<HTMLButtonElement>('#notice-dismiss');
-const expand = document.querySelector<HTMLButtonElement>('#notice-expand');
+const panel = document.querySelector<HTMLElement>("#notice-panel");
+const head = document.querySelector<HTMLElement>("#notice-head");
+const headTitle = document.querySelector<HTMLElement>("#notice-head-title");
+const total = document.querySelector<HTMLElement>("#notice-total");
+const list = document.querySelector<HTMLUListElement>("#notice-list");
+const dismiss = document.querySelector<HTMLButtonElement>("#notice-dismiss");
+const expand = document.querySelector<HTMLButtonElement>("#notice-expand");
 
 /** Conversations bucket, keyed by `kind:id`, newest activity last. */
 const buckets = new Map<string, Entry>();
@@ -26,7 +26,7 @@ let hideTimer: number | null = null;
 const keyOf = (payload: { kind: string; id: string }): string => `${payload.kind}:${payload.id}`;
 
 function fallbackName(entry: Notice): string {
-  return entry.name || (entry.kind === 'group' ? t('群消息') : t('新的消息'));
+  return entry.name || (entry.kind === "group" ? t("群消息") : t("新的消息"));
 }
 
 function scheduleHide(): void {
@@ -38,7 +38,7 @@ function scheduleHide(): void {
     buckets.clear();
     expanded = false;
     if (panel) panel.hidden = true;
-    void invoke('v1_hide_notice').catch(() => undefined);
+    void invoke("v1_hide_notice").catch(() => undefined);
   }, 8000);
 }
 
@@ -51,7 +51,7 @@ async function dismissAll(): Promise<void> {
     hideTimer = null;
   }
   if (panel) panel.hidden = true;
-  await invoke('v1_hide_notice').catch(() => undefined);
+  await invoke("v1_hide_notice").catch(() => undefined);
 }
 
 /** Measures the rendered panel and lets Rust resize + re-anchor the window. */
@@ -59,20 +59,24 @@ async function fitWindow(): Promise<void> {
   if (!panel || panel.hidden) return;
   // Reading scrollHeight flushes layout, so the value reflects the new rows.
   const height = Math.ceil(panel.scrollHeight) + 4;
-  await invoke('v1_resize_notice', { height }).catch(() => undefined);
+  await invoke("v1_resize_notice", { height }).catch(() => undefined);
 }
 
 function escapeText(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function rowHtml(entry: Entry): string {
   const name = escapeText(fallbackName(entry));
-  const preview = escapeText(entry.preview || t('发来一条消息'));
+  const preview = escapeText(entry.preview || t("发来一条消息"));
   return `<li class="notice-row" data-kind="${entry.kind}" data-id="${escapeText(entry.id)}" role="button" tabindex="0">
     <span class="notice-avatar">${escapeText(name.slice(0, 1).toUpperCase())}</span>
     <span class="notice-row-text"><strong>${name}</strong><span>${preview}</span></span>
-    ${entry.count > 1 ? `<span class="notice-count">${entry.count}</span>` : ''}
+    ${entry.count > 1 ? `<span class="notice-count">${entry.count}</span>` : ""}
   </li>`;
 }
 
@@ -87,16 +91,17 @@ function paint(): void {
 
   const many = entries.length > 1;
   if (head) head.hidden = !many;
-  if (headTitle) headTitle.textContent = t('notification.summary');
-  if (total) total.textContent = t('notification.conversations').replace('{count}', String(entries.length));
+  if (headTitle) headTitle.textContent = t("notification.summary");
+  if (total)
+    total.textContent = t("notification.conversations").replace("{count}", String(entries.length));
 
   const collapsed = !expanded && entries.length > COLLAPSED_ROWS;
   const shown = collapsed ? entries.slice(-COLLAPSED_ROWS) : entries;
-  list.innerHTML = shown.map(rowHtml).join('');
+  list.innerHTML = shown.map(rowHtml).join("");
 
   if (expand) {
     expand.hidden = entries.length <= COLLAPSED_ROWS;
-    expand.textContent = expanded ? t('notification.collapse') : t('notification.viewAll');
+    expand.textContent = expanded ? t("notification.collapse") : t("notification.viewAll");
   }
   void fitWindow();
 }
@@ -123,7 +128,7 @@ async function openEntry(kind: string, id: string): Promise<void> {
     window.clearTimeout(hideTimer);
     hideTimer = null;
   }
-  await invoke('v1_open_notice', { payload: { kind, id } }).catch(() => undefined);
+  await invoke("v1_open_notice", { payload: { kind, id } }).catch(() => undefined);
   buckets.clear();
   expanded = false;
   if (panel) panel.hidden = true;
@@ -132,24 +137,26 @@ async function openEntry(kind: string, id: string): Promise<void> {
 if (isTauri()) {
   // Dedicated event name; `qbird://notice` is the main window's incoming-message
   // stream and must not be reused here or the two loops feed each other.
-  void listen<Notice>('qbird://notice-popup', (event) => {
+  void listen<Notice>("qbird://notice-popup", (event) => {
     upsert(event.payload);
   });
 
-  list?.addEventListener('click', (event) => {
-    const row = (event.target as HTMLElement).closest<HTMLElement>('.notice-row');
+  list?.addEventListener("click", (event) => {
+    const row = (event.target as HTMLElement).closest<HTMLElement>(".notice-row");
     if (row?.dataset.kind && row.dataset.id) void openEntry(row.dataset.kind, row.dataset.id);
   });
-  list?.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    const row = (event.target as HTMLElement).closest<HTMLElement>('.notice-row');
+  list?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const row = (event.target as HTMLElement).closest<HTMLElement>(".notice-row");
     if (row?.dataset.kind && row.dataset.id) {
       event.preventDefault();
       void openEntry(row.dataset.kind, row.dataset.id);
     }
   });
-  dismiss?.addEventListener('click', () => { void dismissAll(); });
-  expand?.addEventListener('click', () => {
+  dismiss?.addEventListener("click", () => {
+    void dismissAll();
+  });
+  expand?.addEventListener("click", () => {
     expanded = !expanded;
     paint();
   });
