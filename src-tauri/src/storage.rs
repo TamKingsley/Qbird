@@ -1473,6 +1473,25 @@ impl Store {
         Ok(trust.as_deref() == Some("verified"))
     }
 
+    /// Active groups both this identity and a verified contact belong to.
+    /// Inactive (dissolved) groups and unverified peers are omitted.
+    pub fn shared_groups(&self, self_id: &str, peer: &str) -> Result<Vec<(String, String)>> {
+        if !valid_fingerprint(self_id) || !valid_fingerprint(peer) || self_id == peer {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let verified: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')",
+            [peer], |row| row.get(0))?;
+        if !verified { return Ok(Vec::new()); }
+        let mut statement = self.connection.prepare(
+            "SELECT g.id, g.name FROM groups g
+             JOIN group_members me ON me.group_id = g.id AND me.member = ?1 AND me.active = 1
+             JOIN group_members other ON other.group_id = g.id AND other.member = ?2 AND other.active = 1
+             WHERE g.active = 1 ORDER BY g.name")?;
+        let rows = statement.query_map([self_id, peer], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
     /// Authorization is independent of cached images and discovery hints.
     pub fn avatar_authorized(&self, self_id: &str, peer: &str) -> Result<bool> {
         if !valid_fingerprint(self_id) || !valid_fingerprint(peer) || self_id == peer {
@@ -7667,6 +7686,28 @@ mod tests {
         let payload = serde_json::json!({ "message_id": "inflight-group" }).to_string();
         assert_eq!(store.receive_group_control(&me, &peer, "recall", &group_id, &payload, 200).unwrap(), IncomingResult::Inserted);
         assert!(!group_partial.exists(), "cancelled group download left an orphan .part");
+    }
+
+    #[test]
+    fn shared_groups_are_active_only_and_require_a_verified_peer() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        let stranger = "c".repeat(64);
+        for contact in [&peer, &stranger] {
+            store.add_candidate(contact, "P").unwrap();
+            store.confirm_candidate(contact).unwrap();
+        }
+        let shared = store.create_group(&me, "Shared", &[peer.clone()], 1).unwrap();
+        let dissolved = store.create_group(&me, "Dissolved", &[peer.clone()], 1).unwrap();
+        let solo = store.create_group(&me, "Solo", &[stranger.clone()], 1).unwrap();
+        store.dissolve_group(&dissolved.id, &me, 2).unwrap();
+
+        let groups = store.shared_groups(&me, &peer).unwrap();
+        assert_eq!(groups, vec![(shared.id.clone(), "Shared".to_owned())]);
+        assert_eq!(store.shared_groups(&me, &stranger).unwrap(), vec![(solo.id.clone(), "Solo".to_owned())]);
+        assert!(store.shared_groups(&me, &"d".repeat(64)).unwrap().is_empty(), "unverified peers see nothing");
+        assert!(store.shared_groups("short", &peer).is_err());
     }
 
     #[test]
