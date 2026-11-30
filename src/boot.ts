@@ -1,2 +1,2 @@
 /// Main window entry.
-import './main';
+import "./main";
