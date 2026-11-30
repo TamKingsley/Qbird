@@ -438,6 +438,7 @@ pub struct ImageBatch {
     pub batch_id: String,
     pub anchor_id: String,
     pub caption: String,
+    pub mixed_content: Option<crate::protocol::MixedContent>,
 }
 
 /// One join application, either received (incoming) or sent by this device.
@@ -1128,6 +1129,9 @@ impl Store {
                 if let Err(error) = transaction.execute_batch(statement) {
                     if !error.to_string().contains("duplicate column name") { return Err(error); }
                 }
+            }
+            if let Err(error) = transaction.execute_batch("ALTER TABLE image_batches ADD COLUMN mixed_content TEXT") {
+                if !error.to_string().contains("duplicate column name") { return Err(error); }
             }
             transaction.execute_batch("PRAGMA user_version = 27;")?;
             transaction.commit()?;
@@ -4607,6 +4611,22 @@ impl Store {
     /// Marks one image message as part of a batch. Called for both sent and received
     /// offers, so a retransmit simply rewrites the same row.
     pub fn attach_image_batch(&self, message_id: &str, batch_id: &str, caption: &str, now: i64) -> Result<bool> {
+        self.attach_image_batch_record(message_id, batch_id, caption, None, now)
+    }
+
+    pub fn attach_mixed_image_batch(&self, message_id: &str, batch_id: &str, caption: &str,
+        content: &crate::protocol::MixedContent, now: i64) -> Result<bool> {
+        if !crate::protocol::valid_mixed_content(content)
+            || !content.parts.iter().any(|part| matches!(part,
+                crate::protocol::MixedContentPart::Image { message_id: image_id } if image_id == message_id)) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let encoded = serde_json::to_string(content).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        self.attach_image_batch_record(message_id, batch_id, caption, Some(&encoded), now)
+    }
+
+    fn attach_image_batch_record(&self, message_id: &str, batch_id: &str, caption: &str,
+        mixed_content: Option<&str>, now: i64) -> Result<bool> {
         if !valid_message_id(message_id) || batch_id.len() != 32
             || !batch_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             || caption.chars().count() > crate::protocol::MAX_BATCH_CAPTION
@@ -4618,9 +4638,10 @@ impl Store {
             [message_id], |row| row.get(0))?;
         if !exists { return Ok(false); }
         self.connection.execute(
-            "INSERT INTO image_batches(message_id, batch_id, caption, created_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(message_id) DO UPDATE SET batch_id = excluded.batch_id, caption = excluded.caption",
-            params![message_id, batch_id, caption, now])?;
+            "INSERT INTO image_batches(message_id, batch_id, caption, created_at, mixed_content) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(message_id) DO UPDATE SET batch_id = excluded.batch_id, caption = excluded.caption,
+                mixed_content = excluded.mixed_content",
+            params![message_id, batch_id, caption, now, mixed_content])?;
         Ok(true)
     }
 
@@ -4631,6 +4652,15 @@ impl Store {
             |row| Ok((row.get(0)?, row.get(1)?))).optional()
     }
 
+    pub fn image_mixed_content_of(&self, message_id: &str) -> Result<Option<crate::protocol::MixedContent>> {
+        let raw: Option<String> = self.connection.query_row(
+            "SELECT mixed_content FROM image_batches WHERE message_id = ?1", [message_id], |row| row.get(0)).optional()?;
+        raw.map(|value| {
+            let content: crate::protocol::MixedContent = serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            if crate::protocol::valid_mixed_content(&content) { Ok(content) } else { Err(rusqlite::Error::InvalidQuery) }
+        }).transpose()
+    }
+
     /// Batches for one conversation, bounded by the newest 2,000 images.
     pub fn list_image_batches(&self, kind: &str, target: &str) -> Result<Vec<ImageBatch>> {
         let sql = match kind {
@@ -4638,14 +4668,14 @@ impl Store {
                          COALESCE((SELECT b0.message_id FROM image_batches b0
                              JOIN direct_messages m0 ON m0.id = b0.message_id
                              WHERE b0.batch_id = b.batch_id AND m0.peer = m.peer
-                             ORDER BY m0.logical, m0.sender, m0.id LIMIT 1), b.message_id)
+                             ORDER BY m0.logical, m0.sender, m0.id LIMIT 1), b.message_id), b.mixed_content
                          FROM image_batches b JOIN direct_messages m ON m.id = b.message_id WHERE m.peer = ?1
                          ORDER BY b.created_at DESC LIMIT 2000",
             "group" => "SELECT b.message_id, b.batch_id, b.caption,
                         COALESCE((SELECT b0.message_id FROM image_batches b0
                             JOIN group_messages m0 ON m0.id = b0.message_id
                             WHERE b0.batch_id = b.batch_id AND m0.group_id = m.group_id
-                            ORDER BY m0.logical, m0.sender, m0.id LIMIT 1), b.message_id)
+                            ORDER BY m0.logical, m0.sender, m0.id LIMIT 1), b.message_id), b.mixed_content
                         FROM image_batches b JOIN group_messages m ON m.id = b.message_id WHERE m.group_id = ?1
                         ORDER BY b.created_at DESC LIMIT 2000",
             _ => return Err(rusqlite::Error::InvalidQuery),
@@ -4653,10 +4683,18 @@ impl Store {
         if kind == "group" && !valid_group_id(target) { return Err(rusqlite::Error::InvalidQuery); }
         if kind == "direct" && !valid_fingerprint(target) { return Err(rusqlite::Error::InvalidQuery); }
         let mut statement = self.connection.prepare(sql)?;
-        let rows = statement.query_map([target], |row| Ok(ImageBatch {
-            message_id: row.get(0)?, batch_id: row.get(1)?, caption: row.get(2)?, anchor_id: row.get(3)?,
-        }))?;
-        rows.collect()
+        let rows = statement.query_map([target], |row| Ok((
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?,
+        )))?;
+        rows.map(|row| {
+            let (message_id, batch_id, caption, anchor_id, raw) = row?;
+            let mixed_content = raw.map(|value| {
+                let content: crate::protocol::MixedContent = serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                if crate::protocol::valid_mixed_content(&content) { Ok(content) } else { Err(rusqlite::Error::InvalidQuery) }
+            }).transpose()?;
+            Ok(ImageBatch { message_id, batch_id, caption, anchor_id, mixed_content })
+        }).collect()
     }
 
     /// Owner-only; `None` removes the avatar. The bytes must be a bounded square PNG.
@@ -6683,14 +6721,29 @@ mod tests {
         assert!(store.attach_image_batch(&first.id, &batch, "改个说明", 3).unwrap());
         assert_eq!(store.image_batch_of(&first.id).unwrap(), Some((batch.clone(), "改个说明".to_owned())));
         assert_eq!(store.image_batch_of(&second.id).unwrap(), Some((batch.clone(), "看这两张".to_owned())));
+        let content = crate::protocol::MixedContent { parts: vec![
+            crate::protocol::MixedContentPart::Text { text: "开头".into() },
+            crate::protocol::MixedContentPart::Image { message_id: first.id.clone() },
+            crate::protocol::MixedContentPart::Text { text: "中间".into() },
+            crate::protocol::MixedContentPart::Image { message_id: second.id.clone() },
+        ] };
+        assert!(store.attach_mixed_image_batch(&first.id, &batch, "开头中间", &content, 4).unwrap());
+        assert!(store.attach_mixed_image_batch(&second.id, &batch, "开头中间", &content, 4).unwrap());
+        assert_eq!(store.image_batch_of(&first.id).unwrap(), Some((batch.clone(), "开头中间".to_owned())));
+        assert_eq!(store.image_batch_of(&second.id).unwrap(), Some((batch.clone(), "开头中间".to_owned())));
+        assert_eq!(store.image_mixed_content_of(&first.id).unwrap(), Some(content.clone()));
         let listed = store.list_image_batches("direct", &peer).unwrap();
         assert_eq!(listed.len(), 2);
         assert!(listed.iter().all(|row| row.batch_id == batch));
         assert!(listed.iter().all(|row| row.anchor_id == first.id));
+        assert!(listed.iter().all(|row| row.mixed_content.as_ref() == Some(&content)));
         // Unknown messages, bad ids and over-long captions are rejected.
         assert!(!store.attach_image_batch("missing", &batch, "", 1).unwrap());
         assert!(store.attach_image_batch(&first.id, "short", "", 1).is_err());
         assert!(store.attach_image_batch(&first.id, &batch, &"x".repeat(crate::protocol::MAX_BATCH_CAPTION + 1), 1).is_err());
+        assert!(store.attach_mixed_image_batch(&"e".repeat(32), &batch, "x", &content, 5).is_err());
+        store.connection.execute("UPDATE image_batches SET mixed_content = '{}' WHERE message_id = ?1", [&first.id]).unwrap();
+        assert!(store.image_mixed_content_of(&first.id).is_err());
         assert!(store.list_image_batches("self", &peer).is_err());
     }
 

@@ -411,6 +411,8 @@ pub fn run() {
             app_state::v1_queue_group,
             app_state::v1_queue_direct_images,
             app_state::v1_queue_group_images,
+            app_state::v1_queue_direct_mixed,
+            app_state::v1_queue_group_mixed,
             app_state::v1_image_batches,
             app_state::v1_queue_group_file,
             app_state::v1_group_file_progress,

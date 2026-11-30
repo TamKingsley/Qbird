@@ -18,6 +18,19 @@ import {
   serializeInfoPanel,
   shouldAutoCollapse,
 } from "./side_panel";
+import {
+  createImageNode,
+  editorParts,
+  editorQueueParts,
+  editorText,
+  insertImageNode,
+  moveImageNode,
+  removeImageNode,
+  setEditorText,
+  stripImageMarkers,
+  type MixedContentManifestPart,
+  type StagedImageRef,
+} from "./mixed_content";
 
 type DirectMessage = {
   id: string;
@@ -49,7 +62,13 @@ type FileOffer = {
   status: string;
   group_id?: string | null;
 };
-type Staged = { path: string; name: string; image: boolean; preview: string | null };
+type Staged = {
+  path: string;
+  name: string;
+  image: boolean;
+  preview: string | null;
+  token?: string | null;
+};
 type Cursor = Pick<DirectMessage, "logical" | "sender" | "id">;
 const cursorOf = (message: DirectMessage): Cursor => ({
   logical: message.logical,
@@ -87,8 +106,10 @@ export class DirectChat {
   private batches = new Map<string, string>();
   private batchCaptions = new Map<string, string>();
   private batchAnchors = new Map<string, string>();
+  private batchContents = new Map<string, MixedContentManifestPart[]>();
   private renderedBatches = new Set<string>();
   private quoted: { id: string; name: string; preview: string } | null = null;
+  private markerSequence = 0;
   /// 'lightbox' keeps the in-app viewer; 'workspace' opens the right panel instead.
   imageOpenMode: "lightbox" | "workspace" = "lightbox";
   /// What clicking a file bubble does; the workspace previews it or the system app opens it.
@@ -127,7 +148,7 @@ export class DirectChat {
       <div class="chat-main">
       <header class="chat-header"><div><strong id="direct-name"></strong><span id="direct-presence" class="presence-dot" hidden></span><span id="direct-presence-text" class="presence-text"></span><small>${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
       <div class="chat-history" id="direct-history" aria-label="${t("单聊记录")}"><div class="direct-address"><label for="direct-address">${t("联系人地址（仅连接提示）")}</label><div class="probe-row"><input id="direct-address" type="text" placeholder="192.168.1.8:42853"><button class="outline" data-action="save-direct-address">${t("保存地址")}</button></div><small>${t("地址不代表身份，连接时仍核对指纹。请在发现页面启动聊天服务；离线消息与文件须双方同时在线才能补发或续传。")}</small><p id="direct-address-status" role="status"></p></div><button class="load-older" data-action="direct-older" hidden>${t("加载更早消息")}</button><div id="direct-messages"></div><div id="direct-offers" class="direct-offers" hidden></div></div>
-      <div class="chat-compose"><div class="reply-bar" id="direct-reply-bar" hidden><span id="direct-reply-text"></span><button class="outline" data-action="direct-cancel-reply">${t("取消引用")}</button></div><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><textarea id="direct-input" rows="3" maxlength="32768" placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></textarea>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"))}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
+      <div class="chat-compose"><div class="reply-bar" id="direct-reply-bar" hidden><span id="direct-reply-text"></span><button class="outline" data-action="direct-cancel-reply">${t("取消引用")}</button></div><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><div id="direct-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></div>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"))}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
       </div>
       <aside class="chat-side${this.infoOpen ? "" : " collapsed"}" id="direct-side" style="--side-width:${this.infoWidth}px" aria-label="${t("联系人信息")}">
         <button class="side-handle" data-action="toggle-direct-info" aria-label="${sideLabel}" title="${sideLabel}">${this.infoOpen ? "‹" : "›"}</button>
@@ -389,7 +410,13 @@ export class DirectChat {
   }
 
   draft(value: string): void {
-    if (this.peer) this.drafts.set(this.peer, value);
+    if (this.peer) this.drafts.set(this.peer, stripImageMarkers(value, this.imageRefs()));
+  }
+
+  private imageRefs(staged = this.staged): StagedImageRef[] {
+    return staged
+      .filter((item): item is Staged & { token: string } => item.image && !!item.token)
+      .map((item) => ({ token: item.token, path: item.path }));
   }
   addressDraft(value: string): void {
     if (this.peer) this.addressDrafts.set(this.peer, value);
@@ -486,13 +513,16 @@ export class DirectChat {
   }
 
   async send(): Promise<void> {
-    const input = this.root.querySelector<HTMLTextAreaElement>("#direct-input");
+    const input = this.root.querySelector<HTMLElement>("#direct-input");
     const button = this.root.querySelector<HTMLButtonElement>('button[data-action="direct-send"]');
     if (!this.peer || !input || this.sending) return;
     const peer = this.peer,
       generation = this.generation,
-      body = input.value;
+      parts = editorParts(input),
+      body = editorText(input);
     const staged = this.staged.slice();
+    const imageRefs = this.imageRefs(staged);
+    const plainBody = body;
     const replyTo = this.quoted?.id ?? null;
     if (!body.trim() && !staged.length) {
       this.status("#direct-error", t("请输入消息，或先添加图片/文件"));
@@ -503,46 +533,46 @@ export class DirectChat {
     this.status("#direct-error", "");
     try {
       if (staged.length) {
-        const images = staged.filter((item) => item.image).map((item) => item.path);
+        const images = staged.filter((item) => item.image);
         const files = staged.filter((item) => !item.image).map((item) => item.path);
-        if (images.length)
-          await invoke<DirectMessage[]>("v1_queue_direct_images", {
-            peer,
-            paths: images,
-            caption: body,
-            replyTo,
-          });
+        if (images.length) {
+          const queueParts = editorQueueParts(parts, imageRefs);
+          if (queueParts.filter((part) => part.kind === "image").length !== images.length) {
+            this.status("#direct-error", t("图片节点已改变，请移除并重新添加图片"));
+            return;
+          }
+          await invoke<DirectMessage[]>("v1_queue_direct_mixed", { peer, parts: queueParts });
+        }
         for (const path of files)
           await invoke<DirectMessage>("v1_queue_direct_file", { peer, path });
-        // A plain file cannot carry a caption yet, so the typed text goes out as its own message.
-        if (!images.length && body.trim())
-          await invoke<DirectMessage>("v1_queue_direct", { peer, body, replyTo });
+        if (!images.length && plainBody.trim())
+          await invoke<DirectMessage>("v1_queue_direct", { peer, body: plainBody, replyTo });
         this.staged = [];
         this.paintStaging();
-        if (this.drafts.get(peer) === body) this.drafts.set(peer, "");
-        if (images.length || body.trim()) {
+        if (this.drafts.get(peer) === plainBody) this.drafts.set(peer, "");
+        if (images.length || plainBody.trim()) {
           this.quoted = null;
           this.paintReplyBar();
         }
         if (generation === this.generation) {
-          if (input.isConnected && input.value === body) input.value = "";
+          if (input.isConnected && editorText(input) === body) setEditorText(input, "");
           await this.load(false, true);
           this.onChangeConversations();
           this.status(
             "#direct-file-status",
             images.length
-              ? `${t("已加入待发送：")}${images.length}${t("张图片")}${body.trim() ? t("与文字") : ""}${t("（对方在线后自动发送）")}`
-              : `${t("已加入待发送：")}${files.length}${t("个文件")}${body.trim() ? "，文字已单独发送" : ""}${t("（对方在线后自动发送）")}`,
+              ? `${t("已加入待发送：")}${images.length}${t("张图片")}${plainBody.trim() ? t("与文字") : ""}${files.length ? `，${files.length}${t("个普通文件")}` : ""}${t("（对方在线后自动发送）")}`
+              : `${t("已加入待发送：")}${files.length}${t("个文件")}${plainBody.trim() ? "，文字已单独发送" : ""}${t("（对方在线后自动发送）")}`,
           );
         }
         return;
       }
       const message = await invoke<DirectMessage>("v1_queue_direct", { peer, body, replyTo });
-      if (this.drafts.get(peer) === body) this.drafts.set(peer, "");
+      if (this.drafts.get(peer) === plainBody) this.drafts.set(peer, "");
       this.quoted = null;
       this.paintReplyBar();
       if (generation === this.generation) {
-        if (input.isConnected && input.value === body) input.value = "";
+        if (input.isConnected && editorText(input) === body) setEditorText(input, "");
         if (!this.messages.some((item) => item.id === message.id)) {
           this.messages.push(message);
           this.messages.sort(compare);
@@ -583,60 +613,37 @@ export class DirectChat {
     }
   }
 
-  /// One bubble for the selected images, using the composer text as its caption.
   async queueImages(paths: string[]): Promise<void> {
     if (!this.peer || this.attaching) return;
     if (!paths.length) return;
-    const peer = this.peer,
-      generation = this.generation;
-    const input = this.root.querySelector<HTMLTextAreaElement>("#direct-input");
-    const caption = input?.value ?? "";
-    const replyTo = this.quoted?.id ?? null;
-    this.attaching = true;
-    this.status("#direct-file-status", t("正在计算校验值…"));
-    try {
-      const messages = await invoke<DirectMessage[]>("v1_queue_direct_images", {
-        peer,
-        paths,
-        caption,
-        replyTo,
-      });
-      if (generation !== this.generation) return;
-      for (const message of messages) {
-        if (!this.messages.some((item) => item.id === message.id)) this.messages.push(message);
-      }
-      this.messages.sort(compare);
-      if (input && caption) input.value = "";
-      await this.loadBatches();
-      this.quoted = null;
-      this.paintReplyBar();
-      this.paint("bottom");
-      this.onChangeConversations();
-      this.status(
-        "#direct-file-status",
-        `${t("已加入待发送：")}${messages.length}${t("张图片（对方在线后自动发送）")}`,
-      );
-    } catch (error) {
-      if (generation === this.generation)
-        this.status("#direct-file-status", trError(error, t("无法加入图片")));
-    } finally {
-      this.attaching = false;
-    }
+    await this.stagePaths(paths);
   }
 
   private async loadBatches(): Promise<void> {
     if (!isTauri() || !this.peer) return;
     try {
       const rows = await invoke<
-        { message_id: string; batch_id: string; anchor_id: string; caption: string }[]
+        {
+          message_id: string;
+          batch_id: string;
+          anchor_id: string;
+          caption: string;
+          mixed_content: { parts: MixedContentManifestPart[] } | null;
+        }[]
       >("v1_image_batches", { kind: "direct", target: this.peer });
       this.batches.clear();
       this.batchCaptions.clear();
       this.batchAnchors.clear();
+      this.batchContents.clear();
       for (const row of rows) {
         this.batches.set(row.message_id, row.batch_id);
         this.batchCaptions.set(row.batch_id, row.caption);
         this.batchAnchors.set(row.batch_id, row.anchor_id);
+        // Rust sends `{ parts: [...] }`; guard the shape so a field change cannot
+        // turn the bubble loop into "content is not iterable".
+        if (Array.isArray(row.mixed_content?.parts)) {
+          this.batchContents.set(row.batch_id, row.mixed_content!.parts);
+        }
       }
     } catch {
       /* keep the previous grouping */
@@ -690,18 +697,36 @@ export class DirectChat {
     this.status("#direct-file-status", t("正在准备预览…"));
     try {
       for (const path of paths) {
+        if (this.staged.some((item) => item.path === path)) continue;
         const name = path.split(/[\\/]/).pop() ?? path;
         const image = /\.(png|jpe?g|gif|webp|bmp)$/i.test(path);
         let preview: string | null = null;
         if (image) preview = await invoke<string>("v1_local_preview", { path }).catch(() => null);
-        if (!this.staged.some((item) => item.path === path))
+        let token: string | null = null;
+        if (image) {
+          const input = this.root.querySelector<HTMLElement>("#direct-input");
+          if (input) {
+            let marker = "";
+            do {
+              marker = `【${t("图片")}${++this.markerSequence}】`;
+            } while (
+              input.textContent?.includes(marker) ||
+              this.staged.some((item) => item.token === marker)
+            );
+            token = marker;
+            insertImageNode(input, createImageNode(input.ownerDocument, marker, name, preview));
+            this.draft(editorText(input));
+          }
+          this.staged.push({ path, name, image, preview, token });
+        } else if (!this.staged.some((item) => item.path === path)) {
           this.staged.push({ path, name, image, preview });
+        }
       }
       this.paintStaging();
       this.status(
         "#direct-file-status",
         this.staged.length
-          ? `${t("已添加")}${this.staged.length}${t("个附件：可继续写文字，点「发送」一起发出。")}`
+          ? `${t("已添加")}${this.staged.length}${t("个附件：图片已插入光标位置，点「发送」一起发出。")}`
           : "",
       );
     } finally {
@@ -711,7 +736,10 @@ export class DirectChat {
 
   unstage(index: number): void {
     if (index < 0 || index >= this.staged.length) return;
-    this.staged.splice(index, 1);
+    const [item] = this.staged.splice(index, 1);
+    const input = this.root.querySelector<HTMLElement>("#direct-input");
+    if (item.token && input) removeImageNode(input, item.token);
+    if (input) this.draft(editorText(input));
     this.paintStaging();
     this.status(
       "#direct-file-status",
@@ -719,22 +747,43 @@ export class DirectChat {
     );
   }
 
+  moveImage(index: number, direction: -1 | 1): void {
+    const item = this.staged[index];
+    const input = this.root.querySelector<HTMLElement>("#direct-input");
+    if (!item?.token || !input) return;
+    moveImageNode(input, item.token, direction);
+    this.paintStaging();
+  }
+
+  /** Node-level controls rendered inside the composer. */
+  unstageByToken(token: string): void {
+    const index = this.staged.findIndex((item) => item.token === token);
+    if (index >= 0) this.unstage(index);
+  }
+
+  moveByToken(token: string, direction: -1 | 1): void {
+    const index = this.staged.findIndex((item) => item.token === token);
+    if (index >= 0) this.moveImage(index, direction);
+  }
+
   private paintStaging(): void {
     const box = this.root.querySelector<HTMLElement>("#direct-staging");
     if (!box) return;
-    box.hidden = this.staged.length === 0;
-    if (!this.staged.length) {
+    const files = this.staged
+      .map((item, index) => ({ item, index }))
+      .filter(({ item }) => !item.image);
+    box.hidden = files.length === 0;
+    if (!files.length) {
       box.innerHTML = "";
       return;
     }
     box.innerHTML =
-      this.staged
-        .map((item, index) =>
-          item.image
-            ? `<div class="staged-item is-image" title="${escapeHtml(item.name)}"><img src="${item.preview ?? ""}" alt=""><button type="button" class="staged-remove" data-action="direct-unstage" data-index="${index}" aria-label="${t("移除")}${escapeHtml(item.name)}">×</button></div>`
-            : `<div class="staged-item is-file" title="${escapeHtml(item.name)}"><span class="staged-name">${escapeHtml(item.name)}</span><button type="button" class="staged-remove" data-action="direct-unstage" data-index="${index}" aria-label="${t("移除")}${escapeHtml(item.name)}">×</button></div>`,
+      files
+        .map(
+          ({ item, index }) =>
+            `<div class="staged-item is-file" title="${escapeHtml(item.name)}"><span class="staged-name">${escapeHtml(item.name)}</span><button type="button" class="staged-remove" data-action="direct-unstage" data-index="${index}" aria-label="${t("移除")}${escapeHtml(item.name)}">×</button></div>`,
         )
-        .join("") + `${t("发送时随文字一起发出")}`;
+        .join("") + `<span class="staged-hint">${t("普通文件单独确认接收")}</span>`;
   }
 
   /// Opens one completed attachment in the global workspace panel. The workspace
@@ -1300,33 +1349,70 @@ export class DirectChat {
         const bubble = document.createElement("div");
         bubble.className = "message-bubble image-batch";
         this.appendQuoteBlock(bubble, message);
-        const caption = this.batchCaptions.get(batch) ?? "";
-        if (caption) {
-          const text = document.createElement("div");
-          text.className = "message-text";
-          text.append(linkifiedText(caption));
-          bubble.append(text);
+        const content = this.batchContents.get(batch);
+        if (content) {
+          const mixed = document.createElement("div");
+          mixed.className = "mixed-content";
+          for (const part of content) {
+            if (part.kind === "text") {
+              const text = document.createElement("div");
+              text.className = "message-text mixed-text";
+              text.append(linkifiedText(part.text));
+              mixed.append(text);
+              continue;
+            }
+            const cell = document.createElement("div");
+            cell.className = "mixed-image";
+            const item = this.messages.find((candidate) => candidate.id === part.message_id);
+            if (item) {
+              cell.addEventListener("contextmenu", (event) => this.fileMenu(event, item));
+              const preview = document.createElement("div");
+              preview.className = "file-preview";
+              preview.dataset.preview = item.id;
+              const meta = document.createElement("small");
+              meta.className = "file-meta";
+              meta.textContent =
+                item.file_status === "completed"
+                  ? formatSize(item.file_size ?? 0)
+                  : fileStatus(item);
+              cell.append(preview, meta);
+              this.ensurePreview(item);
+            } else {
+              cell.classList.add("mixed-image-pending");
+              cell.textContent = t("图片正在接收…");
+            }
+            mixed.append(cell);
+          }
+          bubble.append(mixed);
+        } else {
+          const caption = this.batchCaptions.get(batch) ?? "";
+          if (caption) {
+            const text = document.createElement("div");
+            text.className = "message-text";
+            text.append(linkifiedText(caption));
+            bubble.append(text);
+          }
+          const grid = document.createElement("div");
+          grid.className = "batch-grid";
+          for (const item of this.messages.filter(
+            (candidate) => this.batches.get(candidate.id) === batch,
+          )) {
+            const cell = document.createElement("div");
+            cell.className = "batch-item";
+            cell.addEventListener("contextmenu", (event) => this.fileMenu(event, item));
+            const preview = document.createElement("div");
+            preview.className = "file-preview";
+            preview.dataset.preview = item.id;
+            const meta = document.createElement("small");
+            meta.className = "file-meta";
+            meta.textContent =
+              item.file_status === "completed" ? formatSize(item.file_size ?? 0) : fileStatus(item);
+            cell.append(preview, meta);
+            grid.append(cell);
+            this.ensurePreview(item);
+          }
+          bubble.append(grid);
         }
-        const grid = document.createElement("div");
-        grid.className = "batch-grid";
-        for (const item of this.messages.filter(
-          (candidate) => this.batches.get(candidate.id) === batch,
-        )) {
-          const cell = document.createElement("div");
-          cell.className = "batch-item";
-          cell.addEventListener("contextmenu", (event) => this.fileMenu(event, item));
-          const preview = document.createElement("div");
-          preview.className = "file-preview";
-          preview.dataset.preview = item.id;
-          const meta = document.createElement("small");
-          meta.className = "file-meta";
-          meta.textContent =
-            item.file_status === "completed" ? formatSize(item.file_size ?? 0) : fileStatus(item);
-          cell.append(preview, meta);
-          grid.append(cell);
-          this.ensurePreview(item);
-        }
-        bubble.append(grid);
         column.append(bubble);
       } else if (message.kind === "file") {
         const bubble = document.createElement("div");

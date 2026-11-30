@@ -2488,6 +2488,65 @@ fn batch_caption(caption: &str) -> Result<String, String> {
     Ok(caption)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MixedContentInputPart { Text { text: String }, Image { path: String } }
+
+struct PreparedMixedImage { source: PathBuf, name: String, size: u64, sha256: String }
+
+fn prepare_mixed_parts(inputs: Vec<MixedContentInputPart>)
+    -> Result<(Vec<PreparedMixedImage>, crate::protocol::MixedContent, String), String> {
+    if inputs.is_empty() || inputs.len() > crate::protocol::MAX_MIXED_PARTS {
+        return Err("混合消息内容无效".to_owned());
+    }
+    let mut images = Vec::new();
+    let mut parts = Vec::with_capacity(inputs.len());
+    let mut caption = String::new();
+    for input in inputs {
+        match input {
+            MixedContentInputPart::Text { text } => {
+                caption.push_str(&text);
+                parts.push(crate::protocol::MixedContentPart::Text { text });
+            }
+            MixedContentInputPart::Image { path } => {
+                let source = image_paths(&[path])?.into_iter().next().ok_or_else(|| "图片路径无效".to_owned())?;
+                let name = source.file_name().and_then(|value| value.to_str()).ok_or_else(|| "无法读取图片文件名".to_owned())?.to_owned();
+                let size = crate::files::file_size(&source).map_err(|_| "无法读取图片：请确认它是本地普通文件".to_owned())?;
+                if size == 0 { return Err("暂不支持空图片".to_owned()); }
+                if size > crate::protocol::MAX_FILE_BYTES { return Err("图片超过 512 MiB 限制".to_owned()); }
+                let sha256 = crate::files::sha256_file(&source).map_err(|_| "无法计算图片校验值".to_owned())?;
+                parts.push(crate::protocol::MixedContentPart::Image { message_id: format!("pending-{}", images.len()) });
+                images.push(PreparedMixedImage { source, name, size, sha256 });
+            }
+        }
+    }
+    let content = crate::protocol::MixedContent { parts };
+    if images.is_empty() || !crate::protocol::valid_mixed_content(&content) {
+        return Err("混合消息需包含 1–9 张图片及有效文字".to_owned());
+    }
+    let mut preview = String::new();
+    for character in caption.chars() {
+        if preview.len() + character.len_utf8() > crate::protocol::MAX_BATCH_CAPTION { break; }
+        preview.push(character);
+    }
+    Ok((images, content, preview))
+}
+
+fn resolve_mixed_image_ids(mut draft: crate::protocol::MixedContent, ids: &[String])
+    -> Result<crate::protocol::MixedContent, String> {
+    let mut next = 0;
+    for part in &mut draft.parts {
+        if let crate::protocol::MixedContentPart::Image { message_id } = part {
+            *message_id = ids.get(next).cloned().ok_or_else(|| "混合图片 ID 数量不一致".to_owned())?;
+            next += 1;
+        }
+    }
+    if next != ids.len() || !crate::protocol::valid_mixed_content(&draft) {
+        return Err("无法建立混合消息清单".to_owned());
+    }
+    Ok(draft)
+}
+
 #[tauri::command]
 pub async fn v1_queue_direct_images(state: tauri::State<'_, AppState>, peer: String, paths: Vec<String>, caption: String, reply_to: Option<String>)
     -> Result<Vec<crate::storage::DirectMessage>, String> {
@@ -2518,6 +2577,35 @@ pub async fn v1_queue_direct_images(state: tauri::State<'_, AppState>, peer: Str
 }
 
 #[tauri::command]
+pub async fn v1_queue_direct_mixed(state: tauri::State<'_, AppState>, peer: String, parts: Vec<MixedContentInputPart>)
+    -> Result<Vec<crate::storage::DirectMessage>, String> {
+    let store = Arc::clone(&state.store);
+    let sender = state.identity.fingerprint();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (images, draft, caption) = prepare_mixed_parts(parts)?;
+        let created_at = unix_now()?;
+        let batch = store.lock().map_err(|_| "本地存储不可用".to_owned())?.new_batch_id().map_err(|_| "无法创建图片批次".to_owned())?;
+        let mut messages = Vec::with_capacity(images.len());
+        let mut ids = Vec::with_capacity(images.len());
+        for image in images {
+            let message = store.lock().map_err(|_| "本地存储不可用".to_owned())?
+                .queue_direct_file(&sender, &peer, &image.name, image.size, &image.sha256, &image.source, created_at)
+                .map_err(|_| "对方须为已确认联系人".to_owned())?;
+            ids.push(message.id.clone());
+            messages.push(message);
+        }
+        let content = resolve_mixed_image_ids(draft, &ids)?;
+        for message in &messages {
+            let saved = store.lock().map_err(|_| "本地存储不可用".to_owned())?
+                .attach_mixed_image_batch(&message.id, &batch, &caption, &content, created_at)
+                .map_err(|_| "无法保存混合消息清单".to_owned())?;
+            if !saved { return Err("图片消息不存在，无法保存混合内容".to_owned()); }
+        }
+        Ok(messages)
+    }).await.map_err(|_| "混合消息入队任务异常".to_owned())?
+}
+
+#[tauri::command]
 pub async fn v1_queue_group_images(state: tauri::State<'_, AppState>, group_id: String, paths: Vec<String>, caption: String, reply_to: Option<String>)
     -> Result<Vec<crate::storage::GroupMessage>, String> {
     let store = Arc::clone(&state.store);
@@ -2544,6 +2632,35 @@ pub async fn v1_queue_group_images(state: tauri::State<'_, AppState>, group_id: 
         }
         Ok(messages)
     }).await.map_err(|_| "图片入队任务异常".to_owned())?
+}
+
+#[tauri::command]
+pub async fn v1_queue_group_mixed(state: tauri::State<'_, AppState>, group_id: String, parts: Vec<MixedContentInputPart>)
+    -> Result<Vec<crate::storage::GroupMessage>, String> {
+    let store = Arc::clone(&state.store);
+    let sender = state.identity.fingerprint();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (images, draft, caption) = prepare_mixed_parts(parts)?;
+        let created_at = unix_now()?;
+        let batch = store.lock().map_err(|_| "本地存储不可用".to_owned())?.new_batch_id().map_err(|_| "无法创建图片批次".to_owned())?;
+        let mut messages = Vec::with_capacity(images.len());
+        let mut ids = Vec::with_capacity(images.len());
+        for image in images {
+            let message = store.lock().map_err(|_| "本地存储不可用".to_owned())?
+                .queue_group_file(&sender, &group_id, &image.name, image.size, &image.sha256, &image.source, created_at)
+                .map_err(|_| "群不存在或你不是活跃成员".to_owned())?;
+            ids.push(message.id.clone());
+            messages.push(message);
+        }
+        let content = resolve_mixed_image_ids(draft, &ids)?;
+        for message in &messages {
+            let saved = store.lock().map_err(|_| "本地存储不可用".to_owned())?
+                .attach_mixed_image_batch(&message.id, &batch, &caption, &content, created_at)
+                .map_err(|_| "无法保存混合消息清单".to_owned())?;
+            if !saved { return Err("图片消息不存在，无法保存混合内容".to_owned()); }
+        }
+        Ok(messages)
+    }).await.map_err(|_| "混合消息入队任务异常".to_owned())?
 }
 
 /// Batches of the conversation so the UI can render one bubble per batch.
