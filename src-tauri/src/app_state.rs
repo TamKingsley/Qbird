@@ -418,56 +418,6 @@ pub async fn v1_restore_backup(state: tauri::State<'_, AppState>, password: Stri
     }).await.map_err(|_| "恢复任务异常".to_owned())?
 }
 
-/// Writes a password-protected `.quser` archive: identity, database, attachments
-/// and personalization. The identity private key only ever exists inside the
-/// encrypted container.
-#[tauri::command]
-pub async fn v1_export_user_archive(
-    state: tauri::State<'_, AppState>, password: String, path: String, include_chat: bool,
-) -> Result<crate::user_archive::UserArchiveManifest, String> {
-    if path.chars().count() > 4096 { return Err("用户归档路径无效".into()); }
-    let store = Arc::clone(&state.store);
-    let identity = Arc::clone(&state.identity);
-    tauri::async_runtime::spawn_blocking(move || {
-        let store = store.lock().map_err(|_| "本地存储不可用".to_owned())?;
-        crate::user_archive::export(&password, &store, &identity, std::path::Path::new(&path), include_chat)
-    }).await.map_err(|_| "用户归档任务异常".to_owned())?
-}
-
-/// Previews an archive without writing anything: QB-ID, fingerprint prefix,
-/// nickname, conversation count and export time.
-#[tauri::command]
-pub async fn v1_inspect_user_archive(password: String, path: String)
-    -> Result<crate::user_archive::UserArchiveManifest, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::user_archive::inspect(&password, std::path::Path::new(&path))
-    }).await.map_err(|_| "读取用户归档任务异常".to_owned())?
-}
-
-/// Restores the identity and the whole database from an archive, then restarts so
-/// every in-memory holder of the old identity picks up the restored one. Used both
-/// on the first-launch onboarding (returning user) and from Settings.
-#[tauri::command]
-pub async fn v1_import_user_archive(app: tauri::AppHandle, password: String, path: String)
-    -> Result<crate::user_archive::ImportReport, String> {
-    if path.chars().count() > 4096 { return Err("用户归档路径无效".into()); }
-    let store = Arc::clone(&app.state::<AppState>().store);
-    let report = tauri::async_runtime::spawn_blocking(move || {
-        let mut store = store.lock().map_err(|_| "本地存储不可用".to_owned())?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .map(|value| value.as_secs() as i64).unwrap_or(0);
-        crate::user_archive::import(&password, std::path::Path::new(&path), &mut store, now)
-    }).await.map_err(|_| "导入用户归档任务异常".to_owned())??;
-    crate::log_info!("用户归档导入完成，重启以加载恢复的身份");
-    // The reply has to reach the webview before the process goes away.
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        handle.restart();
-    });
-    Ok(report)
-}
-
 #[derive(serde::Serialize)]
 pub struct ProbeStatus {
     pub running: bool,
@@ -989,11 +939,6 @@ impl AppState {
         }
         let identity = Arc::new(Identity::load_or_create(&identity_path)?);
         let store = Store::open(&database_path)?;
-        // Remember which identity this database belongs to, so importing an archive
-        // from another machine can be rejected instead of silently losing groups.
-        if let Err(error) = store.record_self_fingerprint_once(&identity.fingerprint()) {
-            crate::log_warn!("记录身份指纹失败: {error}");
-        }
         // Bug fix: create the default receive folders eagerly so the settings page
         // no longer reports "directory missing" on a fresh install.
         for kind in [crate::storage::RecvKind::Direct, crate::storage::RecvKind::Group] {
@@ -1019,7 +964,7 @@ pub fn v1_profile(state: tauri::State<'_, AppState>) -> Result<crate::storage::P
 }
 
 /// Stable short identifier derived from the identity fingerprint. Display only.
-pub(crate) fn qbird_id(fingerprint: &str) -> String {
+fn qbird_id(fingerprint: &str) -> String {
     let upper = fingerprint.to_ascii_uppercase();
     if upper.len() < 8 { return "QB-0000-0000".to_owned(); }
     format!("QB-{}-{}", &upper[0..4], &upper[4..8])
@@ -2019,8 +1964,7 @@ pub async fn v1_import_chat_archive(state: tauri::State<'_, AppState>, password:
 }
 
 const TEAM_NAME_KEY: &str = "team_name";
-/// Also used by the user archive, which copies this file between machines.
-pub(crate) const TEAM_LOGO_FILE: &str = "team-logo.png";
+const TEAM_LOGO_FILE: &str = "team-logo.png";
 
 #[derive(serde::Serialize)]
 pub struct TeamProfile {
@@ -2683,6 +2627,16 @@ pub fn v1_add_group_member(state: tauri::State<'_, AppState>, group_id: String, 
     let added = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
         .add_group_member(&group_id, &actor, &member, now).map_err(|_| "无法添加成员".to_owned())?;
     if added { Ok(()) } else { Err("只有群主可以添加，且该联系人须已确认、尚未在群中".into()) }
+}
+
+/// Appoints or revokes an administrator; the owner is the only caller allowed.
+#[tauri::command]
+pub fn v1_set_group_admin(state: tauri::State<'_, AppState>, group_id: String, member: String, is_admin: bool) -> Result<(), String> {
+    let actor = state.identity.fingerprint();
+    let now = unix_now()?;
+    let changed = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .set_group_admin(&group_id, &actor, &member, is_admin, now).map_err(|_| "无法设置管理员".to_owned())?;
+    if changed { Ok(()) } else { Err("只有群主可以设置管理员，且目标须为群内成员".into()) }
 }
 
 /// Avatar bytes for one group; only readable by active members.

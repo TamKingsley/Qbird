@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 27;
+const SCHEMA_VERSION: i64 = 28;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -1127,6 +1127,47 @@ impl Store {
             transaction.execute_batch("PRAGMA user_version = 27;")?;
             transaction.commit()?;
         }
+        if version < 28 {
+            let transaction = connection.transaction()?;
+            // Group roles gain an administrator tier and the control outbox needs a
+            // matching kind. SQLite cannot alter a CHECK constraint, so both tables
+            // are rebuilt with every row carried over — including the unread and
+            // muted columns added by later migrations.
+            transaction.execute_batch(
+                "CREATE TABLE group_members_v28 (
+                    group_id TEXT NOT NULL REFERENCES groups(id),
+                    member TEXT NOT NULL CHECK(length(member) = 64),
+                    role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'member')),
+                    joined_at INTEGER NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+                    hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0, 1)),
+                    unread INTEGER NOT NULL DEFAULT 0 CHECK(unread >= 0),
+                    muted INTEGER NOT NULL DEFAULT 0 CHECK(muted IN (0, 1)),
+                    PRIMARY KEY(group_id, member)
+                );
+                INSERT INTO group_members_v28(group_id, member, role, joined_at, active, hidden, unread, muted)
+                    SELECT group_id, member, role, joined_at, active, hidden, unread, muted FROM group_members;
+                DROP TABLE group_members;
+                ALTER TABLE group_members_v28 RENAME TO group_members;
+                CREATE INDEX IF NOT EXISTS group_members_by_member ON group_members(member, active);
+                CREATE TABLE group_control_v28 (
+                    id TEXT PRIMARY KEY NOT NULL CHECK(length(id) = 32),
+                    group_id TEXT NOT NULL,
+                    target TEXT NOT NULL CHECK(length(target) = 64),
+                    kind TEXT NOT NULL CHECK(kind IN ('invite', 'members', 'remove', 'leave', 'transfer', 'dissolve', 'join', 'join_reject', 'recall', 'notice', 'role')),
+                    payload TEXT NOT NULL CHECK(length(payload) <= 65536),
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'delivered')),
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO group_control_v28(id, group_id, target, kind, payload, status, created_at)
+                    SELECT id, group_id, target, kind, payload, status, created_at FROM group_control;
+                DROP TABLE group_control;
+                ALTER TABLE group_control_v28 RENAME TO group_control;
+                CREATE INDEX IF NOT EXISTS group_control_pending ON group_control(target, status);
+                PRAGMA user_version = 28;",
+            )?;
+            transaction.commit()?;
+        }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
     }
 
@@ -1687,58 +1728,6 @@ impl Store {
 
     pub fn data_dir(&self) -> &Path { &self.data_dir }
 
-    /// Records the identity this database belongs to, once and never again. An
-    /// imported archive is checked against this value, so overwriting it on every
-    /// start would hide exactly the mismatch the check exists to catch.
-    pub fn record_self_fingerprint_once(&self, fingerprint: &str) -> Result<()> {
-        if !valid_fingerprint(fingerprint) { return Err(rusqlite::Error::InvalidQuery); }
-        self.connection.execute(
-            "INSERT INTO settings(key, value) VALUES ('self_fingerprint', ?1) ON CONFLICT(key) DO NOTHING",
-            [fingerprint],
-        )?;
-        Ok(())
-    }
-
-    /// Identity recorded when this database was first opened; `None` for databases
-    /// created before the archive feature.
-    pub fn recorded_self_fingerprint(&self) -> Result<Option<String>> {
-        Ok(self.get_setting("self_fingerprint")?.filter(|value| valid_fingerprint(value)))
-    }
-
-    /// True when the fingerprint belongs to any group this database knows about.
-    /// Groups are the only rows that bind an identity to history, so an archive
-    /// whose identity appears nowhere in them came from another machine and would
-    /// lose every group on import.
-    pub fn fingerprint_in_groups(&self, fingerprint: &str) -> Result<bool> {
-        if !valid_fingerprint(fingerprint) { return Err(rusqlite::Error::InvalidQuery); }
-        self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM group_members WHERE member = ?1)
-                 OR EXISTS(SELECT 1 FROM groups WHERE owner = ?1)",
-            [fingerprint], |row| row.get(0),
-        )
-    }
-
-    pub fn group_count(&self) -> Result<u64> {
-        let count: i64 = self.connection.query_row("SELECT count(*) FROM groups", [], |row| row.get(0))?;
-        Ok(count.max(0) as u64)
-    }
-
-    /// Conversation and message totals for an archive manifest. Counting follows
-    /// `list_conversations`, so the number matches what the user sees.
-    pub fn archive_counts(&self, self_id: &str) -> Result<(u64, u64)> {
-        if !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
-        let messages: i64 = self.connection.query_row(
-            "SELECT (SELECT count(*) FROM direct_messages) + (SELECT count(*) FROM group_messages)
-                  + (SELECT count(*) FROM local_messages)", [], |row| row.get(0))?;
-        let conversations: i64 = self.connection.query_row(
-            "SELECT (SELECT count(*) FROM conversations WHERE hidden = 0)
-                  + (SELECT count(*) FROM direct_conversations WHERE hidden = 0)
-                  + (SELECT count(*) FROM groups g JOIN group_members gm ON gm.group_id = g.id
-                      WHERE gm.member = ?1 AND gm.active = 1 AND gm.hidden = 0)",
-            [self_id], |row| row.get(0))?;
-        Ok((messages.max(0) as u64, conversations.max(0) as u64))
-    }
-
     /// Direct access for maintenance tasks (backup path remapping); read-write.
     pub fn raw_connection(&self) -> &rusqlite::Connection { &self.connection }
 
@@ -1782,66 +1771,6 @@ impl Store {
         let result = self.restore_attached(overwrite, snapshot_path);
         let _ = self.connection.execute_batch("DETACH DATABASE src");
         result
-    }
-
-    /// Replaces the entire database with a snapshot, including `settings`,
-    /// `plugins` and cached peer avatars. Only the user-archive import uses this:
-    /// personalisation travels with the identity there, while the backup restore
-    /// deliberately keeps the local settings. A snapshot of the current database is
-    /// written first whenever it already holds user data.
-    pub fn replace_all_from(&mut self, snapshot: &Path, now: i64) -> Result<RestoreReport> {
-        let mut snapshot_path = None;
-        if self.has_user_data()? {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|value| value.as_nanos()).unwrap_or(0);
-            let target = self.data_dir.join(format!("pre-import-{now}-{nanos}.db"));
-            let escaped_target = target.to_string_lossy().replace('\'', "''");
-            self.connection.execute_batch(&format!("VACUUM INTO '{escaped_target}'"))?;
-            snapshot_path = Some(target.to_string_lossy().to_string());
-        }
-        let escaped = snapshot.to_string_lossy().replace('\'', "''");
-        // Foreign keys stay off for the copy: every table is emptied first, so
-        // per-row order cannot satisfy the constraints anyway.
-        self.connection.execute_batch("PRAGMA foreign_keys = OFF")?;
-        self.connection.execute_batch(&format!("ATTACH DATABASE '{escaped}' AS src"))?;
-        let result = self.replace_attached(snapshot_path);
-        let _ = self.connection.execute_batch("DETACH DATABASE src");
-        let _ = self.connection.execute_batch("PRAGMA foreign_keys = ON");
-        self.address_revision.set(self.address_revision.get().wrapping_add(1));
-        result
-    }
-
-    fn has_user_data(&self) -> Result<bool> {
-        let count: i64 = self.connection.query_row(
-            "SELECT (SELECT count(*) FROM contacts) + (SELECT count(*) FROM groups)
-                  + (SELECT count(*) FROM direct_messages) + (SELECT count(*) FROM group_messages)
-                  + (SELECT count(*) FROM local_messages)",
-            [], |row| row.get(0),
-        )?;
-        Ok(count > 0)
-    }
-
-    fn replace_attached(&self, snapshot_path: Option<String>) -> Result<RestoreReport> {
-        let tables = table_names(&self.connection, "main")?;
-        let source_tables = table_names(&self.connection, "src")?;
-        let tx = self.connection.unchecked_transaction()?;
-        let mut inserted = 0u64;
-        for table in &tables {
-            // Names come from sqlite_master; double quotes are still rejected so a
-            // quoted identifier can never break out of the statement.
-            if table.contains('"') { return Err(rusqlite::Error::InvalidQuery); }
-            tx.execute(&format!("DELETE FROM main.\"{table}\""), [])?;
-            if !source_tables.contains(table) { continue; }
-            let source_columns = table_columns(&tx, "src", table)?;
-            let main_columns = table_columns(&tx, "main", table)?;
-            let shared: Vec<String> = main_columns.into_iter().filter(|column| source_columns.contains(column)).collect();
-            if shared.is_empty() { continue; }
-            let list = shared.iter().map(|column| format!("\"{column}\"")).collect::<Vec<_>>().join(", ");
-            inserted += tx.execute(
-                &format!("INSERT INTO main.\"{table}\"({list}) SELECT {list} FROM src.\"{table}\""), [],
-            )? as u64;
-        }
-        tx.commit()?;
-        Ok(RestoreReport { mode: "overwrite".into(), inserted, skipped: 0, conflicts: 0, snapshot_path, restored_attachments: 0 })
     }
 
     fn restore_attached(&self, overwrite: bool, snapshot_path: Option<String>) -> Result<RestoreReport> {
@@ -2406,7 +2335,21 @@ impl Store {
         })
     }
 
-    /// Only the owner may add a member; the member must already be a verified contact.
+    /// Resolves the stored role of one active member. Permission checks go
+    /// through here instead of comparing against `'owner'` by hand, so a new
+    /// tier only has to be taught in one place.
+    pub fn get_member_role(&self, group_id: &str, member: &str) -> Result<Option<String>> {
+        if !valid_group_id(group_id) || !valid_fingerprint(member) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.connection.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            params![group_id, member], |row| row.get(0),
+        ).optional()
+    }
+
+    /// Only owners and administrators may add a member; the member must already
+    /// be a verified contact.
     pub fn add_group_member(&self, group_id: &str, actor: &str, member: &str, now: i64) -> Result<bool> {
         if !valid_group_id(group_id) || !valid_fingerprint(actor) || !valid_fingerprint(member) {
             return Err(rusqlite::Error::InvalidQuery);
@@ -2414,7 +2357,13 @@ impl Store {
         let tx = self.connection.unchecked_transaction()?;
         let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
         let Some(owner) = owner else { return Ok(false); };
-        if owner != actor || member == owner { return Ok(false); }
+        let actor_role: Option<String> = tx.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            params![group_id, actor], |row| row.get(0),
+        ).optional()?;
+        if !matches!(actor_role.as_deref(), Some("owner") | Some("admin")) || member == owner {
+            return Ok(false);
+        }
         let verified: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')",
             [member], |row| row.get(0),
@@ -2456,6 +2405,8 @@ impl Store {
     }
 
     /// Removing a member also drops its undelivered outbox rows and notifies the rest.
+    /// Administrators may remove ordinary members; only the owner may remove another
+    /// administrator, and nobody removes the owner.
     pub fn remove_group_member(&self, group_id: &str, actor: &str, member: &str, now: i64) -> Result<bool> {
         if !valid_group_id(group_id) || !valid_fingerprint(actor) || !valid_fingerprint(member) {
             return Err(rusqlite::Error::InvalidQuery);
@@ -2463,7 +2414,21 @@ impl Store {
         let tx = self.connection.unchecked_transaction()?;
         let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
         let Some(owner) = owner else { return Ok(false); };
-        if owner != actor || member == owner { return Ok(false); }
+        if member == owner { return Ok(false); }
+        let actor_role: Option<String> = tx.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            params![group_id, actor], |row| row.get(0),
+        ).optional()?;
+        let target_role: Option<String> = tx.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            params![group_id, member], |row| row.get(0),
+        ).optional()?;
+        let allowed = match (actor_role.as_deref(), target_role.as_deref()) {
+            (Some("owner"), Some(role)) => role != "owner",
+            (Some("admin"), Some("member")) => true,
+            _ => false,
+        };
+        if !allowed { return Ok(false); }
         if tx.execute("UPDATE group_members SET active = 0 WHERE group_id = ?1 AND member = ?2 AND active = 1",
             params![group_id, member])? != 1 {
             return Ok(false);
@@ -2487,6 +2452,45 @@ impl Store {
                 "INSERT INTO group_control(id, group_id, target, kind, payload, status, created_at)
                  VALUES (lower(hex(randomblob(16))), ?1, ?2, 'invite', ?3, 'pending', ?4)",
                 params![group_id, other, notice, now])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Appoints or revokes an administrator. Owner-only; the target must be an
+    /// active member other than the owner. Every other active member receives a
+    /// `role` notice, so the badge stays consistent without reshipping a roster.
+    pub fn set_group_admin(&self, group_id: &str, actor: &str, member: &str, is_admin: bool, now: i64) -> Result<bool> {
+        if !valid_group_id(group_id) || !valid_fingerprint(actor) || !valid_fingerprint(member) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
+        let Some(owner) = owner else { return Ok(false); };
+        if owner != actor || member == owner { return Ok(false); }
+        let current: Option<String> = tx.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            params![group_id, member], |row| row.get(0),
+        ).optional()?;
+        let Some(current) = current else { return Ok(false); };
+        let next = if is_admin { "admin" } else { "member" };
+        // Already in the requested state: nothing to announce, but the caller's
+        // intent is satisfied, so this is not an error.
+        if current == next { return Ok(true); }
+        tx.execute("UPDATE group_members SET role = ?3 WHERE group_id = ?1 AND member = ?2",
+            params![group_id, member, next])?;
+        let roster: Vec<String> = {
+            let mut statement = tx.prepare("SELECT member FROM group_members WHERE group_id = ?1 AND active = 1 ORDER BY member")?;
+            let rows = statement.query_map([group_id], |row| row.get(0))?;
+            rows.collect::<Result<Vec<String>>>()?
+        };
+        let payload = serde_json::json!({ "member": member, "role": next }).to_string();
+        for other in &roster {
+            if other == actor { continue; }
+            tx.execute(
+                "INSERT INTO group_control(id, group_id, target, kind, payload, status, created_at)
+                 VALUES (lower(hex(randomblob(16))), ?1, ?2, 'role', ?3, 'pending', ?4)",
+                params![group_id, other, payload, now])?;
         }
         tx.commit()?;
         Ok(true)
@@ -4753,6 +4757,22 @@ impl Store {
                 tx.commit()?;
                 Ok(IncomingResult::Inserted)
             }
+            "role" => {
+                let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
+                let Some(owner) = owner else { return Ok(IncomingResult::NotMember); };
+                // Only the owner hands out roles; a forged notice from anyone else is ignored.
+                if owner != peer { return Ok(IncomingResult::Unverified); }
+                let value: serde_json::Value = serde_json::from_str(payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let member = value.get("member").and_then(|v| v.as_str()).ok_or(rusqlite::Error::InvalidQuery)?;
+                let role = value.get("role").and_then(|v| v.as_str()).ok_or(rusqlite::Error::InvalidQuery)?;
+                if !valid_fingerprint(member) || member == owner || !matches!(role, "admin" | "member") {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+                tx.execute("UPDATE group_members SET role = ?3 WHERE group_id = ?1 AND member = ?2 AND active = 1",
+                    params![group_id, member, role])?;
+                tx.commit()?;
+                Ok(IncomingResult::Inserted)
+            }
             "remove" => {
                 let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
                 let Some(owner) = owner else { return Ok(IncomingResult::NotMember); };
@@ -4974,25 +4994,6 @@ fn directory_usage(dir: &Path) -> u64 {
         total
     }
     walk(dir, 0)
-}
-
-/// User tables of one schema, in the order sqlite_master reports them. Views,
-/// virtual tables and internals are skipped: the archive copy is row data only.
-fn table_names(connection: &Connection, schema: &str) -> Result<Vec<String>> {
-    let mut statement = connection.prepare(&format!(
-        "SELECT name FROM {schema}.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-    ))?;
-    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-    rows.collect()
-}
-
-/// Column names of one table, used to copy only the columns both sides share so a
-/// snapshot written by an older schema still imports.
-fn table_columns(connection: &Connection, schema: &str, table: &str) -> Result<Vec<String>> {
-    if table.contains('"') { return Err(rusqlite::Error::InvalidQuery); }
-    let mut statement = connection.prepare(&format!("PRAGMA {schema}.table_info(\"{table}\")"))?;
-    let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
-    rows.collect()
 }
 
 fn group_message_row(row: &rusqlite::Row<'_>) -> Result<GroupMessage> {
@@ -5911,6 +5912,126 @@ mod tests {
     }
 
     #[test]
+    fn group_admin_tier_controls_membership_actions() {
+        let store = memory_store();
+        let owner = "b".repeat(64);
+        let alice = "a".repeat(64);
+        let bob = "c".repeat(64);
+        let carol = "d".repeat(64);
+        for peer in [&owner, &alice, &bob, &carol] {
+            store.add_candidate(peer, "P").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        let group = store.create_group(&owner, "Team", &[alice.clone(), bob.clone()], 1).unwrap();
+
+        // Only the owner appoints administrators, and never themselves.
+        assert!(!store.set_group_admin(&group.id, &alice, &bob, true, 2).unwrap());
+        assert!(store.set_group_admin(&group.id, &owner, &alice, true, 3).unwrap());
+        assert_eq!(store.get_member_role(&group.id, &alice).unwrap().as_deref(), Some("admin"));
+        assert_eq!(store.get_member_role(&group.id, &bob).unwrap().as_deref(), Some("member"));
+        assert!(!store.set_group_admin(&group.id, &owner, &owner, true, 4).unwrap());
+
+        // An administrator may invite a verified contact and remove an ordinary member.
+        assert!(store.add_group_member(&group.id, &alice, &carol, 5).unwrap());
+        assert!(store.remove_group_member(&group.id, &alice, &bob, 6).unwrap());
+        // ...but never the owner, another administrator, or the role itself.
+        assert!(!store.remove_group_member(&group.id, &alice, &owner, 7).unwrap());
+        assert!(store.set_group_admin(&group.id, &owner, &carol, true, 8).unwrap());
+        assert!(!store.remove_group_member(&group.id, &alice, &carol, 9).unwrap());
+        assert!(!store.set_group_admin(&group.id, &alice, &carol, false, 10).unwrap());
+
+        // Revoking restores ordinary membership, which loses the invite right.
+        assert!(store.set_group_admin(&group.id, &owner, &alice, false, 11).unwrap());
+        assert!(!store.add_group_member(&group.id, &alice, &bob, 12).unwrap());
+        assert_eq!(store.get_member_role(&group.id, &alice).unwrap().as_deref(), Some("member"));
+    }
+
+    #[test]
+    fn only_the_owner_may_publish_a_role_change() {
+        let store = memory_store();
+        let owner = "b".repeat(64);
+        let me = "a".repeat(64);
+        for peer in [&owner, &me] {
+            store.add_candidate(peer, "P").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        let group = store.create_group(&owner, "Team", &[me.clone()], 1).unwrap();
+        let promote = serde_json::json!({ "member": me, "role": "admin" }).to_string();
+
+        // A member echoing the notice to itself is not the owner, so nothing changes.
+        let forged = store.receive_group_control(&me, &me, "role", &group.id, &promote, 2).unwrap();
+        assert_eq!(forged, IncomingResult::Unverified);
+        assert_eq!(store.get_member_role(&group.id, &me).unwrap().as_deref(), Some("member"));
+
+        let applied = store.receive_group_control(&me, &owner, "role", &group.id, &promote, 3).unwrap();
+        assert_eq!(applied, IncomingResult::Inserted);
+        assert_eq!(store.get_member_role(&group.id, &me).unwrap().as_deref(), Some("admin"));
+
+        // The owner cannot be demoted through a notice, and unknown roles are refused.
+        let demote = serde_json::json!({ "member": owner, "role": "member" }).to_string();
+        assert!(store.receive_group_control(&me, &owner, "role", &group.id, &demote, 4).is_err());
+        let bogus = serde_json::json!({ "member": me, "role": "superuser" }).to_string();
+        assert!(store.receive_group_control(&me, &owner, "role", &group.id, &bogus, 5).is_err());
+    }
+
+    #[test]
+    fn v28_database_accepts_admin_roles_without_losing_members() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("storage-tests");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("admin-v28-{}-{}.sqlite", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let (group_id, owner, member);
+        {
+            let store = Store::open(&path).unwrap();
+            owner = "b".repeat(64);
+            member = "a".repeat(64);
+            store.add_candidate(&member, "Alice").unwrap();
+            store.confirm_candidate(&member).unwrap();
+            group_id = store.create_group(&owner, "Team", &[member.clone()], 1).unwrap().id;
+            store.set_contact_address(&member, "127.0.0.1:7011").unwrap();
+            // Rewind to the pre-admin schema, with the unread/muted columns the
+            // migration must carry over; a CHECK cannot be altered in place.
+            store.connection.execute_batch(
+                "CREATE TABLE group_members_v27 (
+                    group_id TEXT NOT NULL REFERENCES groups(id),
+                    member TEXT NOT NULL CHECK(length(member) = 64),
+                    role TEXT NOT NULL CHECK(role IN ('owner', 'member')),
+                    joined_at INTEGER NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+                    hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0, 1)),
+                    unread INTEGER NOT NULL DEFAULT 0 CHECK(unread >= 0),
+                    muted INTEGER NOT NULL DEFAULT 0 CHECK(muted IN (0, 1)),
+                    PRIMARY KEY(group_id, member)
+                );
+                INSERT INTO group_members_v27
+                    SELECT group_id, member, role, joined_at, active, hidden, unread, muted FROM group_members;
+                DROP TABLE group_members;
+                ALTER TABLE group_members_v27 RENAME TO group_members;
+                UPDATE group_members SET unread = 3 WHERE member = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+                PRAGMA user_version = 27;",
+            ).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let version: i64 = store.connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, 28);
+        assert_eq!(store.list_group_members(&group_id).unwrap().iter().filter(|m| m.active).count(), 2);
+        assert_eq!(store.get_member_role(&group_id, &member).unwrap().as_deref(), Some("member"));
+        assert!(store.set_group_admin(&group_id, &owner, &member, true, 2).unwrap());
+        assert_eq!(store.get_member_role(&group_id, &member).unwrap().as_deref(), Some("admin"));
+        // The rebuilt control table accepts the new kind.
+        let kinds: Vec<String> = {
+            let mut statement = store.connection.prepare(
+                "SELECT kind FROM group_control WHERE status = 'pending' ORDER BY created_at",
+            ).unwrap();
+            statement.query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<_>>>().unwrap()
+        };
+        assert!(kinds.iter().any(|kind| kind == "role"), "queued controls: {:?}", kinds);
+        drop(store);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn group_message_fans_out_and_acks_per_member() {
         let store = memory_store();
         let me = "a".repeat(64);
@@ -6712,7 +6833,7 @@ mod tests {
         }
         let store = Store::open(&path).unwrap();
         let version: i64 = store.connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
-        assert_eq!(version, 27);
+        assert_eq!(version, SCHEMA_VERSION);
         let columns: Vec<String> = {
             let mut statement = store.connection.prepare("PRAGMA table_info(direct_messages)").unwrap();
             statement.query_map([], |row| row.get(1)).unwrap().collect::<Result<Vec<_>>>().unwrap()

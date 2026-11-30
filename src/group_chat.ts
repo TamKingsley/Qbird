@@ -3,7 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { composerTools } from './ui_icons';
 import { showImage } from './image_viewer';
 import { base64ToBytes } from './plugin_view';
-import { recallItems, showContextMenu } from './context_menu';
+import { recallItems, showContextMenu, type ContextItem } from './context_menu';
 import { workspace, type LoadedTab } from './workspace';
 import { linkifiedText } from './linkify';
 import { t, trError } from './i18n';
@@ -43,6 +43,7 @@ export class GroupChat {
   private name = '';
   private owner = '';
   private isOwner = false;
+  private myRole = 'member';
   private dissolved = false;
   /// Right-hand sidebar: the collapsed flag and the width persist in
   /// `ui_group_side`, so a restart restores the layout the user left behind.
@@ -271,7 +272,11 @@ export class GroupChat {
       }
       this.members = members;
       this.contacts = contacts.filter(contact => contact.trust_state === 'verified');
-      if (members.length) { this.owner = members.find(member => member.role === 'owner')?.member ?? this.owner; this.isOwner = this.owner === this.self; }
+      if (members.length) {
+        this.owner = members.find(member => member.role === 'owner')?.member ?? this.owner;
+        this.isOwner = this.owner === this.self;
+        this.myRole = members.find(member => member.member === this.self && member.active)?.role ?? 'member';
+      }
       this.paintMembers();
       this.paintSubtitle();
       this.paintSearchMembers();
@@ -585,6 +590,14 @@ export class GroupChat {
     } catch (error) { if (generation === this.generation) this.status('#group-error', trError(error, t('无法添加成员'))); }
   }
 
+  /// Owner-only: appoint or revoke an administrator, then repaint the card.
+  async setAdmin(member: string, isAdmin: boolean): Promise<void> {
+    try {
+      await invoke('v1_set_group_admin', { groupId: this.groupId, member, isAdmin });
+      await this.loadMembers();
+    } catch (error) { this.notify(trError(error, t('无法设置管理员'))); }
+  }
+
   async removeMember(member: string): Promise<void> {
     if (!this.groupId || !member) return;
     const groupId = this.groupId, generation = this.generation;
@@ -630,6 +643,9 @@ export class GroupChat {
   /// `isOwner` is resolved from the member list, so the header menu needs a
   /// public read to decide which group-only entries to show.
   get isGroupOwner(): boolean { return this.isOwner; }
+
+  /// Owners and administrators manage members; the tier decides what each sees.
+  get canManage(): boolean { return this.isOwner || this.myRole === 'admin'; }
 
   /// Reflects the in-memory sidebar state onto the DOM. Called after every
   /// re-render because `view()` rebuilds the whole section.
@@ -876,18 +892,32 @@ export class GroupChat {
       name.className = 'side-member-name';
       name.textContent = member.member === this.self ? `${member.display_name}${t(' · 我')}` : member.display_name;
       row.append(avatar, name);
-      if (member.role === 'owner') {
-        const badge = document.createElement('small'); badge.className = 'side-badge'; badge.textContent = t('群主');
+      if (member.role === 'owner' || member.role === 'admin') {
+        const badge = document.createElement('small'); badge.className = 'side-badge';
+        badge.textContent = member.role === 'owner' ? t('群主') : t('管理员');
         row.append(badge);
       }
-      if (this.isOwner && member.role !== 'owner') {
-        const transfer = document.createElement('button');
-        transfer.className = 'linkish'; transfer.textContent = t('转让群主');
-        transfer.dataset.action = 'group-transfer-owner'; transfer.dataset.member = member.member;
-        const remove = document.createElement('button');
-        remove.className = 'linkish'; remove.textContent = t('移除');
-        remove.dataset.action = 'remove-group-member'; remove.dataset.member = member.member;
-        row.append(transfer, remove);
+      // One entry point per row: owners get the full set, administrators may
+      // only remove ordinary members, and the badge row explains the rest.
+      const mayRemove = this.isOwner || (this.myRole === 'admin' && member.role === 'member');
+      if (member.member !== this.self && member.role !== 'owner' && mayRemove) {
+        const actions: ContextItem[] = [];
+        if (this.isOwner) {
+          actions.push({ label: t('转让群主'), run: () => { void this.transferOwner(member.member); } });
+          actions.push(member.role === 'admin'
+            ? { label: t('取消管理员'), run: () => { void this.setAdmin(member.member, false); } }
+            : { label: t('设为管理员'), run: () => { void this.setAdmin(member.member, true); } });
+        }
+        actions.push({ label: t('移除'), danger: true, run: () => { void this.removeMember(member.member); } });
+        const manage = document.createElement('button');
+        manage.className = 'linkish side-row-more';
+        manage.textContent = '⋯';
+        manage.setAttribute('aria-label', t('成员操作'));
+        manage.addEventListener('click', (event) => {
+          event.stopPropagation();
+          showContextMenu(event, actions);
+        });
+        row.append(manage);
       }
       box.append(row);
     }
