@@ -2399,6 +2399,18 @@ pub fn v1_hide_group(state: tauri::State<'_, AppState>, group_id: String) -> Res
         .hide_group(&group_id, &self_id).map_err(|_| "无法隐藏会话".to_owned())
 }
 
+/// Same routing as the mute toggle: `kind` is "self", "direct" or "group".
+#[tauri::command]
+pub fn v1_set_conversation_pinned(state: tauri::State<'_, AppState>, kind: String, id: String, pinned: bool) -> Result<bool, String> {
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    match kind.as_str() {
+        "self" => store.set_self_pinned(pinned).map_err(|_| "无法更新置顶".to_owned()),
+        "direct" => store.set_direct_pinned(&id, pinned).map_err(|_| "无法更新置顶".to_owned()),
+        "group" => store.set_group_pinned(&id, &state.identity.fingerprint(), pinned).map_err(|_| "无法更新置顶".to_owned()),
+        _ => Err("未知的会话类型".to_owned()),
+    }
+}
+
 /// One entry point for the conversation list's right-click menu: `kind` is
 /// "self", "direct" or "group" and `id` is the peer fingerprint or group id.
 #[tauri::command]
