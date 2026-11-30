@@ -896,6 +896,17 @@ const bySource: Record<string, Entry> = {
   '，等待对方重新发送': { zh: '，等待对方重新发送', tw: '，等待對方重新傳送', en: ', waiting for resend' },
   '；通知会在对方在线时送达。': { zh: '；通知会在对方在线时送达。', tw: '；通知會在對方線上時送達。', en: ' ; notification delivers when they are online.' },
   '？转让后你将不再拥有管理权限。': { zh: '？转让后你将不再拥有管理权限。', tw: '？转讓後你将不再拥有管理權限。', en: '? You will lose owner permissions.' },
+  '包含最近消息': { zh: '包含最近消息', tw: '包含最近訊息', en: 'Include recent messages' },
+  '同步条数': { zh: '同步条数', tw: '同步筆數', en: 'Message count' },
+  '条消息': { zh: '条消息', tw: '則訊息', en: 'messages' },
+  '选择要同步的消息': { zh: '选择要同步的消息', tw: '選擇要同步的訊息', en: 'Choose messages to sync' },
+  '本机还没有可同步的聊天记录': { zh: '本机还没有可同步的聊天记录', tw: '本機還沒有可同步的聊天記錄', en: 'No local history to sync yet' },
+  '同步自': { zh: '同步自 ', tw: '同步自 ', en: 'Synced from ' },
+  '已同步最近消息': { zh: '已同步最近消息', tw: '已同步最近訊息', en: 'Recent messages synced' },
+  '由': { zh: '由', tw: '由', en: 'by ' },
+  '同步': { zh: '同步', tw: '同步', en: 'synced' },
+  '内容已截断': { zh: '内容已截断', tw: '內容已截斷', en: 'content truncated' },
+  '邀请会在对方在线时送达；勾选的记录会一并复制给新成员。': { zh: '邀请会在对方在线时送达；勾选的记录会一并复制给新成员。', tw: '邀請會在對方線上時送達；勾選的記錄會一併複製給新成員。', en: 'Invites deliver when they are online; checked history is copied too.' },
 };
 
 

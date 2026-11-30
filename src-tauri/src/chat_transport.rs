@@ -225,6 +225,18 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 }
                 acknowledge(&mut stream, &mut gate, &id)?;
             }
+            Payload::GroupHistorySync { id, group_id, from, from_name, synced_at, messages, truncated } => {
+                let payload = serde_json::json!({
+                    "from": from, "from_name": from_name, "synced_at": synced_at,
+                    "messages": messages, "truncated": truncated,
+                }).to_string();
+                let result = store.lock().map_err(|_| invalid("store unavailable"))?
+                    .receive_group_control(&self_id, &peer, "history", &group_id, &payload, unix_now())?;
+                if !matches!(result, IncomingResult::Inserted | IncomingResult::Duplicate | IncomingResult::NotMember) {
+                    return Err(invalid("history handover rejected").into());
+                }
+                acknowledge(&mut stream, &mut gate, &id)?;
+            }
             Payload::RecallDirect { id, message_id } => {
                 let result = store.lock().map_err(|_| invalid("store unavailable"))?
                     .receive_recall_direct(&self_id, &peer, &message_id, unix_now())?;
@@ -793,6 +805,23 @@ pub fn send_control_one(identity: &Identity, store: &Mutex<Store>, target: &str,
             let role = value.get("role").and_then(|v| v.as_str())
                 .ok_or_else(|| invalid("invalid control payload"))?.to_owned();
             Payload::GroupRole { id: task.id.clone(), group_id: task.group_id.clone(), member, role }
+        }
+        "history" => {
+            let value: serde_json::Value = serde_json::from_str(&task.payload)?;
+            let from = value.get("from").and_then(|v| v.as_str())
+                .ok_or_else(|| invalid("invalid control payload"))?.to_owned();
+            let from_name = value.get("from_name").and_then(|v| v.as_str())
+                .ok_or_else(|| invalid("invalid control payload"))?.to_owned();
+            let synced_at = value.get("synced_at").and_then(|v| v.as_i64())
+                .ok_or_else(|| invalid("invalid control payload"))?;
+            let truncated = value.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false);
+            let messages: Vec<crate::protocol::HistoryItem> = serde_json::from_value(
+                value.get("messages").cloned().ok_or_else(|| invalid("invalid control payload"))?)
+                .map_err(|_| invalid("invalid history payload"))?;
+            Payload::GroupHistorySync {
+                id: task.id.clone(), group_id: task.group_id.clone(), from, from_name,
+                synced_at, messages, truncated,
+            }
         }
         "recall" => {
             let value: serde_json::Value = serde_json::from_str(&task.payload)?;

@@ -12,6 +12,7 @@ import { clampSideWidth, parseSidePanel, serializeSidePanel, SIDE_PANEL_DEFAULT_
 import { loadUntilFound } from './search_navigation';
 import { groupedMessage, invalidatePeerAvatars, messageAvatar } from './message_avatar';
 import { confirmGroupExit, groupExitCommand } from './group_exit';
+import { renderSyncBanner, type SyncBannerData } from './group_sync_banner';
 import { SpeedTracker, formatSpeed, remainingSeconds } from './file_speed';
 
 type TextPreview = { name: string; kind: string; text: string };
@@ -23,13 +24,21 @@ type GroupMessage = {
   mentions: string[];
   kind: string; file_name: string | null; file_size: number | null; file_sha256: string | null;
   file_status: string | null; file_transferred: number | null; file_error: string | null;
-  recalled_at: number | null;
+  recalled_at: number | null; synced_from: string | null;
 };
 type GroupMember = { group_id: string; member: string; display_name: string; role: string; joined_at: number; active: boolean };
 type Contact = { fingerprint: string; display_name: string; trust_state: string };
 type Cursor = Pick<GroupMessage, 'logical' | 'sender' | 'id'>;
 const cursorOf = (message: GroupMessage): Cursor => ({ logical: message.logical, sender: message.sender, id: message.id });
-const compare = (a: Cursor, b: Cursor): number => a.logical - b.logical || (a.sender < b.sender ? -1 : a.sender > b.sender ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const compare = (a: GroupMessage, b: GroupMessage): number => {
+  // Copied rows may collide on logical with locally known messages; their own
+  // original timestamp is the stable order inside a handover.
+  if (a.synced_from || b.synced_from) {
+    return a.created_at - b.created_at || a.logical - b.logical
+      || (a.sender < b.sender ? -1 : a.sender > b.sender ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  }
+  return a.logical - b.logical || (a.sender < b.sender ? -1 : a.sender > b.sender ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+};
 type SearchCategory = 'all' | 'text' | 'file' | 'image';
 type Quoted = { id: string; name: string; preview: string };
 type FileOffer = { message_id: string; peer: string; name: string; total: number; created_at: number; status: string; group_id?: string | null };
@@ -58,6 +67,13 @@ export class GroupChat {
   /// Multi-select picker state: the name filter and the checked fingerprints.
   private pickFilter = '';
   private picked = new Set<string>();
+  /// Recent-history handover controls in the add-member panel.
+  private syncEnabled = true;
+  private syncLimit = 10;
+  private historyPreview: { id: string; sender_name: string; body: string; created_at: number }[] = [];
+  private historyPicked = new Set<string>();
+  private syncBanner: SyncBannerData | null = null;
+  private bannerGroup = '';
   notice = '';
   noticeOpen = false;
   private self = '';
@@ -110,6 +126,14 @@ export class GroupChat {
         if (list) this.renderPickRows(list, this.pickInGroup());
         return;
       }
+      if (target?.id === 'group-sync-limit') {
+        this.syncLimit = Number((target as HTMLSelectElement).value) || 10;
+        this.historyPicked = new Set(this.historyPreview.slice(0, this.syncLimit).map(item => item.id));
+        const list = this.root.querySelector<HTMLElement>('.group-history-list');
+        if (list) this.renderHistoryRows(list);
+        this.repaintHistoryFoot();
+        return;
+      }
       if (target?.id !== 'group-member-filter') return;
       this.memberFilter = (target as HTMLInputElement).value;
       this.paintMembers();
@@ -119,8 +143,21 @@ export class GroupChat {
     this.root.addEventListener('change', (event) => {
       const target = event.target as HTMLInputElement | null;
       if (!target) return;
+      if (target.id === 'group-sync-toggle') {
+        this.syncEnabled = target.checked;
+        const details = this.root.querySelector<HTMLDetailsElement>('.group-history-pick');
+        if (details) details.open = this.syncEnabled;
+        return;
+      }
       const fingerprint = target.dataset.pick;
-      if (fingerprint === undefined) return;
+      if (fingerprint === undefined) {
+        const messageId = target.dataset.history;
+        if (messageId !== undefined) {
+          if (target.checked) this.historyPicked.add(messageId); else this.historyPicked.delete(messageId);
+          this.repaintHistoryFoot();
+        }
+        return;
+      }
       if (target.checked) this.picked.add(fingerprint); else this.picked.delete(fingerprint);
       this.repaintPickFoot();
     });
@@ -170,7 +207,7 @@ export class GroupChat {
         <p id="group-search-status" role="status"></p>
         <ul id="group-search-results" class="search-results"></ul>
       </div>
-      <div class="chat-history" id="group-history" aria-label="${t('群聊记录')}"><button class="load-older" data-action="group-older" hidden>${t('加载更早消息')}</button><div id="group-offers" class="direct-offers" hidden></div><div id="group-messages"></div></div>
+      <div class="chat-history" id="group-history" aria-label="${t('群聊记录')}"><div class="group-sync-banner" id="group-sync-banner" hidden></div><button class="load-older" data-action="group-older" hidden>${t('加载更早消息')}</button><div id="group-offers" class="direct-offers" hidden></div><div id="group-messages"></div></div>
       <p class="readonly-note" id="group-readonly-note" ${this.readOnly ? '' : 'hidden'}>${this.dissolved ? t('这个群已解散（无效群），只能查看历史记录；记录会一直保留，除非主动删除。') : t('你已退出这个群，只能查看历史记录；记录会一直保留，除非主动删除。')}</p>
       <div class="chat-compose" ${this.readOnly ? 'hidden' : ''}>
         <div class="reply-bar" id="reply-bar" hidden><span id="reply-bar-text"></span><button class="outline" data-action="group-cancel-reply">${t('取消引用')}</button></div>
@@ -206,7 +243,7 @@ export class GroupChat {
     if (this.groupId) invalidatePeerAvatars();
     this.groupId = ''; this.readOnly = false; this.generation++; this.notice = ''; this.noticeOpen = false; this.quoted = null;
     this.noticeExpanded = false; this.noticeOverflows = false; this.memberFilter = '';
-    this.pickFilter = ''; this.picked.clear();
+    this.pickFilter = ''; this.picked.clear(); this.historyPicked.clear(); this.historyPreview = []; this.syncBanner = null; this.bannerGroup = '';
     this.setGroupAvatar(null);
     this.thumbs.clear(); this.thumbPending.clear(); this.offers = [];
     this.staged = []; this.paintStaging();
@@ -238,11 +275,12 @@ export class GroupChat {
     this.refreshBefore = null; this.loading = false; this.noticeOpen = false;
     this.noticeExpanded = false; this.noticeOverflows = false; this.memberFilter = '';
     this.quoted = null; this.mentionQuery = null; this.mentioned.clear(); this.closeSearch();
+    this.historyPicked.clear(); this.historyPreview = []; this.syncBanner = null; this.bannerGroup = '';
     this.onChange();
     if (!this.self) { try { this.self = await invoke<string>('identity_fingerprint'); } catch { this.self = ''; } }
     await this.loadSidePrefs();
     await Promise.all([this.load(false, true), this.loadMembers(), this.loadAvatar(), this.loadOffers()]);
-    void this.loadNotice();
+    void this.loadNotice(); void this.loadHistoryPreview(); void this.loadSyncBanner();
   }
 
   async load(older = false, initial = false): Promise<void> {
@@ -618,6 +656,11 @@ export class GroupChat {
     const groupId = this.groupId, generation = this.generation;
     try {
       await invoke('v1_add_group_members', { groupId, members });
+      if (this.syncEnabled && this.historyPicked.size) {
+        await invoke('v1_sync_group_history', {
+          groupId, members, ids: [...this.historyPicked], fromName: this.selfName(),
+        });
+      }
       if (generation === this.generation) {
         this.picked.clear(); this.pickFilter = '';
         await this.loadMembers();
@@ -983,8 +1026,30 @@ export class GroupChat {
     this.renderPickRows(list, inGroup);
     panel.append(list);
     panel.append(this.buildPickFoot(inGroup));
+
+    const toggle = document.createElement('label'); toggle.className = 'group-sync-toggle';
+    const toggleBox = document.createElement('input');
+    toggleBox.type = 'checkbox'; toggleBox.id = 'group-sync-toggle'; toggleBox.checked = this.syncEnabled;
+    const toggleText = document.createElement('span'); toggleText.textContent = t('包含最近消息');
+    const limit = document.createElement('select'); limit.id = 'group-sync-limit';
+    limit.setAttribute('aria-label', t('同步条数'));
+    for (const size of [10, 20]) {
+      const option = document.createElement('option'); option.value = String(size);
+      option.textContent = `${size} ${t('条消息')}`; limit.append(option);
+    }
+    limit.value = String(this.syncLimit);
+    toggle.append(toggleBox, toggleText, limit);
+    panel.append(toggle);
+    const details = document.createElement('details'); details.className = 'group-history-pick'; details.open = this.syncEnabled;
+    const summary = document.createElement('summary'); summary.textContent = t('选择要同步的消息');
+    const historyList = document.createElement('div'); historyList.className = 'group-history-list';
+    this.renderHistoryRows(historyList);
+    const historyFoot = this.buildHistoryFoot();
+    details.append(summary, historyList, historyFoot);
+    panel.append(details);
+
     const hint = document.createElement('small'); hint.className = 'group-members-hint';
-    hint.textContent = t('新成员只能看到加入之后的消息；邀请会在对方在线时送达。');
+    hint.textContent = t('邀请会在对方在线时送达；勾选的记录会一并复制给新成员。');
     panel.append(hint);
     box.append(panel);
   }
@@ -1035,6 +1100,81 @@ export class GroupChat {
     confirm.disabled = this.picked.size === 0 || over;
     foot.append(counter, confirm);
     return foot;
+  }
+
+  private renderHistoryRows(list: HTMLElement): void {
+    list.replaceChildren();
+    if (!this.historyPreview.length) {
+      const empty = document.createElement('p'); empty.className = 'side-empty';
+      empty.textContent = t('本机还没有可同步的聊天记录');
+      list.append(empty);
+    }
+    for (const item of this.historyPreview) {
+      const label = document.createElement('label'); label.className = 'group-history-row';
+      const box = document.createElement('input'); box.type = 'checkbox';
+      box.checked = this.historyPicked.has(item.id); box.dataset.history = item.id;
+      const meta = document.createElement('span'); meta.className = 'group-history-meta';
+      meta.textContent = `${item.sender_name} · ${formatStamp(item.created_at)}`;
+      const body = document.createElement('span'); body.className = 'group-history-body';
+      body.textContent = item.body.length > 60 ? `${item.body.slice(0, 60)}…` : item.body;
+      label.append(box, meta, body);
+      list.append(label);
+    }
+  }
+
+  private buildHistoryFoot(): HTMLElement {
+    const foot = document.createElement('div'); foot.className = 'group-history-foot';
+    const count = document.createElement('small'); count.className = 'group-members-hint';
+    count.textContent = `${t('已选择')} ${this.historyPicked.size}/${Math.max(this.historyPreview.length, 1)}`;
+    foot.append(count);
+    return foot;
+  }
+
+  private repaintHistoryFoot(): void {
+    const foot = this.root.querySelector<HTMLElement>('.group-history-foot');
+    if (foot) foot.replaceWith(this.buildHistoryFoot());
+  }
+
+  private async loadHistoryPreview(): Promise<void> {
+    if (!isTauri() || !this.groupId) return;
+    const groupId = this.groupId, generation = this.generation;
+    try {
+      const items = await invoke<{ id: string; sender_name: string; body: string; created_at: number }[]>(
+        'v1_group_history_preview', { groupId, limit: 20 });
+      if (generation !== this.generation) return;
+      this.historyPreview = items;
+      this.historyPicked = new Set(items.slice(0, this.syncLimit).map(item => item.id));
+      const list = this.root.querySelector<HTMLElement>('.group-history-list');
+      if (list) this.renderHistoryRows(list);
+      this.repaintHistoryFoot();
+    } catch { /* no history yet: the option stays visible but has nothing to tick */ }
+  }
+
+  private paintSyncBanner(): void {
+    const host = this.root.querySelector<HTMLElement>('#group-sync-banner');
+    if (host) renderSyncBanner(host, this.syncBanner);
+  }
+
+  private async loadSyncBanner(): Promise<void> {
+    if (!isTauri() || !this.groupId) return;
+    const groupId = this.groupId, generation = this.generation;
+    if (this.bannerGroup === groupId) { this.paintSyncBanner(); return; }
+    this.bannerGroup = groupId;
+    try {
+      const raw = await invoke<string | null>('v1_group_sync_banner', { groupId });
+      if (generation !== this.generation) return;
+      this.syncBanner = raw ? JSON.parse(raw) as SyncBannerData : null;
+      this.paintSyncBanner();
+    } catch { this.syncBanner = null; this.paintSyncBanner(); }
+  }
+
+  async dismissSyncBanner(): Promise<void> {
+    const groupId = this.groupId;
+    if (!groupId) return;
+    const generation = this.generation;
+    this.syncBanner = null; this.paintSyncBanner();
+    try { await invoke('v1_dismiss_group_sync_banner', { groupId }); }
+    catch { if (generation === this.generation) void this.loadSyncBanner(); }
   }
 
   /// Refresh just the counter and the confirm button after a tick.
@@ -1268,6 +1408,12 @@ export class GroupChat {
       const who = document.createElement('small'); who.className = 'message-sender';
       who.textContent = senderName;
       column.append(time, who);
+      if (message.synced_from) {
+        const source = document.createElement('small'); source.className = 'message-sync-source';
+        const author = this.members.find(member => member.member === message.synced_from)?.display_name;
+        source.textContent = `${t('同步自')}${author || message.synced_from.slice(0, 8)}`;
+        column.append(source);
+      }
       const bubble = document.createElement('div'); bubble.className = 'message-bubble';
       bubble.addEventListener('contextmenu', (event) => this.textMenu(event, message));
       if (message.reply_preview) {
@@ -1434,6 +1580,8 @@ export class GroupChat {
     this.paintSubtitle();
     this.paintMembers();
     this.applySide();
+    this.paintSyncBanner();
+    void this.loadSyncBanner();
   }
 
   render(): void {
@@ -1450,6 +1598,7 @@ export class GroupChat {
     this.paintSearchMembers();
     this.paintSearch();
     this.applySide();
+    this.paintSyncBanner();
     this.paint('bottom');
   }
 }
