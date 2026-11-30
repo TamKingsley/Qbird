@@ -2629,6 +2629,26 @@ pub fn v1_add_group_member(state: tauri::State<'_, AppState>, group_id: String, 
     if added { Ok(()) } else { Err("只有群主可以添加，且该联系人须已确认、尚未在群中".into()) }
 }
 
+/// Batch invitation behind the multi-select picker. The 256-member cap is
+/// checked here first so the error can name the limit and the current count.
+#[tauri::command]
+pub fn v1_add_group_members(state: tauri::State<'_, AppState>, group_id: String, members: Vec<String>) -> Result<(), String> {
+    let actor = state.identity.fingerprint();
+    let now = unix_now()?;
+    let targets: Vec<String> = members.into_iter().filter(|member| !member.is_empty()).collect();
+    if targets.is_empty() { return Err("请先勾选要邀请的联系人".into()); }
+    let active = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .list_group_members(&group_id).map_err(|_| "无法读取群成员".to_owned())?
+        .into_iter().filter(|item| item.active).count();
+    let cap = crate::protocol::MAX_GROUP_MEMBERS;
+    if active + targets.len() > cap {
+        return Err(format!("群成员上限 {cap} 人，当前 {active} 人，无法一次邀请 {} 人", targets.len()));
+    }
+    let added = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .add_group_members(&group_id, &actor, &targets, now).map_err(|_| "无法添加成员".to_owned())?;
+    if added { Ok(()) } else { Err("只有群主和管理员可以邀请，且联系人须已确认、尚未在群中".into()) }
+}
+
 /// Appoints or revokes an administrator; the owner is the only caller allowed.
 #[tauri::command]
 pub fn v1_set_group_admin(state: tauri::State<'_, AppState>, group_id: String, member: String, is_admin: bool) -> Result<(), String> {

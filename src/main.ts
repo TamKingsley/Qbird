@@ -3974,7 +3974,7 @@ app.addEventListener('click', (event) => {
     if (window.confirm(t('确定清除群公告吗？所有成员的公告都会被清除。'))) void groupChat.saveNotice('');
     return;
   }
-  if (action?.dataset.action === 'add-group-member') { void groupChat.addMember(); return; }
+  if (action?.dataset.action === 'add-group-members') { void groupChat.addMembers(); return; }
   if (action?.dataset.action === 'remove-group-member' && action.dataset.member) { void groupChat.removeMember(action.dataset.member); return; }
   if (action?.dataset.action === 'create-group') { void createGroup(); return; }
   if (action?.dataset.action === 'install-plugin') { void installPlugin(); return; }
