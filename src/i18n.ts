@@ -551,6 +551,8 @@ const bySource: Record<string, Entry> = {
   '已改为灯箱查看图片。': { zh: '已改为灯箱查看图片。', tw: '已改為燈箱查看圖片。', en: 'Images now open in the lightbox.' },
   '已改为用默认程序打开附件。': { zh: '已改为用默认程序打开附件。', tw: '已改為用預設程式打開附件。', en: 'Attachments now open with the default app.' },
   '已暂停': { zh: '已暂停', tw: '已暫停', en: 'Paused' },
+  '暂停': { zh: '暂停', tw: '暫停', en: 'Pause' },
+  '继续': { zh: '继续', tw: '繼續', en: 'Resume' },
   '已核对指纹': { zh: '已核对指纹', tw: '已核對指纹', en: 'Fingerprint verified' },
   '已添加': { zh: '已添加', tw: '已添加', en: 'Added' },
   '已清空附件': { zh: '已清空附件', tw: '已清空附件', en: 'Attachments cleared' },

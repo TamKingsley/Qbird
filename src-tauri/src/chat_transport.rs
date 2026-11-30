@@ -370,6 +370,14 @@ fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate
             }
         }
     }
+    let paused = {
+        let store = store.lock().map_err(|_| invalid("store unavailable"))?;
+        store.file_transfer(&id)?.is_some_and(|transfer| transfer.status == "paused")
+    };
+    if paused {
+        let _ = reject(stream, gate, &id, "defer");
+        return Err(invalid("transfer paused").into());
+    }
     let decision = store.lock().map_err(|_| invalid("store unavailable"))?
         .receive_file_offer_with_reply(peer, &id, &name, size, &sha256, created_at, logical,
             reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref(), unix_now())?;
@@ -414,6 +422,12 @@ fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate
     let mut reported = offset;
     loop {
         stream.sock.touch_chunk();
+        {
+            let store = store.lock().map_err(|_| invalid("store unavailable"))?;
+            if store.file_transfer(&id)?.is_some_and(|transfer| transfer.status == "paused") {
+                return Err(invalid("transfer paused").into());
+            }
+        }
         let read = read_chunk(&mut *stream, &mut buffer)?;
         if read == 0 { break; }
         if let Some(handle) = file.as_mut() {
@@ -505,6 +519,14 @@ fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>
             }
         }
     }
+    let paused = {
+        let store = store.lock().map_err(|_| invalid("store unavailable"))?;
+        store.group_file_transfer(&id)?.is_some_and(|transfer| transfer.status == "paused")
+    };
+    if paused {
+        let _ = reject(stream, gate, &id, "defer");
+        return Err(invalid("transfer paused").into());
+    }
     let decision = store.lock().map_err(|_| invalid("store unavailable"))?
         .receive_group_file_with_reply(self_id, peer, &group_id, &name, &owner, &members, &id, &file_name, size, &sha256,
             created_at, logical, reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref(), unix_now())?;
@@ -546,6 +568,12 @@ fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>
     let mut reported = offset;
     loop {
         stream.sock.touch_chunk();
+        {
+            let store = store.lock().map_err(|_| invalid("store unavailable"))?;
+            if store.group_file_transfer(&id)?.is_some_and(|transfer| transfer.status == "paused") {
+                return Err(invalid("transfer paused").into());
+            }
+        }
         let read = read_chunk(&mut *stream, &mut buffer)?;
         if read == 0 { break; }
         if let Some(handle) = file.as_mut() { handle.write_all(&buffer[..read])?; }
@@ -655,6 +683,9 @@ fn send_group_file(identity: &Identity, store: &Mutex<Store>, member: &str, addr
             {
                 let current = store.lock().map_err(|_| invalid("store unavailable"))?;
                 if !current.group_delivery_pending(member, &message_id)? { return Err(invalid("group delivery cancelled").into()); }
+                if current.group_file_transfer(&message_id)?.is_some_and(|transfer| transfer.status == "paused") {
+                    return Err(invalid("transfer paused").into());
+                }
                 write_chunk(&mut stream, &buffer[..read])?;
             }
             sent += read as u64;
@@ -681,7 +712,8 @@ fn send_group_file(identity: &Identity, store: &Mutex<Store>, member: &str, addr
         Ok(()) => Ok(()),
         Err(error) => {
             if let Ok(store) = store.lock() {
-                if store.group_file_transfer(&message_id).ok().flatten().is_some_and(|transfer| transfer.status != "failed") {
+                if store.group_file_transfer(&message_id).ok().flatten()
+                    .is_some_and(|transfer| transfer.status != "failed" && transfer.status != "paused") {
                     let _ = store.pause_group_file_transfer(&message_id, "连接中断，等待重试", unix_now());
                 }
             }
@@ -1037,6 +1069,9 @@ fn send_file(identity: &Identity, store: &Mutex<Store>, peer: &str, address: Soc
             {
                 let current = store.lock().map_err(|_| invalid("store unavailable"))?;
                 if current.pending_direct_by_id(peer, &message.id)?.is_none() { return Err(invalid("delivery cancelled").into()); }
+                if current.file_transfer(&message.id)?.is_some_and(|transfer| transfer.status == "paused") {
+                    return Err(invalid("transfer paused").into());
+                }
                 write_chunk(&mut stream, &buffer[..read])?;
             }
             sent += read as u64;
@@ -1064,7 +1099,8 @@ fn send_file(identity: &Identity, store: &Mutex<Store>, peer: &str, address: Soc
         Err(error) => {
             // Only transient transport failures stay retryable; permanent ones were already recorded.
             if let Ok(store) = store.lock() {
-                if store.file_transfer(&message.id).ok().flatten().is_some_and(|transfer| transfer.status != "failed") {
+                if store.file_transfer(&message.id).ok().flatten()
+                    .is_some_and(|transfer| transfer.status != "failed" && transfer.status != "paused") {
                     let _ = store.pause_file_transfer(&message.id, "连接中断，等待重试", unix_now());
                 }
             }

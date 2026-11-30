@@ -1284,6 +1284,26 @@ pub fn v1_resolve_file_offer(state: tauri::State<'_, AppState>, id: String, acce
         .resolve_file_offer(&id, accept, chosen.as_deref()).map_err(|_| "无法更新文件确认状态".to_owned())
 }
 
+/// Hold a transfer: bytes are kept and the retry worker stops re-offering it.
+#[tauri::command]
+pub fn v1_hold_file_transfer(state: tauri::State<'_, AppState>, id: String) -> Result<bool, String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs() as i64).map_err(|_| "系统时间异常".to_owned())?;
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .hold_file_transfer(&id, now).map_err(|_| "无法暂停传输".to_owned())?;
+    Ok(true)
+}
+
+/// Resume from the recorded offset on the next offer.
+#[tauri::command]
+pub fn v1_resume_file_transfer(state: tauri::State<'_, AppState>, id: String) -> Result<bool, String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs() as i64).map_err(|_| "系统时间异常".to_owned())?;
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .resume_file_transfer(&id, now).map_err(|_| "无法继续传输".to_owned())?;
+    Ok(true)
+}
+
 /// Remember a contact or group so later offers from it skip the prompt.
 #[tauri::command]
 pub fn v1_remember_file_source(state: tauri::State<'_, AppState>, source: String) -> Result<FileAcceptSettings, String> {

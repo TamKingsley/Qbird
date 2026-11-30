@@ -254,6 +254,8 @@ pub fn run() {
             app_state::v1_file_accept_settings,
             app_state::v1_set_file_accept_policy,
             app_state::v1_remember_file_source,
+            app_state::v1_hold_file_transfer,
+            app_state::v1_resume_file_transfer,
             app_state::v1_forget_file_sources,
             app_state::v1_file_recv_settings,
             app_state::v1_set_file_recv_dir,
