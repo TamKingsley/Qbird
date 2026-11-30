@@ -1,4 +1,6 @@
 import './style.css';
+import './profile_card.css';
+import { openProfileCard } from './profile_card';
 import { formatStamp, loadChatDisplay, setShowSeconds, getShowSeconds } from './chat_prefs';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
@@ -3832,7 +3834,38 @@ app.addEventListener('click', (event) => {
   if (action?.dataset.action === 'direct-find') { direct.toggleFind(); return; }
   if (action?.dataset.action === 'direct-search-run') { void direct.runSearch(); return; }
   if (action?.dataset.action === 'direct-clear-history') { void direct.clearHistory(); return; }
-  if (action?.dataset.action === 'open-contact-card') { workspace.notify(t('名片即将推出')); return; }
+  if (action?.dataset.action === 'open-contact-card') {
+    const peer = direct.peer;
+    if (!peer) return;
+    const contact = contactsCache.find((item) => item.fingerprint === peer);
+    const fallbackName = contact?.remark || contact?.display_name || peer.slice(0, 8);
+    const anchor = app.querySelector<HTMLElement>('#direct-info-avatar') ?? action;
+    openProfileCard({
+      peer,
+      displayName: contact?.display_name || peer.slice(0, 8),
+      remark: contact?.remark ?? null,
+      verified: contact?.trust_state === 'verified',
+      presence: presence.get(peer) ? t('在线') : t('离线'),
+      anchor,
+      onRemarkSaved: (name) => {
+        direct.setContactName(name);
+        void refreshContacts().then(() => {
+          direct.paintInfo();
+          render();
+          workspace.notify(t('已保存备注'));
+        });
+      },
+      onOpenGroup: (groupId, name) => {
+        direct.clear(); selfOpen = false; page = 'messages';
+        void groupChat.open(groupId, name).catch((error) => workspace.notify(displayError(error)));
+      },
+      onSendMessage: () => {
+        page = 'messages'; render();
+        void direct.open(peer, fallbackName).catch((error) => workspace.notify(displayError(error)));
+      },
+    });
+    return;
+  }
   if (action?.dataset.action === 'direct-unstage') { direct.unstage(Number(action.dataset.index ?? '-1')); return; }
   if (action?.dataset.action === 'accept-contact' && action.dataset.peer) { void acceptContact(action.dataset.peer); return; }
   if (action?.dataset.action === 'decline-contact' && action.dataset.peer) { void declineContact(action.dataset.peer); return; }
