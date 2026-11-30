@@ -24,7 +24,7 @@ type DirectMessage = {
   file_name: string | null;
   file_size: number | null;
   file_sha256: string | null;
-  file_status: "pending" | "transferring" | "completed" | "failed" | null;
+  file_status: "pending" | "transferring" | "paused" | "completed" | "failed" | null;
   file_transferred: number | null;
   file_error: string | null;
   recalled_at: number | null;
@@ -576,6 +576,17 @@ export class DirectChat {
     return Date.now() / 1000 - message.created_at <= 120;
   }
 
+  /// Hold/resume a transfer; the retry worker honours the paused state.
+  private async toggleTransfer(id: string, paused: boolean): Promise<void> {
+    if (!isTauri()) return;
+    try {
+      await invoke(paused ? "v1_resume_file_transfer" : "v1_hold_file_transfer", { id });
+      await this.load();
+    } catch (error) {
+      workspace.notify(trError(error, t("操作失败")));
+    }
+  }
+
   async recall(message: DirectMessage): Promise<void> {
     if (!isTauri()) return;
     try {
@@ -1088,6 +1099,19 @@ export class DirectChat {
           reveal.dataset.id = message.id;
           actions.append(preview, reveal);
           bubble.append(actions);
+        } else if (message.file_status === "transferring" || message.file_status === "paused") {
+          const actions = document.createElement("div");
+          actions.className = "file-actions";
+          const toggle = document.createElement("button");
+          toggle.className = "linkish";
+          const paused = message.file_status === "paused";
+          toggle.textContent = paused ? t("继续") : t("暂停");
+          toggle.addEventListener("click", (event) => {
+            event.stopPropagation();
+            void this.toggleTransfer(message.id, paused);
+          });
+          actions.append(toggle);
+          bubble.append(actions);
         }
         column.append(bubble);
         this.ensurePreview(message);
@@ -1293,6 +1317,8 @@ function fileMeta(message: DirectMessage, incoming: boolean, speed = 0): string 
               : "";
         return `${incoming ? t("接收中") : t("发送中")} ${percent}%${bits}${etaText}`;
       }
+      case "paused":
+        return t("已暂停");
       case "failed":
         return `${incoming ? t("接收中断") : t("发送失败")}${message.file_error ? `：${message.file_error}` : t(" · 重新连接后可续传")}`;
       default:

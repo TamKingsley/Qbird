@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 29;
+const SCHEMA_VERSION: i64 = 30;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -1186,6 +1186,50 @@ impl Store {
             transaction.execute_batch("PRAGMA user_version = 29;")?;
             transaction.commit()?;
         }
+        if version < 30 {
+            let transaction = connection.transaction()?;
+            // Paused is a real transfer state now: the retry worker must skip it, so it
+            // has to be part of the CHECK constraint. SQLite cannot alter a CHECK.
+            transaction.execute_batch(
+                "CREATE TABLE file_transfers_v30 (
+                    message_id TEXT PRIMARY KEY NOT NULL REFERENCES direct_messages(id),
+                    peer TEXT NOT NULL CHECK(length(peer) = 64),
+                    direction TEXT NOT NULL CHECK(direction IN ('incoming', 'outgoing')),
+                    source_path TEXT,
+                    target_path TEXT,
+                    total INTEGER NOT NULL CHECK(total > 0 AND total <= 536870912),
+                    transferred INTEGER NOT NULL DEFAULT 0 CHECK(transferred >= 0 AND transferred <= total),
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'transferring', 'paused', 'completed', 'failed')),
+                    error TEXT,
+                    updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO file_transfers_v30(message_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at)
+                    SELECT message_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at FROM file_transfers;
+                 DROP TABLE file_transfers;
+                 ALTER TABLE file_transfers_v30 RENAME TO file_transfers;
+                 CREATE INDEX IF NOT EXISTS file_transfers_by_peer ON file_transfers(peer, status);
+                 CREATE TABLE group_file_transfers_v30 (
+                    message_id TEXT PRIMARY KEY NOT NULL,
+                    group_id TEXT NOT NULL CHECK(length(group_id) = 32),
+                    peer TEXT NOT NULL CHECK(length(peer) = 64),
+                    direction TEXT NOT NULL CHECK(direction IN ('incoming', 'outgoing')),
+                    source_path TEXT,
+                    target_path TEXT,
+                    total INTEGER NOT NULL CHECK(total > 0 AND total <= 536870912),
+                    transferred INTEGER NOT NULL DEFAULT 0 CHECK(transferred >= 0 AND transferred <= total),
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'transferring', 'paused', 'completed', 'failed')),
+                    error TEXT,
+                    updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO group_file_transfers_v30(message_id, group_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at)
+                    SELECT message_id, group_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at FROM group_file_transfers;
+                 DROP TABLE group_file_transfers;
+                 ALTER TABLE group_file_transfers_v30 RENAME TO group_file_transfers;
+                 CREATE INDEX IF NOT EXISTS group_file_transfers_by_peer ON group_file_transfers(peer, status);
+                 PRAGMA user_version = 30;",
+            )?;
+            transaction.commit()?;
+        }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
     }
 
@@ -1289,10 +1333,12 @@ impl Store {
         self.connection.query_row(
             "SELECT a.peer, a.address,
                 (SELECT m.id FROM direct_messages m WHERE m.peer = a.peer AND m.sender != a.peer AND m.status = 'pending'
+                 AND NOT EXISTS(SELECT 1 FROM file_transfers f WHERE f.message_id = m.id AND f.status = 'paused')
                  ORDER BY m.logical, m.sender, m.id LIMIT 1) AS message_id
              FROM contact_addresses a JOIN contacts c ON c.fingerprint = a.peer
              WHERE c.trust_state = 'verified' AND (?1 IS NULL OR a.peer > ?1)
-             AND EXISTS(SELECT 1 FROM direct_messages m WHERE m.peer = a.peer AND m.sender != a.peer AND m.status = 'pending')
+             AND EXISTS(SELECT 1 FROM direct_messages m WHERE m.peer = a.peer AND m.sender != a.peer AND m.status = 'pending'
+                 AND NOT EXISTS(SELECT 1 FROM file_transfers f WHERE f.message_id = m.id AND f.status = 'paused'))
              ORDER BY a.peer LIMIT 1", [after],
             |row| Ok(PendingDelivery { peer: row.get(0)?, address: row.get(1)?, id: row.get(2)? }),
         ).optional()
@@ -2209,6 +2255,37 @@ impl Store {
             "UPDATE file_transfers SET status = 'pending', error = ?2, updated_at = ?3 WHERE message_id = ?1 AND status != 'completed'",
             params![id, error, now],
         )?;
+        Ok(())
+    }
+
+    /// User-initiated pause: keep the bytes and stop the retry worker from re-offering.
+    pub fn hold_file_transfer(&self, id: &str, now: i64) -> Result<()> {
+        if !valid_message_id(id) { return Err(rusqlite::Error::InvalidQuery); }
+        let tx = self.connection.unchecked_transaction()?;
+        for table in ["file_transfers", "group_file_transfers"] {
+            tx.execute(
+                &format!("UPDATE {table} SET status = 'paused', error = '已暂停', updated_at = ?2
+                          WHERE message_id = ?1 AND status IN ('pending', 'transferring')"),
+                params![id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Resume puts the transfer back in the retry queue; the peer's real offset is
+    /// read from disk when the next offer arrives.
+    pub fn resume_file_transfer(&self, id: &str, now: i64) -> Result<()> {
+        if !valid_message_id(id) { return Err(rusqlite::Error::InvalidQuery); }
+        let tx = self.connection.unchecked_transaction()?;
+        for table in ["file_transfers", "group_file_transfers"] {
+            tx.execute(
+                &format!("UPDATE {table} SET status = 'pending', error = NULL, updated_at = ?2
+                          WHERE message_id = ?1 AND status = 'paused'"),
+                params![id, now],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -3613,6 +3690,7 @@ impl Store {
              JOIN contact_addresses a ON a.peer = o.member
              JOIN contacts c ON c.fingerprint = o.member AND c.trust_state = 'verified'
              WHERE o.status = 'pending' AND (?1 IS NULL OR o.member > ?1)
+             AND NOT EXISTS(SELECT 1 FROM group_file_transfers f WHERE f.message_id = o.message_id AND f.status = 'paused')
              ORDER BY o.member, o.message_id LIMIT 1", [after],
             |row| Ok(GroupDelivery { member: row.get(0)?, address: row.get(1)?, message_id: row.get(2)? }),
         ).optional()
@@ -7369,6 +7447,48 @@ mod tests {
         let payload = serde_json::json!({ "message_id": "inflight-group" }).to_string();
         assert_eq!(store.receive_group_control(&me, &peer, "recall", &group_id, &payload, 200).unwrap(), IncomingResult::Inserted);
         assert!(!group_partial.exists(), "cancelled group download left an orphan .part");
+    }
+
+    #[test]
+    fn pausing_a_transfer_holds_it_out_of_the_retry_queue() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        store.set_contact_address(&peer, "127.0.0.1:7101").unwrap();
+        let path = std::env::temp_dir().join(format!("qbird-pause-{}-{}.txt", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&path, b"hello").unwrap();
+        let hash = crate::files::sha256_file(&path).unwrap();
+        let direct = store.queue_direct_file(&me, &peer, "pause.txt", 5, &hash, &path, 1).unwrap();
+        store.update_file_progress(&direct.id, 2, 2).unwrap();
+        assert!(store.next_pending_delivery(None).unwrap().is_some());
+
+        store.hold_file_transfer(&direct.id, 3).unwrap();
+        let held = store.file_transfer(&direct.id).unwrap().unwrap();
+        assert_eq!(held.status, "paused");
+        assert_eq!(held.transferred, 2, "pausing must keep the bytes for resume");
+        assert!(store.next_pending_delivery(None).unwrap().is_none(), "retry worker must skip a paused transfer");
+
+        store.resume_file_transfer(&direct.id, 4).unwrap();
+        assert_eq!(store.file_transfer(&direct.id).unwrap().unwrap().status, "pending");
+        assert!(store.next_pending_delivery(None).unwrap().is_some());
+
+        let (group_id, _, _) = group_with_two_members(&store, &me);
+        let group_file = store.queue_group_file(&me, &group_id, "pause.txt", 5, &hash, &path, 1).unwrap();
+        store.connection.execute(
+            "UPDATE group_file_transfers SET status = 'transferring' WHERE message_id = ?1", [&group_file.id]).unwrap();
+        store.hold_file_transfer(&group_file.id, 5).unwrap();
+        let status: String = store.connection.query_row(
+            "SELECT status FROM group_file_transfers WHERE message_id = ?1", [&group_file.id], |row| row.get(0)).unwrap();
+        assert_eq!(status, "paused", "group transfers need the same CHECK exemption");
+        store.resume_file_transfer(&group_file.id, 6).unwrap();
+        let status: String = store.connection.query_row(
+            "SELECT status FROM group_file_transfers WHERE message_id = ?1", [&group_file.id], |row| row.get(0)).unwrap();
+        assert_eq!(status, "pending");
+
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
