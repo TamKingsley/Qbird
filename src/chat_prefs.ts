@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "./i18n";
+import { SHOW_GROUP_NAMES_PREF, aliasKey, remarkKey, parseShowGroupNames } from "./group_prefs";
 
 /// Shared chat display preference: whether timestamps include seconds.
 /// Loaded once per window; the settings page updates it live.
@@ -38,6 +39,32 @@ export async function readUiPref(key: string): Promise<string | null> {
 
 export async function writeUiPref(key: string, value: string | null): Promise<void> {
   try { await invoke('v1_set_ui_pref', { key, value }); } catch { /* the panel keeps its in-memory state */ }
+}
+
+/// Group settings panel preferences. The first is shared with the avatar
+/// double-click in the message list; the two notes never leave this device.
+export async function readShowGroupNames(): Promise<boolean> {
+  return parseShowGroupNames(await readUiPref(SHOW_GROUP_NAMES_PREF));
+}
+
+export async function writeShowGroupNames(value: boolean): Promise<void> {
+  await writeUiPref(SHOW_GROUP_NAMES_PREF, value ? "1" : "0");
+}
+
+export async function readGroupAlias(groupId: string): Promise<string> {
+  return (await readUiPref(aliasKey(groupId))) ?? "";
+}
+
+export async function writeGroupAlias(groupId: string, value: string): Promise<void> {
+  await writeUiPref(aliasKey(groupId), value);
+}
+
+export async function readGroupRemark(groupId: string): Promise<string> {
+  return (await readUiPref(remarkKey(groupId))) ?? "";
+}
+
+export async function writeGroupRemark(groupId: string, value: string): Promise<void> {
+  await writeUiPref(remarkKey(groupId), value);
 }
 
 /// Formats a unix-seconds stamp: HH:mm[:ss] today, otherwise with the date.
