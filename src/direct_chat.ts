@@ -10,6 +10,7 @@ import { t, trError } from "./i18n";
 import { formatStamp } from "./chat_prefs";
 import { loadUntilFound } from "./search_navigation";
 import { groupedMessage, messageAvatar } from "./message_avatar";
+import { SpeedTracker, formatSpeed, remainingSeconds } from "./file_speed";
 
 type DirectMessage = {
   id: string;
@@ -56,6 +57,7 @@ const POLL_INTERVAL = 1500;
 export class DirectChat {
   peer = "";
   private name = "";
+  private speeds = new SpeedTracker();
   private messages: DirectMessage[] = [];
   private hasOlder = false;
   private loading = false;
@@ -762,6 +764,10 @@ export class DirectChat {
       const next = [...merged.values()].sort(compare);
       const changed = !sameMessages(next, this.messages);
       this.messages = next;
+      for (const message of next) {
+        const active = message.kind === "file" && message.file_status === "transferring";
+        this.speeds.sample(message.id, message.file_transferred ?? 0, active);
+      }
       await this.loadBatches();
       if (older || initial) this.hasOlder = batch.length === 200;
       if (changed || older || initial) this.paint(initial ? "bottom" : older ? "preserve" : "auto");
@@ -1035,17 +1041,32 @@ export class DirectChat {
         const bubble = document.createElement("div");
         bubble.className = "message-bubble file-bubble";
         this.appendQuoteBlock(bubble, message);
+        const head = document.createElement("div");
+        head.className = "file-head";
+        if (message.file_status === "transferring") {
+          const percent = message.file_size
+            ? Math.min(100, Math.round(((message.file_transferred ?? 0) / message.file_size) * 100))
+            : 0;
+          const ring = document.createElement("div");
+          ring.className = "file-ring";
+          ring.style.setProperty("--p", String(percent));
+          const label = document.createElement("span");
+          label.textContent = `${percent}%`;
+          ring.append(label);
+          head.append(ring);
+        }
         const name = document.createElement("div");
         name.className = "file-title";
         name.textContent = message.file_name ?? message.body;
-        bubble.append(name);
+        head.append(name);
+        bubble.append(head);
         const preview = document.createElement("div");
         preview.className = "file-preview";
         preview.dataset.preview = message.id;
         bubble.append(preview);
         const meta = document.createElement("small");
         meta.className = "file-meta";
-        meta.textContent = fileMeta(message, incoming);
+        meta.textContent = fileMeta(message, incoming, this.speeds.speedOf(message.id));
         bubble.append(meta);
         bubble.addEventListener("contextmenu", (event) => this.fileMenu(event, message));
         bubble.addEventListener("click", (event) => {
@@ -1252,7 +1273,7 @@ function formatSize(bytes: number | null): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-function fileMeta(message: DirectMessage, incoming: boolean): string {
+function fileMeta(message: DirectMessage, incoming: boolean, speed = 0): string {
   const size = formatSize(message.file_size);
   const percent = message.file_size
     ? Math.min(100, Math.round(((message.file_transferred ?? 0) / message.file_size) * 100))
@@ -1261,8 +1282,17 @@ function fileMeta(message: DirectMessage, incoming: boolean): string {
     switch (message.file_status) {
       case "completed":
         return incoming ? t("已接收") : t("已发送");
-      case "transferring":
-        return `${incoming ? t("接收中") : t("发送中")} ${percent}%`;
+      case "transferring": {
+        const bits = speed > 0 ? ` · ${formatSpeed(speed)}` : "";
+        const eta = remainingSeconds(message.file_transferred ?? 0, message.file_size ?? 0, speed);
+        const etaText =
+          eta >= 60
+            ? ` · ${t("剩余 {minutes} 分钟", { minutes: Math.ceil(eta / 60) })}`
+            : eta > 0
+              ? ` · ${t("剩余 {seconds} 秒", { seconds: Math.ceil(eta) })}`
+              : "";
+        return `${incoming ? t("接收中") : t("发送中")} ${percent}%${bits}${etaText}`;
+      }
       case "failed":
         return `${incoming ? t("接收中断") : t("发送失败")}${message.file_error ? `：${message.file_error}` : t(" · 重新连接后可续传")}`;
       default:

@@ -444,6 +444,8 @@ const bySource: Record<string, Entry> = {
   '仅桌面应用支持身份探测': { zh: '仅桌面应用支持身份探测', tw: '僅桌面應用支援身份探測', en: 'Identity probing requires the desktop app' },
   '会话菜单': { zh: '会话菜单', tw: '會話菜單', en: 'Conversation menu' },
   '传输中': { zh: '传输中', tw: '傳輸中', en: 'Transferring' },
+  '剩余 {seconds} 秒': { zh: '剩余 {seconds} 秒', tw: '剩餘 {seconds} 秒', en: '{seconds}s left' },
+  '剩余 {minutes} 分钟': { zh: '剩余 {minutes} 分钟', tw: '剩餘 {minutes} 分鐘', en: '{minutes}m left' },
   '传输失败': { zh: '传输失败', tw: '傳輸失败', en: 'Transfer failed' },
   '位成员 · 点对点加密 · 无中转': { zh: '位成员 · 点对点加密 · 无中转', tw: '位成員 · 點對點加密 · 无中转', en: ' members · peer-to-peer encrypted · no relay' },
   '你已退出这个群，只能查看历史记录；记录会一直保留，除非主动删除。': { zh: '你已退出这个群，只能查看历史记录；记录会一直保留，除非主动删除。', tw: '你已退出這個群，只能查看歷史記錄；記錄會一直保留，除非主動刪除。', en: 'You left this group. Only history is viewable; it is kept until you delete it.' },
