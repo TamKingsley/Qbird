@@ -216,6 +216,15 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 }
                 acknowledge(&mut stream, &mut gate, &id)?;
             }
+            Payload::GroupRole { id, group_id, member, role } => {
+                let payload = serde_json::json!({ "member": member, "role": role }).to_string();
+                let result = store.lock().map_err(|_| invalid("store unavailable"))?
+                    .receive_group_control(&self_id, &peer, "role", &group_id, &payload, unix_now())?;
+                if !matches!(result, IncomingResult::Inserted | IncomingResult::Duplicate | IncomingResult::NotMember) {
+                    return Err(invalid("group role rejected").into());
+                }
+                acknowledge(&mut stream, &mut gate, &id)?;
+            }
             Payload::RecallDirect { id, message_id } => {
                 let result = store.lock().map_err(|_| invalid("store unavailable"))?
                     .receive_recall_direct(&self_id, &peer, &message_id, unix_now())?;
@@ -744,6 +753,14 @@ pub fn send_control_one(identity: &Identity, store: &Mutex<Store>, target: &str,
             let notice = value.get("notice").and_then(|v| v.as_str())
                 .ok_or_else(|| invalid("invalid control payload"))?.to_owned();
             Payload::GroupNotice { id: task.id.clone(), group_id: task.group_id.clone(), notice }
+        }
+        "role" => {
+            let value: serde_json::Value = serde_json::from_str(&task.payload)?;
+            let member = value.get("member").and_then(|v| v.as_str())
+                .ok_or_else(|| invalid("invalid control payload"))?.to_owned();
+            let role = value.get("role").and_then(|v| v.as_str())
+                .ok_or_else(|| invalid("invalid control payload"))?.to_owned();
+            Payload::GroupRole { id: task.id.clone(), group_id: task.group_id.clone(), member, role }
         }
         "recall" => {
             let value: serde_json::Value = serde_json::from_str(&task.payload)?;
