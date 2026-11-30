@@ -21,6 +21,17 @@ export function setShowSeconds(value: boolean): void { showSeconds = value; }
 
 export function getShowSeconds(): boolean { return showSeconds; }
 
+/// Interface preferences live in the backend settings table (not localStorage),
+/// so a reinstall that keeps the data directory keeps the layout too. Both
+/// calls swallow failures: a missing preference must never break the panel.
+export async function readUiPref(key: string): Promise<string | null> {
+  try { return await invoke<string | null>('v1_ui_pref', { key }); } catch { return null; }
+}
+
+export async function writeUiPref(key: string, value: string | null): Promise<void> {
+  try { await invoke('v1_set_ui_pref', { key, value }); } catch { /* the panel keeps its in-memory state */ }
+}
+
 /// Formats a unix-seconds stamp: HH:mm[:ss] today, otherwise with the date.
 export function formatStamp(seconds: number): string {
   const date = new Date(seconds * 1000);

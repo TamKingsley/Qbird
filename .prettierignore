@@ -28,6 +28,10 @@ docs/PRD.md
 src/main.ts
 src/i18n.ts
 src/group_chat.ts
+# 同理：style.css 是紧凑手写样式表（约 5 千行待重排），chat_prefs.ts 用单引号，
+# 都不是 Prettier 风格；不忽略的话任何小改都会触发整文件重排。
+src/style.css
+src/chat_prefs.ts
 
 # 二进制 / 资源
 *.png
