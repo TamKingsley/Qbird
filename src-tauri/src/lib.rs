@@ -421,6 +421,7 @@ pub fn run() {
             app_state::v1_join_requests,
             app_state::v1_resolve_join_request,
             app_state::v1_add_group_member,
+            app_state::v1_add_group_members,
             app_state::v1_set_group_admin,
             app_state::v1_remove_group_member,
             app_state::v1_leave_group,

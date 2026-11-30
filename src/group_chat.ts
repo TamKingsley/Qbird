@@ -53,6 +53,9 @@ export class GroupChat {
   private noticeExpanded = false;
   private noticeOverflows = false;
   private memberFilter = '';
+  /// Multi-select picker state: the name filter and the checked fingerprints.
+  private pickFilter = '';
+  private picked = new Set<string>();
   notice = '';
   noticeOpen = false;
   private self = '';
@@ -99,9 +102,25 @@ export class GroupChat {
     // every render, so per-node handlers would be dropped on the next tick.
     this.root.addEventListener('input', (event) => {
       const target = event.target as HTMLElement | null;
+      if (target?.id === 'group-pick-filter') {
+        this.pickFilter = (target as HTMLInputElement).value;
+        const list = this.root.querySelector<HTMLElement>('.group-pick-list');
+        if (list) this.renderPickRows(list, this.pickInGroup());
+        return;
+      }
       if (target?.id !== 'group-member-filter') return;
       this.memberFilter = (target as HTMLInputElement).value;
       this.paintMembers();
+    });
+    // Checkbox ticks only refresh the counter and the confirm button, so the
+    // list is never rebuilt under the pointer.
+    this.root.addEventListener('change', (event) => {
+      const target = event.target as HTMLInputElement | null;
+      if (!target) return;
+      const fingerprint = target.dataset.pick;
+      if (fingerprint === undefined) return;
+      if (target.checked) this.picked.add(fingerprint); else this.picked.delete(fingerprint);
+      this.repaintPickFoot();
     });
     this.root.addEventListener('pointerdown', (event) => this.startSideResize(event));
   }
@@ -185,6 +204,7 @@ export class GroupChat {
     if (this.groupId) invalidatePeerAvatars();
     this.groupId = ''; this.readOnly = false; this.generation++; this.notice = ''; this.noticeOpen = false; this.quoted = null;
     this.noticeExpanded = false; this.noticeOverflows = false; this.memberFilter = '';
+    this.pickFilter = ''; this.picked.clear();
     this.setGroupAvatar(null);
     this.thumbs.clear(); this.thumbPending.clear(); this.offers = [];
     this.staged = []; this.paintStaging();
@@ -580,14 +600,19 @@ export class GroupChat {
     }
   }
 
-  async addMember(): Promise<void> {
-    const select = this.root.querySelector<HTMLSelectElement>('#group-member-pick');
-    if (!this.groupId || !select || !select.value) return;
-    const groupId = this.groupId, generation = this.generation, member = select.value;
+  /// Sends the whole checked batch in one command; the backend validates
+  /// permissions, contacts and the size cap atomically.
+  async addMembers(): Promise<void> {
+    const members = [...this.picked];
+    if (!this.groupId || !members.length) return;
+    const groupId = this.groupId, generation = this.generation;
     try {
-      await invoke('v1_add_group_member', { groupId, member });
-      if (generation === this.generation) { select.value = ''; await this.loadMembers(); }
-    } catch (error) { if (generation === this.generation) this.status('#group-error', trError(error, t('无法添加成员'))); }
+      await invoke('v1_add_group_members', { groupId, members });
+      if (generation === this.generation) {
+        this.picked.clear(); this.pickFilter = '';
+        await this.loadMembers();
+      }
+    } catch (error) { if (generation === this.generation) this.notify(trError(error, t('无法添加成员'))); }
   }
 
   /// Owner-only: appoint or revoke an administrator, then repaint the card.
@@ -931,25 +956,85 @@ export class GroupChat {
     }
   }
 
+  /// The multi-select picker: verified contacts with checkboxes, locked rows
+  /// for people already in the group, a filter box, and one confirm action
+  /// for the whole batch.
   private paintAddMember(box: HTMLElement, inGroup: Set<string>): void {
-    if (!this.isOwner) return;
-    const candidates = this.contacts.filter(contact => !inGroup.has(contact.fingerprint));
-    if (!candidates.length) return;
-    const row = document.createElement('div'); row.className = 'group-member-row';
-    const select = document.createElement('select'); select.id = 'group-member-pick';
-    const empty = document.createElement('option'); empty.value = ''; empty.textContent = t('选择已确认联系人'); select.append(empty);
-    for (const contact of candidates) {
-      const option = document.createElement('option'); option.value = contact.fingerprint;
-      option.textContent = `${contact.display_name}（${contact.fingerprint.slice(0, 8)}）`;
-      select.append(option);
-    }
-    const add = document.createElement('button'); add.className = 'outline'; add.textContent = t('邀请进群');
-    add.dataset.action = 'add-group-member';
-    row.append(select, add);
-    box.append(row);
+    if (!this.canManage) return;
+    const panel = document.createElement('div'); panel.className = 'group-pick-panel';
+    const head = document.createElement('div'); head.className = 'side-card-head'; head.textContent = t('邀请联系人');
+    panel.append(head);
+    const search = document.createElement('input');
+    search.className = 'side-search'; search.type = 'search'; search.maxLength = 64;
+    search.placeholder = t('搜索联系人'); search.value = this.pickFilter;
+    search.id = 'group-pick-filter';
+    panel.append(search);
+    const list = document.createElement('div'); list.className = 'group-pick-list';
+    this.renderPickRows(list, inGroup);
+    panel.append(list);
+    panel.append(this.buildPickFoot(inGroup));
     const hint = document.createElement('small'); hint.className = 'group-members-hint';
     hint.textContent = t('新成员只能看到加入之后的消息；邀请会在对方在线时送达。');
-    box.append(hint);
+    panel.append(hint);
+    box.append(panel);
+  }
+
+  private renderPickRows(list: HTMLElement, inGroup: Set<string>): void {
+    const query = this.pickFilter.trim().toLowerCase();
+    list.replaceChildren();
+    let rows = 0;
+    for (const contact of this.contacts) {
+      const locked = inGroup.has(contact.fingerprint);
+      if (query && !contact.display_name.toLowerCase().includes(query) && !contact.fingerprint.startsWith(query)) continue;
+      const label = document.createElement('label');
+      label.className = `group-pick-row${locked ? ' locked' : ''}`;
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = locked || this.picked.has(contact.fingerprint);
+      box.disabled = locked;
+      box.dataset.pick = contact.fingerprint;
+      const name = document.createElement('span'); name.className = 'side-member-name';
+      name.textContent = `${contact.display_name}（${contact.fingerprint.slice(0, 8)}）`;
+      label.append(box, name);
+      if (locked) {
+        const tag = document.createElement('small'); tag.className = 'side-badge'; tag.textContent = t('已在群中');
+        label.append(tag);
+      }
+      list.append(label);
+      rows++;
+    }
+    if (!rows) {
+      const empty = document.createElement('p'); empty.className = 'side-empty';
+      empty.textContent = verifiedOrEmpty(this.contacts.length);
+      list.append(empty);
+    }
+  }
+
+  private buildPickFoot(inGroup: Set<string>): HTMLElement {
+    const seats = Math.max(0, MAX_GROUP_MEMBERS - inGroup.size);
+    const over = this.picked.size > seats;
+    const foot = document.createElement('div'); foot.className = 'group-pick-foot';
+    const counter = document.createElement('small'); counter.className = 'group-members-hint';
+    counter.textContent = over
+      ? t('超出群成员上限，请减少邀请人数。')
+      : `${t('已选择')} ${this.picked.size}/${seats}`;
+    const confirm = document.createElement('button');
+    confirm.className = 'outline group-pick-confirm';
+    confirm.textContent = t('邀请进群');
+    confirm.dataset.action = 'add-group-members';
+    confirm.disabled = this.picked.size === 0 || over;
+    foot.append(counter, confirm);
+    return foot;
+  }
+
+  /// Refresh just the counter and the confirm button after a tick.
+  private repaintPickFoot(): void {
+    const foot = this.root.querySelector<HTMLElement>('.group-pick-foot');
+    if (foot) foot.replaceWith(this.buildPickFoot(this.pickInGroup()));
+  }
+
+  private pickInGroup(): Set<string> {
+    return new Set(this.members.filter(member => member.active).map(member => member.member));
   }
 
   private paintSearchMembers(): void {
@@ -1334,6 +1419,10 @@ export class GroupChat {
     this.applySide();
     this.paint('bottom');
   }
+}
+
+function verifiedOrEmpty(contactCount: number): string {
+  return contactCount ? t('没有匹配的联系人') : t('需要先在发现页面确认至少一位联系人。');
 }
 
 /// Mirrors `MAX_GROUP_MEMBERS` in protocol.rs; the sidebar card head count

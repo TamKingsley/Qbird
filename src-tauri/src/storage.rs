@@ -2405,6 +2405,90 @@ impl Store {
         Ok(true)
     }
 
+    /// Batch invitation: owners and administrators may invite verified contacts
+    /// in one atomic action. Every target is validated before anything is
+    /// queued — one unverified, already-active, or owner-named member rejects
+    /// the whole batch, and the resulting size may not exceed the protocol cap.
+    pub fn add_group_members(&self, group_id: &str, actor: &str, members: &[String], now: i64) -> Result<bool> {
+        if !valid_group_id(group_id) || !valid_fingerprint(actor) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let mut unique = members.to_vec();
+        unique.sort();
+        unique.dedup();
+        if unique.is_empty() || unique.iter().any(|m| !valid_fingerprint(m)) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
+        let Some(owner) = owner else { return Ok(false); };
+        let actor_role: Option<String> = tx.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            params![group_id, actor], |row| row.get(0),
+        ).optional()?;
+        if !matches!(actor_role.as_deref(), Some("owner") | Some("admin")) { return Ok(false); }
+        let active_before: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND active = 1",
+            [group_id], |row| row.get(0),
+        )?;
+        let mut fresh: Vec<&String> = Vec::new();
+        for member in &unique {
+            if member == &owner { return Ok(false); }
+            let already: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1)",
+                params![group_id, member], |row| row.get(0),
+            )?;
+            if already { return Ok(false); }
+            let verified: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')",
+                [member], |row| row.get(0),
+            )?;
+            if !verified { return Ok(false); }
+            fresh.push(member);
+        }
+        if active_before + fresh.len() as i64 > crate::protocol::MAX_GROUP_MEMBERS as i64 {
+            return Ok(false);
+        }
+        for member in &fresh {
+            let existing: Option<bool> = tx.query_row(
+                "SELECT active FROM group_members WHERE group_id = ?1 AND member = ?2",
+                params![group_id, member], |row| row.get(0),
+            ).optional()?;
+            match existing {
+                // A member who left earlier is re-activated, keeping their history row.
+                Some(false) => { tx.execute(
+                    "UPDATE group_members SET active = 1, hidden = 0, joined_at = ?3 WHERE group_id = ?1 AND member = ?2",
+                    params![group_id, member, now])?; },
+                None => { tx.execute(
+                    "INSERT INTO group_members(group_id, member, role, joined_at) VALUES (?1, ?2, 'member', ?3)",
+                    params![group_id, member, now])?; },
+                _ => {}
+            }
+        }
+        let roster: Vec<String> = {
+            let mut statement = tx.prepare("SELECT member FROM group_members WHERE group_id = ?1 AND active = 1 ORDER BY member")?;
+            let rows = statement.query_map([group_id], |row| row.get(0))?;
+            rows.collect::<Result<Vec<String>>>()?
+        };
+        let name: String = tx.query_row("SELECT name FROM groups WHERE id = ?1", [group_id], |row| row.get(0))?;
+        let payload = serde_json::json!({ "name": name, "owner": owner, "members": roster }).to_string();
+        for member in &fresh {
+            tx.execute(
+                "INSERT INTO group_control(id, group_id, target, kind, payload, status, created_at)
+                 VALUES (lower(hex(randomblob(16))), ?1, ?2, 'invite', ?3, 'pending', ?4)",
+                params![group_id, member, payload, now])?;
+        }
+        for other in &roster {
+            if fresh.iter().any(|m| *m == other) || other == actor { continue; }
+            tx.execute(
+                "INSERT INTO group_control(id, group_id, target, kind, payload, status, created_at)
+                 VALUES (lower(hex(randomblob(16))), ?1, ?2, 'invite', ?3, 'pending', ?4)",
+                params![group_id, other, payload, now])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Removing a member also drops its undelivered outbox rows and notifies the rest.
     /// Administrators may remove ordinary members; only the owner may remove another
     /// administrator, and nobody removes the owner.
@@ -5964,6 +6048,58 @@ mod tests {
         assert!(store.set_group_admin(&group.id, &owner, &alice, false, 11).unwrap());
         assert!(!store.add_group_member(&group.id, &alice, &bob, 12).unwrap());
         assert_eq!(store.get_member_role(&group.id, &alice).unwrap().as_deref(), Some("member"));
+    }
+
+    #[test]
+    fn group_batch_invite_is_atomic_and_role_aware() {
+        let store = memory_store();
+        let owner = "b".repeat(64);
+        let admin = "a".repeat(64);
+        let carol = "c".repeat(64);
+        let dan = "d".repeat(64);
+        let erin = "e".repeat(64);
+        for peer in [&owner, &admin, &carol, &dan] {
+            store.add_candidate(peer, "P").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        let group = store.create_group(&owner, "Team", &[admin.clone()], 1).unwrap();
+        assert!(store.set_group_admin(&group.id, &owner, &admin, true, 2).unwrap());
+
+        // An administrator may invite a whole batch; the roster reaches everyone.
+        assert!(store.add_group_members(&group.id, &admin, &[carol.clone(), dan.clone()], 3).unwrap());
+        let active = |store: &Store| store.list_group_members(&group.id).unwrap().iter().filter(|m| m.active).count();
+        assert_eq!(active(&store), 4);
+        assert!(store.get_member_role(&group.id, &carol).unwrap().as_deref() == Some("member"));
+
+        // One unverified member rejects the whole batch: erin is unknown, so carol
+        // is not pulled in even though she is verified.
+        assert!(!store.add_group_members(&group.id, &admin, &[erin.clone(), carol.clone()], 4).unwrap());
+        assert_eq!(active(&store), 4);
+
+        // Re-inviting an active member rejects the batch instead of silently skipping.
+        assert!(!store.add_group_members(&group.id, &owner, &[carol.clone(), dan.clone()], 5).unwrap());
+
+        // An ordinary member may not invite at all, not even a valid contact.
+        assert!(!store.add_group_members(&group.id, &carol, &[erin.clone()], 6).unwrap());
+        assert_eq!(active(&store), 4);
+    }
+
+    #[test]
+    fn group_batch_invite_respects_the_member_cap() {
+        let store = memory_store();
+        let owner = "b".repeat(64);
+        let crowd: Vec<String> = (0..255u32).map(|i| format!("{i:064x}")).collect();
+        for member in &crowd {
+            store.add_candidate(member, "P").unwrap();
+            store.confirm_candidate(member).unwrap();
+        }
+        let group = store.create_group(&owner, "Big", &crowd, 1).unwrap();
+        let extra = format!("{:064x}", 255u32);
+        store.add_candidate(&extra, "Extra").unwrap();
+        store.confirm_candidate(&extra).unwrap();
+        // 256 members already: one more would exceed the protocol cap.
+        assert!(!store.add_group_members(&group.id, &owner, &[extra], 2).unwrap());
+        assert_eq!(store.list_group_members(&group.id).unwrap().iter().filter(|m| m.active).count(), 256);
     }
 
     #[test]
