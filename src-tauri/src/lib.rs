@@ -388,6 +388,7 @@ pub fn run() {
             app_state::v1_open_group,
             app_state::v1_hide_group,
             app_state::v1_set_conversation_muted,
+            app_state::v1_set_conversation_pinned,
             app_state::v1_mark_conversation_unread,
             app_state::v1_queue_group,
             app_state::v1_queue_direct_images,

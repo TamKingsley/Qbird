@@ -723,6 +723,8 @@ const bySource: Record<string, Entry> = {
   '没有待处理的邀请。': { zh: '没有待处理的邀请。', tw: '沒有待处理的邀請。', en: 'No pending invites.' },
   '没有找到匹配的群；需要联系人同时在线。': { zh: '没有找到匹配的群；需要联系人同时在线。', tw: '沒有找到匹配的群；需要聯絡人同時線上。', en: 'No matching group found; the contact must be online.' },
   '消息': { zh: '消息', tw: '訊息', en: 'Message' },
+  '置顶会话': { zh: '置顶会话', tw: '置頂會話', en: 'Pin conversation' },
+  '取消置顶': { zh: '取消置顶', tw: '取消置頂', en: 'Unpin conversation' },
   '消息免打扰': { zh: '消息免打扰', tw: '訊息免打扰', en: 'Mute messages' },
   '添加': { zh: '添加', tw: '添加', en: 'Add' },
   '添加中…': { zh: '添加中…', tw: '添加中…', en: 'Adding…' },

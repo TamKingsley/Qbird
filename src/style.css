@@ -1406,3 +1406,6 @@ body.ws-open .shell{padding-right:var(--ws-width,420px)}
 .group-pick-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .group-pick-foot .group-members-hint { margin: 0; }
 .group-pick-confirm { margin: 0; padding: 6px 14px; }
+
+.conversation-row.pinned { background: var(--accent-wash); }
+.conversation-row.pinned strong::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 2px; background: var(--accent-soft); vertical-align: 1px; }
