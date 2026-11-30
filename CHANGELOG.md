@@ -8,6 +8,11 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+### Added / 新增
+
+- Mixed text-and-image messages now render in one ordered bubble in direct and group chats. The unified message format is supported starting in Qbird v0.1.17; both ends must use a supporting version.
+- 单聊和群聊现支持在同一气泡中按顺序混排文字与图片。统一消息格式从 Qbird v0.1.17 起支持；通信双方均需使用支持该格式的版本。
+
 ## [0.1.16] - 2026-11-23
 
 ### Added / 新增

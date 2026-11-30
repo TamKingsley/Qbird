@@ -9,6 +9,9 @@ const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 /// Raw chunk frames are length-prefixed and never pass through JSON.
 pub const CHUNK_SIZE: usize = 256 * 1024;
 const PROGRESS_STEP: u64 = 1024 * 1024;
+/// Mixed-message images skip the accept prompt, so cap them well below the
+/// ordinary file limit to keep auto-accepted bytes bounded.
+const MIXED_IMAGE_AUTO_ACCEPT_MAX: u64 = 20 * 1024 * 1024;
 
 /// Apply an absolute deadline to every underlying socket operation. Each long
 /// operation (file chunks) resets it, so a stalled peer still fails promptly.
@@ -141,9 +144,9 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 gate.outbound(&ack)?;
                 protocol::write_frame(&mut stream, &ack)?;
             }
-            Payload::FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview } => {
+            Payload::FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content } => {
                 receive_file(&mut stream, &mut gate, store, &peer,
-                    FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview })?;
+                    FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content })?;
             }
             Payload::GroupText { id, group_id, name, owner, members, body, created_at, logical, reply_to, reply_sender, reply_preview, mentions } => {
                 let result = store.lock().map_err(|_| invalid("store unavailable"))?
@@ -158,10 +161,10 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 }
                 acknowledge(&mut stream, &mut gate, &id)?;
             }
-            Payload::GroupFileOffer { id, group_id, name, owner, members, file_name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview } => {
+            Payload::GroupFileOffer { id, group_id, name, owner, members, file_name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content } => {
                 receive_group_file(&mut stream, &mut gate, store, &self_id, &peer, GroupFilePayload {
                     id, group_id, name, owner, members, file_name, size, sha256, created_at, logical, batch_id, caption,
-                    reply_to, reply_sender, reply_preview,
+                    reply_to, reply_sender, reply_preview, mixed_content,
                 })?;
             }
             Payload::GroupUpdate { id, group_id, name, owner, members } => {
@@ -342,14 +345,20 @@ struct FileOffer {
     reply_to: Option<String>,
     reply_sender: Option<String>,
     reply_preview: Option<String>,
+    mixed_content: Option<crate::protocol::MixedContent>,
 }
 
 /// Records the shared bubble for a received image; a failure here never blocks the
 /// transfer, because the image itself is still usable on its own.
-fn attach_batch(store: &Mutex<Store>, message_id: &str, batch: Option<&str>, caption: Option<&str>) -> ChatResult<()> {
+fn attach_batch(store: &Mutex<Store>, message_id: &str, batch: Option<&str>, caption: Option<&str>,
+    mixed_content: Option<&crate::protocol::MixedContent>) -> ChatResult<()> {
     let (Some(batch), Some(caption)) = (batch, caption) else { return Ok(()); };
     let store = store.lock().map_err(|_| invalid("store unavailable"))?;
-    store.attach_image_batch(message_id, batch, caption, unix_now())?;
+    if let Some(content) = mixed_content {
+        store.attach_mixed_image_batch(message_id, batch, caption, content, unix_now())?;
+    } else {
+        store.attach_image_batch(message_id, batch, caption, unix_now())?;
+    }
     Ok(())
 }
 
@@ -360,11 +369,16 @@ fn reject(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate: &mut
 }
 
 fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate: &mut ReadyGate, store: &Mutex<Store>, peer: &str, offer: FileOffer) -> ChatResult<()> {
-    let FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview } = offer;
+    let FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content } = offer;
+    let mixed_image = mixed_content.is_some();
+    if mixed_image && !crate::files::is_image(&name) {
+        let _ = reject(stream, gate, &id, "invalid");
+        return Err(invalid("mixed image has unsupported type").into());
+    }
     {
         let store = store.lock().map_err(|_| invalid("store unavailable"))?;
         let mode = store.file_accept_mode()?;
-        let skip_prompt = match mode {
+        let skip_prompt = (mixed_image && size <= MIXED_IMAGE_AUTO_ACCEPT_MAX) || match mode {
             crate::storage::FileAcceptMode::Auto => true,
             crate::storage::FileAcceptMode::Remember => store.is_file_source_remembered(peer)?,
             crate::storage::FileAcceptMode::Always => false,
@@ -393,7 +407,7 @@ fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate
     let decision = store.lock().map_err(|_| invalid("store unavailable"))?
         .receive_file_offer_with_reply(peer, &id, &name, size, &sha256, created_at, logical,
             reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref(), unix_now())?;
-    attach_batch(store, &id, batch_id.as_deref(), caption.as_deref())?;
+    attach_batch(store, &id, batch_id.as_deref(), caption.as_deref(), mixed_content.as_ref())?;
     let (offset, target, partial) = match decision {
         FileOfferDecision::Untrusted => { let _ = reject(stream, gate, &id, "untrusted"); return Err(invalid("untrusted file offer").into()); }
         FileOfferDecision::Conflict => { let _ = reject(stream, gate, &id, "conflict"); return Err(invalid("file offer conflict").into()); }
@@ -497,6 +511,7 @@ struct GroupFilePayload {
     reply_to: Option<String>,
     reply_sender: Option<String>,
     reply_preview: Option<String>,
+    mixed_content: Option<crate::protocol::MixedContent>,
     file_name: String,
     size: u64,
     sha256: String,
@@ -508,12 +523,17 @@ struct GroupFilePayload {
 /// validates membership through `receive_group_file`.
 fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate: &mut ReadyGate,
     store: &Mutex<Store>, self_id: &str, peer: &str, offer: GroupFilePayload) -> ChatResult<()> {
-    let GroupFilePayload { id, group_id, name, owner, members, file_name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview } = offer;
+    let GroupFilePayload { id, group_id, name, owner, members, file_name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content } = offer;
+    let mixed_image = mixed_content.is_some();
+    if mixed_image && !crate::files::is_image(&file_name) {
+        let _ = reject(stream, gate, &id, "invalid");
+        return Err(invalid("mixed image has unsupported type").into());
+    }
     {
         let store = store.lock().map_err(|_| invalid("store unavailable"))?;
         let mode = store.file_accept_mode()?;
         let source = format!("group:{group_id}");
-        let skip_prompt = match mode {
+        let skip_prompt = (mixed_image && size <= MIXED_IMAGE_AUTO_ACCEPT_MAX) || match mode {
             crate::storage::FileAcceptMode::Auto => true,
             crate::storage::FileAcceptMode::Remember => store.is_file_source_remembered(&source)?,
             crate::storage::FileAcceptMode::Always => false,
@@ -542,7 +562,7 @@ fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>
     let decision = store.lock().map_err(|_| invalid("store unavailable"))?
         .receive_group_file_with_reply(self_id, peer, &group_id, &name, &owner, &members, &id, &file_name, size, &sha256,
             created_at, logical, reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref(), unix_now())?;
-    attach_batch(store, &id, batch_id.as_deref(), caption.as_deref())?;
+    attach_batch(store, &id, batch_id.as_deref(), caption.as_deref(), mixed_content.as_ref())?;
     let (offset, target, partial) = match decision {
         GroupFileDecision::NotMember => { let _ = reject(stream, gate, &id, "untrusted"); return Err(invalid("not a group member").into()); }
         GroupFileDecision::Conflict => { let _ = reject(stream, gate, &id, "conflict"); return Err(invalid("group file conflict").into()); }
@@ -657,6 +677,7 @@ fn send_group_file(identity: &Identity, store: &Mutex<Store>, member: &str, addr
             owner: dispatch.owner.clone(), members: dispatch.members.clone(),
             file_name: dispatch.file_name.clone().unwrap_or_else(|| "file".into()),
             size, sha256: sha256.clone(), created_at: dispatch.created_at, logical: dispatch.logical,
+            mixed_content: store.lock().map_err(|_| invalid("store unavailable"))?.image_mixed_content_of(&message_id)?,
             batch_id, caption,
             reply_to: dispatch.reply_to.clone(), reply_sender: dispatch.reply_sender.clone(), reply_preview: dispatch.reply_preview.clone(),
         };
@@ -1060,6 +1081,7 @@ fn send_file(identity: &Identity, store: &Mutex<Store>, peer: &str, address: Soc
         let offer = Payload::FileOffer {
             id: message.id.clone(), name: message.file_name.clone().unwrap_or_else(|| "file".into()),
             size, sha256: sha256.clone(), created_at: message.created_at, logical: message.logical,
+            mixed_content: store.lock().map_err(|_| invalid("store unavailable"))?.image_mixed_content_of(&message.id)?,
             batch_id, caption,
             reply_to: message.reply_to.clone(), reply_sender: message.reply_sender.clone(), reply_preview: message.reply_preview.clone(),
         };

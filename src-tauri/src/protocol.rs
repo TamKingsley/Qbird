@@ -5,9 +5,26 @@ use serde::{Deserialize, Serialize};
 const VERSION: u8 = 1;
 const MAX_FRAME: usize = 200_000;
 const MAX_BODY: usize = 32_768;
+pub const MAX_MIXED_IMAGES: usize = 9;
+pub const MAX_MIXED_PARTS: usize = MAX_MIXED_IMAGES * 2 + 1;
 /// Upper bound shared by the offer, the stored transfer and the wire metadata.
 pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_FILE_NAME: usize = 200;
+
+/// One ordered text/image part in a mixed message bubble.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MixedContentPart {
+    Text { text: String },
+    Image { message_id: String },
+}
+
+/// The full ordered content manifest shared by every image offer in a bubble.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MixedContent {
+    pub parts: Vec<MixedContentPart>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
@@ -28,6 +45,8 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")] reply_to: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")] reply_sender: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")] reply_preview: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mixed_content: Option<MixedContent>,
     },
     FileAccept { id: String, offset: u64 },
     FileReject { id: String, reason: String },
@@ -52,6 +71,8 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")] reply_to: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")] reply_sender: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")] reply_preview: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mixed_content: Option<MixedContent>,
     },
     /// Owner handover, signed by the current owner like a roster update.
     GroupTransfer { id: String, group_id: String, name: String, owner: String, members: Vec<String> },
@@ -234,6 +255,38 @@ fn valid_batch(batch_id: Option<&str>, caption: Option<&str>) -> bool {
     batch_ok && caption_ok && batch_id.is_some() == caption.is_some()
 }
 
+/// Reject malformed or oversized manifests before they enter storage or rendering.
+pub fn valid_mixed_content(content: &MixedContent) -> bool {
+    if content.parts.is_empty() || content.parts.len() > MAX_MIXED_PARTS { return false; }
+    let mut image_ids = std::collections::HashSet::new();
+    let mut image_count = 0usize;
+    let mut text_bytes = 0usize;
+    for part in &content.parts {
+        match part {
+            MixedContentPart::Text { text } => {
+                if text.is_empty() || text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { return false; }
+                text_bytes = match text_bytes.checked_add(text.len()) { Some(size) if size <= MAX_BODY => size, _ => return false };
+            }
+            MixedContentPart::Image { message_id } => {
+                if message_id.is_empty() || message_id.len() > 128
+                    || !message_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    || !image_ids.insert(message_id.as_str()) {
+                    return false;
+                }
+                image_count += 1;
+                if image_count > MAX_MIXED_IMAGES { return false; }
+            }
+        }
+    }
+    image_count > 0
+}
+
+fn valid_mixed_offer(id: &str, batch_id: Option<&str>, caption: Option<&str>, content: Option<&MixedContent>) -> bool {
+    let Some(content) = content else { return true; };
+    batch_id.is_some() && caption.is_some() && valid_mixed_content(content)
+        && content.parts.iter().any(|part| matches!(part, MixedContentPart::Image { message_id } if message_id == id))
+}
+
 fn valid_group_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
 }
@@ -246,11 +299,12 @@ fn validate(payload: &Payload) -> io::Result<()> {
             if valid_id(id) && !body.is_empty() && body.len() <= MAX_BODY && *logical > 0
                 && valid_quote(reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref()) => Ok(()),
         Payload::Ack { id } if valid_id(id) => Ok(()),
-        Payload::FileOffer { id, name, size, sha256, logical, batch_id, caption, reply_to, reply_sender, reply_preview, .. }
+        Payload::FileOffer { id, name, size, sha256, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content, .. }
             if valid_id(id) && valid_file_name(name) && *size > 0 && *size <= MAX_FILE_BYTES && valid_sha256(sha256)
                 && *logical > 0 && valid_batch(batch_id.as_deref(), caption.as_deref())
                 && valid_quote(reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref())
-                && (reply_to.is_none() || is_image_name(name)) => Ok(()),
+                && (reply_to.is_none() || is_image_name(name))
+                && valid_mixed_offer(id, batch_id.as_deref(), caption.as_deref(), mixed_content.as_ref()) => Ok(()),
         Payload::FileAccept { id, offset } if valid_id(id) && *offset <= MAX_FILE_BYTES => Ok(()),
         Payload::FileReject { id, reason } if valid_id(id) && valid_reject_reason(reason) => Ok(()),
         Payload::FileComplete { id } if valid_id(id) => Ok(()),
@@ -263,13 +317,14 @@ fn validate(payload: &Payload) -> io::Result<()> {
                 && (reply_to.is_some() == reply_preview.is_some())
                 && mentions.len() <= MAX_GROUP_MEMBERS
                 && mentions.iter().all(|member| members.contains(member)) => Ok(()),
-        Payload::GroupFileOffer { id, group_id, name, owner, members, file_name, size, sha256, logical, batch_id, caption, reply_to, reply_sender, reply_preview, .. }
+        Payload::GroupFileOffer { id, group_id, name, owner, members, file_name, size, sha256, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content, .. }
             if valid_id(id) && valid_group_id(group_id) && !name.is_empty() && name.len() <= 128
                 && valid_members(owner, members) && valid_file_name(file_name)
                 && *size > 0 && *size <= MAX_FILE_BYTES && valid_sha256(sha256) && *logical > 0
                 && valid_batch(batch_id.as_deref(), caption.as_deref())
                 && valid_quote(reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref())
-                && (reply_to.is_none() || is_image_name(file_name)) => Ok(()),
+                && (reply_to.is_none() || is_image_name(file_name))
+                && valid_mixed_offer(id, batch_id.as_deref(), caption.as_deref(), mixed_content.as_ref()) => Ok(()),
         Payload::GroupTransfer { id, group_id, name, owner, members }
             if valid_id(id) && valid_group_id(group_id) && !name.is_empty() && name.len() <= 128
                 && valid_members(owner, members) => Ok(()),
@@ -468,22 +523,57 @@ mod tests {
         let offer = Payload::FileOffer {
             id: "m1".into(), name: "报告.pdf".into(), size: 1024, sha256: "a".repeat(64), created_at: 1, logical: 1,
             batch_id: Some("b".repeat(32)), caption: Some("看图".into()), reply_to: None, reply_sender: None, reply_preview: None,
+            mixed_content: None,
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &offer).unwrap();
         assert_eq!(read_frame(Cursor::new(&bytes)).unwrap(), offer);
         let invalid_offers = [
-            Payload::FileOffer { id: "m1".into(), name: "../etc".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None },
-            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 0, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None },
-            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: MAX_FILE_BYTES + 1, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None },
-            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 1, sha256: "g".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None },
-            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 0, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None },
-            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: Some("short".into()), caption: None, reply_to: None, reply_sender: None, reply_preview: None },
+            Payload::FileOffer { id: "m1".into(), name: "../etc".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None },
+            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 0, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None },
+            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: MAX_FILE_BYTES + 1, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None },
+            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 1, sha256: "g".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None },
+            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 0, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None },
+            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: Some("short".into()), caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None },
         ];
         for payload in invalid_offers { assert!(write_frame(Vec::new(), &payload).is_err()); }
         assert!(write_frame(Vec::new(), &Payload::FileAccept { id: "m1".into(), offset: MAX_FILE_BYTES + 1 }).is_err());
         assert!(write_frame(Vec::new(), &Payload::FileReject { id: "m1".into(), reason: "crafted text".into() }).is_err());
         assert!(write_frame(Vec::new(), &Payload::FileReject { id: "m1".into(), reason: "no_space".into() }).is_ok());
+    }
+
+    #[test]
+    fn mixed_content_manifest_roundtrips_and_rejects_invalid_associations() {
+        let manifest = MixedContent { parts: vec![
+            MixedContentPart::Text { text: "before".into() },
+            MixedContentPart::Image { message_id: "image-1".into() },
+            MixedContentPart::Text { text: "between".into() },
+            MixedContentPart::Image { message_id: "image-2".into() },
+            MixedContentPart::Text { text: "after".into() },
+        ] };
+        let offer = Payload::FileOffer {
+            id: "image-1".into(), name: "a.png".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 1,
+            batch_id: Some("b".repeat(32)), caption: Some("beforebetweenafter".into()), reply_to: None, reply_sender: None, reply_preview: None, mixed_content: Some(manifest.clone()),
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &offer).unwrap();
+        assert_eq!(read_frame(Cursor::new(bytes)).unwrap(), offer);
+        assert!(valid_mixed_content(&manifest));
+
+        let invalid_manifests = [
+            MixedContent { parts: vec![] },
+            MixedContent { parts: vec![MixedContentPart::Text { text: "text only".into() }] },
+            MixedContent { parts: vec![MixedContentPart::Image { message_id: "image-1".into() }, MixedContentPart::Image { message_id: "image-1".into() }] },
+            MixedContent { parts: vec![MixedContentPart::Text { text: "\u{1}".into() }, MixedContentPart::Image { message_id: "image-1".into() }] },
+        ];
+        for content in invalid_manifests { assert!(!valid_mixed_content(&content)); }
+
+        let mut missing_batch = offer.clone();
+        if let Payload::FileOffer { batch_id, caption, .. } = &mut missing_batch { *batch_id = None; *caption = None; }
+        assert!(write_frame(Vec::new(), &missing_batch).is_err());
+        let mut unrelated_id = offer;
+        if let Payload::FileOffer { id, .. } = &mut unrelated_id { *id = "image-3".into(); }
+        assert!(write_frame(Vec::new(), &unrelated_id).is_err());
     }
 
     #[test]
@@ -523,7 +613,7 @@ mod tests {
             id: "m1".into(), group_id: "a".repeat(32), name: "team".into(),
             owner: "b".repeat(64), members: vec!["b".repeat(64)],
             file_name: "a.txt".into(), size: 5, sha256: "c".repeat(64), created_at: 1, logical: 1,
-            batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None,
+            batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None,
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &offer).unwrap();
