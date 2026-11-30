@@ -59,6 +59,9 @@ pub enum Payload {
     GroupDissolve { id: String, group_id: String },
     /// The owner's group announcement; receivers accept it only from the current owner.
     GroupNotice { id: String, group_id: String, notice: String },
+    /// The owner appointed or revoked an administrator. Sent only by the owner,
+    /// so the roster snapshot does not have to carry per-member roles.
+    GroupRole { id: String, group_id: String, member: String, role: String },
     /// Invite or member-list update; carries the same owner-controlled snapshot.
     GroupUpdate { id: String, group_id: String, name: String, owner: String, members: Vec<String> },
     /// The owner removed the receiver from the group.
@@ -225,6 +228,10 @@ fn validate(payload: &Payload) -> io::Result<()> {
         Payload::GroupNotice { id, group_id, notice }
             if valid_id(id) && valid_group_id(group_id) && notice.chars().count() <= 2048
                 && !notice.chars().any(|c| c.is_control() && c != '\n' && c != '\t') => Ok(()),
+        Payload::GroupRole { id, group_id, member, role }
+            if valid_id(id) && valid_group_id(group_id) && member.len() == 64
+                && member.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && matches!(role.as_str(), "admin" | "member") => Ok(()),
         Payload::GroupUpdate { id, group_id, name, owner, members }
             if valid_id(id) && valid_group_id(group_id) && !name.is_empty() && name.len() <= 128
                 && valid_members(owner, members) => Ok(()),
