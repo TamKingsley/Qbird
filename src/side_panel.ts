@@ -54,3 +54,16 @@ export function shouldAutoCollapse(viewportWidth: number): boolean {
     Number.isFinite(viewportWidth) && viewportWidth > 0 && viewportWidth < SIDE_PANEL_MIN_VIEWPORT
   );
 }
+
+/// Direct conversations use their own key so resizing one sidebar does not
+/// move the other. The parsing/clamping is shared.
+export const DIRECT_INFO_PREF = "ui_direct_info";
+export function defaultInfoPanel(): SidePanelPrefs {
+  return { ...DEFAULT_SIDE_PANEL };
+}
+export function parseInfoPanel(raw: string | null): SidePanelPrefs {
+  return parseSidePanel(raw);
+}
+export function serializeInfoPanel(prefs: SidePanelPrefs): string {
+  return serializeSidePanel(prefs);
+}

@@ -2631,6 +2631,14 @@ pub fn v1_dissolve_group(state: tauri::State<'_, AppState>, group_id: String) ->
     if dissolved { Ok(()) } else { Err("只有群主可以解散该群".into()) }
 }
 
+/// Clears only this device's copy of a verified contact's conversation.
+#[tauri::command]
+pub fn v1_clear_direct_history(state: tauri::State<'_, AppState>, peer: String) -> Result<u32, String> {
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .clear_direct_history(&peer).map(|count| u32::try_from(count).unwrap_or(u32::MAX))
+        .map_err(|_| "无法清空聊天记录".to_owned())
+}
+
 #[tauri::command]
 pub fn v1_search_direct(state: tauri::State<'_, AppState>, peer: String, query: String,
     category: String, limit: u32, offset: u32) -> Result<Vec<crate::storage::DirectMessage>, String> {

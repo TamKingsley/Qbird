@@ -1438,3 +1438,15 @@ body.ws-open .shell{padding-right:var(--ws-width,420px)}
 .setting-actions .outline { width: 100%; margin-top: 0; padding: 5px 10px; font-size: 12px; }
 .setting-actions .outline:disabled { opacity: .45; cursor: not-allowed; }
 .setting-hint { display: block; margin-top: 6px; color: var(--text-3); font-size: 11px; }
+
+.direct-info-identity { display: flex; align-items: center; gap: 10px; margin: 6px 0 10px; min-width: 0; }
+.direct-info-identity strong { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.direct-info-identity small { display: block; color: var(--text-3); font-size: 11px; }
+.info-section { padding: 6px 0; }
+.info-row { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; font-size: 12px; color: var(--text-2); }
+.info-check { margin: 4px 0; font-size: 12px; color: var(--text-2); }
+.info-check input { margin-right: 6px; }
+.info-action { width: 100%; margin-top: 4px; padding: 5px 10px; font-size: 12px; }
+#direct-info-search { margin-top: 8px; }
+#direct-info-search .search-results { max-height: 180px; overflow-y: auto; }
+#direct-info-search[hidden] { display: none; }

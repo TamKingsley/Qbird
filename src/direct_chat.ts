@@ -10,7 +10,14 @@ import { t, trError } from "./i18n";
 import { formatStamp } from "./chat_prefs";
 import { loadUntilFound } from "./search_navigation";
 import { groupedMessage, messageAvatar } from "./message_avatar";
-import { SpeedTracker, formatSpeed, remainingSeconds } from "./file_speed";
+import { ChatInfoPanel } from "./chat_info";
+import { readUiPref, writeUiPref } from "./chat_prefs";
+import {
+  DIRECT_INFO_PREF,
+  parseInfoPanel,
+  serializeInfoPanel,
+  shouldAutoCollapse,
+} from "./side_panel";
 
 type DirectMessage = {
   id: string;
@@ -24,7 +31,7 @@ type DirectMessage = {
   file_name: string | null;
   file_size: number | null;
   file_sha256: string | null;
-  file_status: "pending" | "transferring" | "paused" | "completed" | "failed" | null;
+  file_status: "pending" | "transferring" | "completed" | "failed" | null;
   file_transferred: number | null;
   file_error: string | null;
   recalled_at: number | null;
@@ -57,7 +64,11 @@ const POLL_INTERVAL = 1500;
 export class DirectChat {
   peer = "";
   private name = "";
-  private speeds = new SpeedTracker();
+  private infoOpen = true;
+  private infoWidth = 280;
+  private infoMuted = false;
+  private infoPinned = false;
+  private searchResults: DirectMessage[] = [];
   private messages: DirectMessage[] = [];
   private hasOlder = false;
   private loading = false;
@@ -86,14 +97,277 @@ export class DirectChat {
   constructor(
     private root: HTMLElement,
     private onChange: () => void,
-  ) {}
+  ) {
+    this.root.addEventListener("change", (event) => {
+      const target = event.target as HTMLInputElement | null;
+      if (target?.id === "direct-info-muted") {
+        void this.setInfoFlag("muted", target.checked);
+        return;
+      }
+      if (target?.id === "direct-info-pinned") {
+        void this.setInfoFlag("pinned", target.checked);
+        return;
+      }
+    });
+    this.root.addEventListener("pointerdown", (event) => this.startInfoResize(event));
+    this.root.addEventListener("keydown", (event) => {
+      if (
+        (event.target as HTMLElement | null)?.id === "direct-search-query" &&
+        event.key === "Enter"
+      ) {
+        event.preventDefault();
+        void this.runSearch();
+      }
+    });
+  }
 
   view(): string {
-    return `<section class="self-chat" aria-label="${t("单聊")}">
+    const sideLabel = this.infoOpen ? t("收起联系人信息") : t("展开联系人信息");
+    return `<section class="self-chat has-info" aria-label="${t("单聊")}">
+      <div class="chat-main">
       <header class="chat-header"><div><strong id="direct-name"></strong><span id="direct-presence" class="presence-dot" hidden></span><span id="direct-presence-text" class="presence-text"></span><small>${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
       <div class="chat-history" id="direct-history" aria-label="${t("单聊记录")}"><div class="direct-address"><label for="direct-address">${t("联系人地址（仅连接提示）")}</label><div class="probe-row"><input id="direct-address" type="text" placeholder="192.168.1.8:42853"><button class="outline" data-action="save-direct-address">${t("保存地址")}</button></div><small>${t("地址不代表身份，连接时仍核对指纹。请在发现页面启动聊天服务；离线消息与文件须双方同时在线才能补发或续传。")}</small><p id="direct-address-status" role="status"></p></div><button class="load-older" data-action="direct-older" hidden>${t("加载更早消息")}</button><div id="direct-messages"></div><div id="direct-offers" class="direct-offers" hidden></div></div>
       <div class="chat-compose"><div class="reply-bar" id="direct-reply-bar" hidden><span id="direct-reply-text"></span><button class="outline" data-action="direct-cancel-reply">${t("取消引用")}</button></div><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><textarea id="direct-input" rows="3" maxlength="32768" placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></textarea>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"))}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
+      </div>
+      <aside class="chat-side${this.infoOpen ? "" : " collapsed"}" id="direct-side" style="--side-width:${this.infoWidth}px" aria-label="${t("联系人信息")}">
+        <button class="side-handle" data-action="toggle-direct-info" aria-label="${sideLabel}" title="${sideLabel}">${this.infoOpen ? "‹" : "›"}</button>
+        <div class="side-resizer" aria-hidden="true"></div>
+        <div class="side-body">
+          <section class="side-card">
+            <div class="side-card-head"><span>${t("联系人")}</span><button class="linkish" data-action="open-contact-card">${t("查看名片")}</button></div>
+            <div class="direct-info-identity"><span class="av av-44" id="direct-info-avatar"></span><div><strong id="direct-info-name"></strong><small id="direct-info-presence"></small></div></div>
+            <button class="outline info-action" data-action="direct-find">${t("查找聊天内容")}</button>
+            <div id="direct-info-search" hidden><input class="side-search" id="direct-search-query" type="search" maxlength="200" placeholder="${t("搜索聊天记录")}" aria-label="${t("搜索聊天记录")}"><p id="direct-search-status" role="status"></p><ul id="direct-search-results" class="search-results"></ul></div>
+          </section>
+          <section class="side-card"><div class="side-section-head"><span>${t("偏好")}</span></div><div id="direct-info-prefs"></div></section>
+          <section class="side-card"><div class="side-section-head"><span>${t("操作")}</span></div><div id="direct-info-actions"></div></section>
+        </div>
+      </aside>
     </section>`;
+  }
+
+  private displayName(): string {
+    return this.name || this.peer.slice(0, 8);
+  }
+
+  private applyInfo(): void {
+    const side = this.root.querySelector<HTMLElement>("#direct-side");
+    if (!side) return;
+    side.classList.toggle("collapsed", !this.infoOpen);
+    side.style.setProperty("--side-width", `${this.infoWidth}px`);
+    const handle = side.querySelector<HTMLElement>(".side-handle");
+    if (handle) {
+      const label = this.infoOpen ? t("收起联系人信息") : t("展开联系人信息");
+      handle.textContent = this.infoOpen ? "‹" : "›";
+      handle.setAttribute("aria-label", label);
+      handle.title = label;
+    }
+  }
+
+  /// Drag the left edge; the width is clamped and saved once on release.
+  private startInfoResize(event: PointerEvent): void {
+    const handle = event.target as HTMLElement | null;
+    if (!handle?.classList.contains("side-resizer") || !this.infoOpen) return;
+    const side = this.root.querySelector<HTMLElement>("#direct-side");
+    if (!side) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = this.infoWidth;
+    handle.setPointerCapture(event.pointerId);
+    const move = (e: PointerEvent) => {
+      this.infoWidth = Math.min(420, Math.max(220, Math.round(startWidth + startX - e.clientX)));
+      side.style.setProperty("--side-width", `${this.infoWidth}px`);
+    };
+    const finish = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", finish);
+      handle.removeEventListener("pointercancel", finish);
+      void writeUiPref(
+        DIRECT_INFO_PREF,
+        serializeInfoPanel({ open: this.infoOpen, width: this.infoWidth }),
+      );
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", finish);
+    handle.addEventListener("pointercancel", finish);
+  }
+
+  toggleInfo(): void {
+    this.infoOpen = !this.infoOpen;
+    this.applyInfo();
+    void writeUiPref(
+      DIRECT_INFO_PREF,
+      serializeInfoPanel({ open: this.infoOpen, width: this.infoWidth }),
+    );
+  }
+
+  private async loadInfoPrefs(): Promise<void> {
+    const prefs = parseInfoPanel(await readUiPref(DIRECT_INFO_PREF));
+    this.infoOpen = prefs.open;
+    this.infoWidth = prefs.width;
+    if (shouldAutoCollapse(window.innerWidth) && this.infoOpen) {
+      this.infoOpen = false;
+      void writeUiPref(
+        DIRECT_INFO_PREF,
+        serializeInfoPanel({ open: false, width: this.infoWidth }),
+      );
+    }
+    this.applyInfo();
+  }
+
+  private async loadInfoFlags(): Promise<void> {
+    if (!isTauri() || !this.peer) return;
+    const peer = this.peer,
+      generation = this.generation;
+    try {
+      const list =
+        await invoke<{ id: string; kind: string; muted: boolean; pinned: boolean }[]>(
+          "v1_list_conversations",
+        );
+      const row = list.find((item) => item.kind === "direct" && item.id === peer);
+      if (generation !== this.generation || !row) return;
+      this.infoMuted = row.muted;
+      this.infoPinned = row.pinned;
+      this.paintInfoChecks();
+    } catch {
+      /* keep the last known state */
+    }
+  }
+
+  /// Full rebuild only on conversation switch; ticks are updated in place.
+  private paintInfo(): void {
+    const name = this.root.querySelector<HTMLElement>("#direct-info-name");
+    if (name) name.textContent = this.displayName();
+    const host = this.root.querySelector<HTMLElement>("#direct-info-avatar");
+    if (host) {
+      const avatar = messageAvatar(this.peer || "self", this.displayName());
+      avatar.id = "direct-info-avatar";
+      host.replaceWith(avatar);
+    }
+    const prefs = this.root.querySelector<HTMLElement>("#direct-info-prefs");
+    if (prefs) {
+      const panel = new ChatInfoPanel();
+      prefs.replaceChildren(
+        panel.check("direct-info-muted", t("消息免打扰"), this.infoMuted),
+        panel.check("direct-info-pinned", t("置顶会话"), this.infoPinned),
+      );
+    }
+    const actions = this.root.querySelector<HTMLElement>("#direct-info-actions");
+    if (actions) {
+      const panel = new ChatInfoPanel();
+      actions.replaceChildren(panel.action(t("清空聊天记录"), "direct-clear-history", true));
+    }
+    this.paintInfoChecks();
+    this.paintSearchResults();
+  }
+
+  private paintInfoChecks(): void {
+    const name = this.root.querySelector<HTMLElement>("#direct-info-name");
+    if (name) name.textContent = this.displayName();
+    const muted = this.root.querySelector<HTMLInputElement>("#direct-info-muted");
+    if (muted) muted.checked = this.infoMuted;
+    const pinned = this.root.querySelector<HTMLInputElement>("#direct-info-pinned");
+    if (pinned) pinned.checked = this.infoPinned;
+    const presence = this.root.querySelector<HTMLElement>("#direct-info-presence");
+    const header = this.root.querySelector<HTMLElement>("#direct-presence-text");
+    if (presence && header) presence.textContent = header.textContent || "";
+  }
+
+  private async setInfoFlag(kind: "muted" | "pinned", value: boolean): Promise<void> {
+    if (!this.peer) return;
+    try {
+      await invoke(kind === "muted" ? "v1_set_conversation_muted" : "v1_set_conversation_pinned", {
+        kind: "direct",
+        id: this.peer,
+        [kind]: value,
+      });
+      if (kind === "muted") this.infoMuted = value;
+      else this.infoPinned = value;
+      this.paintInfoChecks();
+      this.onChange();
+    } catch (error) {
+      this.status("#direct-error", trError(error, t("无法更新会话设置")));
+    }
+  }
+
+  toggleFind(): void {
+    const box = this.root.querySelector<HTMLElement>("#direct-info-search");
+    if (!box) return;
+    box.hidden = !box.hidden;
+    if (!box.hidden) this.root.querySelector<HTMLInputElement>("#direct-search-query")?.focus();
+  }
+
+  async runSearch(): Promise<void> {
+    if (!this.peer || !isTauri()) return;
+    const input = this.root.querySelector<HTMLInputElement>("#direct-search-query");
+    const query = input?.value.trim() ?? "";
+    if (!query) return;
+    const peer = this.peer,
+      generation = this.generation;
+    const status = this.root.querySelector<HTMLElement>("#direct-search-status");
+    if (status) status.textContent = t("搜索中…");
+    try {
+      const results = await invoke<DirectMessage[]>("v1_search_direct", {
+        peer,
+        query,
+        category: "all",
+        limit: 50,
+        offset: 0,
+      });
+      if (generation !== this.generation) return;
+      this.searchResults = results;
+      this.paintSearchResults();
+    } catch (error) {
+      if (generation === this.generation && status)
+        status.textContent = trError(error, t("搜索失败"));
+    }
+  }
+
+  private paintSearchResults(): void {
+    const list = this.root.querySelector<HTMLUListElement>("#direct-search-results");
+    if (!list) return;
+    list.replaceChildren();
+    for (const message of this.searchResults) {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.className = "search-result";
+      button.dataset.action = "direct-jump";
+      button.dataset.id = message.id;
+      const meta = document.createElement("small");
+      meta.textContent = `${message.sender === this.peer ? this.displayName() : t("我")} · ${formatStamp(message.created_at)}`;
+      const body = document.createElement("span");
+      body.textContent = message.body;
+      button.append(meta, body);
+      item.append(button);
+      list.append(item);
+    }
+    const status = this.root.querySelector<HTMLElement>("#direct-search-status");
+    if (status)
+      status.textContent = this.searchResults.length
+        ? t("找到 {count} 条消息", { count: this.searchResults.length })
+        : t("没有匹配的聊天记录");
+  }
+
+  /// Only this device loses the conversation; no wire message is sent.
+  async clearHistory(): Promise<void> {
+    if (!this.peer || !window.confirm(t("确定清空本机的聊天记录吗？对方的设备不受影响。"))) return;
+    const peer = this.peer,
+      generation = this.generation;
+    try {
+      const removed = await invoke<number>("v1_clear_direct_history", { peer });
+      if (generation !== this.generation) return;
+      this.messages = [];
+      this.hasOlder = false;
+      this.refreshBefore = null;
+      this.offers = [];
+      this.searchResults = [];
+      this.paint("bottom");
+      this.paintSearchResults();
+      this.onChange();
+      workspace.notify(t("已清空本机的聊天记录（{count} 条）", { count: removed }));
+    } catch (error) {
+      this.status("#direct-error", trError(error, t("无法清空聊天记录")));
+    }
   }
 
   clear(): void {
@@ -576,17 +850,6 @@ export class DirectChat {
     return Date.now() / 1000 - message.created_at <= 120;
   }
 
-  /// Hold/resume a transfer; the retry worker honours the paused state.
-  private async toggleTransfer(id: string, paused: boolean): Promise<void> {
-    if (!isTauri()) return;
-    try {
-      await invoke(paused ? "v1_resume_file_transfer" : "v1_hold_file_transfer", { id });
-      await this.load();
-    } catch (error) {
-      workspace.notify(trError(error, t("操作失败")));
-    }
-  }
-
   async recall(message: DirectMessage): Promise<void> {
     if (!isTauri()) return;
     try {
@@ -695,6 +958,16 @@ export class DirectChat {
     if (generation !== this.generation) return;
     this.peer = peer;
     this.name = name;
+    try {
+      const contacts =
+        await invoke<{ fingerprint: string; display_name: string; remark: string | null }[]>(
+          "v1_list_contacts",
+        );
+      const contact = contacts.find((item) => item.fingerprint === peer);
+      if (contact) this.name = contact.remark || contact.display_name;
+    } catch {
+      /* the caller's name is a good fallback */
+    }
     this.messages = [];
     this.address = "";
     this.hasOlder = false;
@@ -725,6 +998,9 @@ export class DirectChat {
         t("尚未记录对方地址：消息会一直显示“待发送”，请填入对方 IP:端口并保存地址。"),
       );
     void this.loadOffers();
+    void this.loadInfoPrefs();
+    void this.loadInfoFlags();
+    this.paintInfo();
     this.startPolling();
   }
 
@@ -775,10 +1051,6 @@ export class DirectChat {
       const next = [...merged.values()].sort(compare);
       const changed = !sameMessages(next, this.messages);
       this.messages = next;
-      for (const message of next) {
-        const active = message.kind === "file" && message.file_status === "transferring";
-        this.speeds.sample(message.id, message.file_transferred ?? 0, active);
-      }
       await this.loadBatches();
       if (older || initial) this.hasOlder = batch.length === 200;
       if (changed || older || initial) this.paint(initial ? "bottom" : older ? "preserve" : "auto");
@@ -1052,32 +1324,17 @@ export class DirectChat {
         const bubble = document.createElement("div");
         bubble.className = "message-bubble file-bubble";
         this.appendQuoteBlock(bubble, message);
-        const head = document.createElement("div");
-        head.className = "file-head";
-        if (message.file_status === "transferring") {
-          const percent = message.file_size
-            ? Math.min(100, Math.round(((message.file_transferred ?? 0) / message.file_size) * 100))
-            : 0;
-          const ring = document.createElement("div");
-          ring.className = "file-ring";
-          ring.style.setProperty("--p", String(percent));
-          const label = document.createElement("span");
-          label.textContent = `${percent}%`;
-          ring.append(label);
-          head.append(ring);
-        }
         const name = document.createElement("div");
         name.className = "file-title";
         name.textContent = message.file_name ?? message.body;
-        head.append(name);
-        bubble.append(head);
+        bubble.append(name);
         const preview = document.createElement("div");
         preview.className = "file-preview";
         preview.dataset.preview = message.id;
         bubble.append(preview);
         const meta = document.createElement("small");
         meta.className = "file-meta";
-        meta.textContent = fileMeta(message, incoming, this.speeds.speedOf(message.id));
+        meta.textContent = fileMeta(message, incoming);
         bubble.append(meta);
         bubble.addEventListener("contextmenu", (event) => this.fileMenu(event, message));
         bubble.addEventListener("click", (event) => {
@@ -1098,19 +1355,6 @@ export class DirectChat {
           reveal.dataset.action = "direct-reveal";
           reveal.dataset.id = message.id;
           actions.append(preview, reveal);
-          bubble.append(actions);
-        } else if (message.file_status === "transferring" || message.file_status === "paused") {
-          const actions = document.createElement("div");
-          actions.className = "file-actions";
-          const toggle = document.createElement("button");
-          toggle.className = "linkish";
-          const paused = message.file_status === "paused";
-          toggle.textContent = paused ? t("继续") : t("暂停");
-          toggle.addEventListener("click", (event) => {
-            event.stopPropagation();
-            void this.toggleTransfer(message.id, paused);
-          });
-          actions.append(toggle);
           bubble.append(actions);
         }
         column.append(bubble);
@@ -1170,6 +1414,10 @@ export class DirectChat {
     if (name) name.textContent = this.name;
     if (input) input.value = this.drafts.get(this.peer) ?? "";
     if (address) address.value = this.addressDrafts.get(this.peer) ?? this.address;
+    this.applyInfo();
+    const prefs = this.root.querySelector<HTMLElement>("#direct-info-prefs");
+    if (prefs && !prefs.childElementCount) this.paintInfo();
+    else this.paintInfoChecks();
     this.paintStaging();
     this.paintReplyBar();
     this.paint("bottom");
@@ -1297,7 +1545,7 @@ function formatSize(bytes: number | null): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-function fileMeta(message: DirectMessage, incoming: boolean, speed = 0): string {
+function fileMeta(message: DirectMessage, incoming: boolean): string {
   const size = formatSize(message.file_size);
   const percent = message.file_size
     ? Math.min(100, Math.round(((message.file_transferred ?? 0) / message.file_size) * 100))
@@ -1306,19 +1554,8 @@ function fileMeta(message: DirectMessage, incoming: boolean, speed = 0): string 
     switch (message.file_status) {
       case "completed":
         return incoming ? t("已接收") : t("已发送");
-      case "transferring": {
-        const bits = speed > 0 ? ` · ${formatSpeed(speed)}` : "";
-        const eta = remainingSeconds(message.file_transferred ?? 0, message.file_size ?? 0, speed);
-        const etaText =
-          eta >= 60
-            ? ` · ${t("剩余 {minutes} 分钟", { minutes: Math.ceil(eta / 60) })}`
-            : eta > 0
-              ? ` · ${t("剩余 {seconds} 秒", { seconds: Math.ceil(eta) })}`
-              : "";
-        return `${incoming ? t("接收中") : t("发送中")} ${percent}%${bits}${etaText}`;
-      }
-      case "paused":
-        return t("已暂停");
+      case "transferring":
+        return `${incoming ? t("接收中") : t("发送中")} ${percent}%`;
       case "failed":
         return `${incoming ? t("接收中断") : t("发送失败")}${message.file_error ? `：${message.file_error}` : t(" · 重新连接后可续传")}`;
       default:
