@@ -3146,6 +3146,27 @@ impl Store {
 
     /// Deletes the selected messages from one local conversation. Only local
     /// rows are removed; peers keep their own copies of the same messages.
+    /// Removes this device's copy of one direct conversation. The peer's own
+    /// store is untouched: no network traffic and no recall notice is sent.
+    /// Transfer rows are deleted first because they reference the messages.
+    pub fn clear_direct_history(&self, peer: &str) -> Result<usize> {
+        if !valid_fingerprint(peer) { return Err(rusqlite::Error::InvalidQuery); }
+        let verified: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')",
+            [peer], |row| row.get(0))?;
+        if !verified { return Ok(0); }
+        let tx = self.connection.unchecked_transaction()?;
+        let ids: Vec<String> = {
+            let mut statement = tx.prepare("SELECT id FROM direct_messages WHERE peer = ?1")?;
+            let rows = statement.query_map([peer], |row| row.get(0))?;
+            rows.collect::<Result<Vec<String>>>()?
+        };
+        tx.execute("DELETE FROM file_transfers WHERE peer = ?1", [peer])?;
+        tx.execute("DELETE FROM direct_messages WHERE peer = ?1", [peer])?;
+        tx.commit()?;
+        Ok(ids.len())
+    }
+
     pub fn delete_messages(&self, kind: &str, id: &str, ids: &[String]) -> Result<usize> {
         if ids.is_empty() || ids.len() > 1000 || ids.iter().any(|mid| mid.is_empty() || mid.len() > 128) {
             return Err(rusqlite::Error::InvalidQuery);
@@ -7646,6 +7667,38 @@ mod tests {
         let payload = serde_json::json!({ "message_id": "inflight-group" }).to_string();
         assert_eq!(store.receive_group_control(&me, &peer, "recall", &group_id, &payload, 200).unwrap(), IncomingResult::Inserted);
         assert!(!group_partial.exists(), "cancelled group download left an orphan .part");
+    }
+
+    #[test]
+    fn clearing_direct_history_is_peer_isolated_and_cleans_transfers() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        let other = "c".repeat(64);
+        for contact in [&peer, &other] {
+            store.add_candidate(contact, "P").unwrap();
+            store.confirm_candidate(contact).unwrap();
+        }
+        store.queue_direct(&me, &peer, "private to Bob", 1).unwrap();
+        store.queue_direct(&me, &other, "private to Carol", 2).unwrap();
+        let path = std::env::temp_dir().join(format!("qbird-clear-{}-{}.txt", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&path, b"hello").unwrap();
+        let hash = crate::files::sha256_file(&path).unwrap();
+        let file = store.queue_direct_file(&me, &peer, "clear.txt", 5, &hash, &path, 1).unwrap();
+        assert_eq!(store.file_transfer(&file.id).unwrap().unwrap().peer, peer);
+
+        assert_eq!(store.clear_direct_history(&peer).unwrap(), 2);
+        assert!(store.list_direct(&peer, 20, None).unwrap().is_empty());
+        assert!(store.file_transfer(&file.id).unwrap().is_none(), "related transfer rows must go too");
+        assert_eq!(store.list_direct(&other, 20, None).unwrap().len(), 1, "the other peer is untouched");
+        assert_eq!(store.clear_direct_history(&peer).unwrap(), 0, "clearing twice is a no-op");
+
+        // An unknown or unverified peer cannot delete anything and leaves data intact.
+        assert_eq!(store.clear_direct_history(&"d".repeat(64)).unwrap(), 0);
+        assert_eq!(store.clear_direct_history("short").unwrap_err(), rusqlite::Error::InvalidQuery);
+        assert_eq!(store.list_direct(&other, 20, None).unwrap().len(), 1);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
