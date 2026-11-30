@@ -2681,6 +2681,76 @@ pub fn v1_add_group_members(state: tauri::State<'_, AppState>, group_id: String,
     if added { Ok(()) } else { Err("只有群主和管理员可以邀请，且联系人须已确认、尚未在群中".into()) }
 }
 
+/// Recent messages offered by the inviter's own history, newest first. The
+/// panel renders at most twenty of them; selection is by message id.
+#[tauri::command]
+pub fn v1_group_history_preview(state: tauri::State<'_, AppState>, group_id: String, limit: u32) -> Result<Vec<crate::protocol::HistoryItem>, String> {
+    let limit = limit.clamp(1, crate::protocol::MAX_HISTORY_ITEMS as u32);
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    let messages = store.list_group_messages(&group_id, limit, None).map_err(|_| "无法读取聊天记录".to_owned())?;
+    Ok(messages.into_iter().map(|message| crate::protocol::HistoryItem {
+        id: message.id, sender: message.sender, sender_name: message.sender_name,
+        body: message.body, created_at: message.created_at, logical: message.logical,
+    }).collect())
+}
+
+/// Queue a copy of the checked history for every invited member. Nothing is
+/// written to the inviter's own conversation; targets must be active members.
+#[tauri::command]
+pub fn v1_sync_group_history(state: tauri::State<'_, AppState>, group_id: String,
+    members: Vec<String>, ids: Vec<String>, from_name: String) -> Result<(), String> {
+    let self_id = state.identity.fingerprint();
+    let now = unix_now()?;
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    match store.get_member_role(&group_id, &self_id).map_err(|_| "无法读取群身份".to_owned())?.as_deref() {
+        Some("owner") | Some("admin") => {}
+        _ => return Err("只有群主或管理员可以同步聊天记录".into()),
+    }
+    if from_name.is_empty() || from_name.len() > 128 || from_name.chars().any(char::is_control) {
+        return Err("无效的名字".into());
+    }
+    let wanted: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let messages = store.list_group_messages(&group_id, crate::protocol::MAX_HISTORY_ITEMS as u32, None)
+        .map_err(|_| "无法读取聊天记录".to_owned())?;
+    let selected: Vec<crate::protocol::HistoryItem> = messages.into_iter()
+        .filter(|message| wanted.contains(message.id.as_str()))
+        .map(|message| crate::protocol::HistoryItem {
+            id: message.id, sender: message.sender, sender_name: message.sender_name,
+            body: message.body, created_at: message.created_at, logical: message.logical,
+        }).collect();
+    let (items, truncated) = crate::protocol::trim_history_for_wire(selected);
+    if items.is_empty() { return Err("请先勾选要同步的消息".into()); }
+    let payload = serde_json::json!({
+        "from": self_id, "from_name": from_name, "synced_at": now,
+        "messages": items, "truncated": truncated,
+    }).to_string();
+    let mut queued = 0usize;
+    for member in members {
+        if member == self_id || member.is_empty() { continue; }
+        if !store.get_member_role(&group_id, &member).map_err(|_| "无法读取群成员".to_owned())?.is_some() { continue; }
+        store.queue_history_control(&group_id, &member, &payload, now)
+            .map_err(|_| "无法排队同步记录".to_owned())?;
+        queued += 1;
+    }
+    if queued == 0 { return Err("没有可接收的成员".into()); }
+    Ok(())
+}
+
+/// Banner shown to a recipient after a history handover, as a JSON string.
+#[tauri::command]
+pub fn v1_group_sync_banner(state: tauri::State<'_, AppState>, group_id: String) -> Result<Option<String>, String> {
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    store.group_sync_banner(&group_id).map_err(|_| "无法读取横幅".to_owned())
+}
+
+/// Dismisses the banner permanently for this group.
+#[tauri::command]
+pub fn v1_dismiss_group_sync_banner(state: tauri::State<'_, AppState>, group_id: String) -> Result<(), String> {
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    store.dismiss_group_sync_banner(&group_id).map_err(|_| "无法关闭横幅".to_owned())?;
+    Ok(())
+}
+
 /// Appoints or revokes an administrator; the owner is the only caller allowed.
 #[tauri::command]
 pub fn v1_set_group_admin(state: tauri::State<'_, AppState>, group_id: String, member: String, is_admin: bool) -> Result<(), String> {

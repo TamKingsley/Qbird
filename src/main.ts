@@ -3995,6 +3995,7 @@ app.addEventListener('click', (event) => {
     return;
   }
   if (action?.dataset.action === 'add-group-members') { void groupChat.addMembers(); return; }
+  if (action?.dataset.action === 'dismiss-sync-banner') { void groupChat.dismissSyncBanner(); return; }
   if (action?.dataset.action === 'remove-group-member' && action.dataset.member) { void groupChat.removeMember(action.dataset.member); return; }
   if (action?.dataset.action === 'create-group') { void createGroup(); return; }
   if (action?.dataset.action === 'install-plugin') { void installPlugin(); return; }

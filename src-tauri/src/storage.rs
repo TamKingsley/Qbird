@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 30;
+const SCHEMA_VERSION: i64 = 31;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -328,6 +328,9 @@ pub struct GroupMessage {
     pub file_error: Option<String>,
     /// Unix time when the sender withdrew this message; body is blank in that case.
     pub recalled_at: Option<i64>,
+    /// Fingerprint of the member who handed this message over as history.
+    /// Live messages leave this NULL and render exactly as before.
+    pub synced_from: Option<String>,
 }
 
 /// Which conversation a received file belongs to; direct and group files keep
@@ -1188,10 +1191,22 @@ impl Store {
         }
         if version < 30 {
             let transaction = connection.transaction()?;
+            // History handovers store who supplied each copied message next to
+            // the message itself. Live messages keep NULL, so nothing is re-tagged.
+            match transaction.execute_batch("ALTER TABLE group_messages ADD COLUMN synced_from TEXT") {
+                Ok(()) => {}
+                Err(error) if error.to_string().contains("duplicate column name") => {}
+                Err(error) => return Err(error),
+            }
+            transaction.execute_batch("PRAGMA user_version = 30;")?;
+            transaction.commit()?;
+        }
+        if version < 31 {
+            let transaction = connection.transaction()?;
             // Paused is a real transfer state now: the retry worker must skip it, so it
             // has to be part of the CHECK constraint. SQLite cannot alter a CHECK.
             transaction.execute_batch(
-                "CREATE TABLE file_transfers_v30 (
+                "CREATE TABLE file_transfers_v31 (
                     message_id TEXT PRIMARY KEY NOT NULL REFERENCES direct_messages(id),
                     peer TEXT NOT NULL CHECK(length(peer) = 64),
                     direction TEXT NOT NULL CHECK(direction IN ('incoming', 'outgoing')),
@@ -1203,12 +1218,12 @@ impl Store {
                     error TEXT,
                     updated_at INTEGER NOT NULL
                  );
-                 INSERT INTO file_transfers_v30(message_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at)
+                 INSERT INTO file_transfers_v31(message_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at)
                     SELECT message_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at FROM file_transfers;
                  DROP TABLE file_transfers;
-                 ALTER TABLE file_transfers_v30 RENAME TO file_transfers;
+                 ALTER TABLE file_transfers_v31 RENAME TO file_transfers;
                  CREATE INDEX IF NOT EXISTS file_transfers_by_peer ON file_transfers(peer, status);
-                 CREATE TABLE group_file_transfers_v30 (
+                 CREATE TABLE group_file_transfers_v31 (
                     message_id TEXT PRIMARY KEY NOT NULL,
                     group_id TEXT NOT NULL CHECK(length(group_id) = 32),
                     peer TEXT NOT NULL CHECK(length(peer) = 64),
@@ -1221,12 +1236,12 @@ impl Store {
                     error TEXT,
                     updated_at INTEGER NOT NULL
                  );
-                 INSERT INTO group_file_transfers_v30(message_id, group_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at)
+                 INSERT INTO group_file_transfers_v31(message_id, group_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at)
                     SELECT message_id, group_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at FROM group_file_transfers;
                  DROP TABLE group_file_transfers;
-                 ALTER TABLE group_file_transfers_v30 RENAME TO group_file_transfers;
+                 ALTER TABLE group_file_transfers_v31 RENAME TO group_file_transfers;
                  CREATE INDEX IF NOT EXISTS group_file_transfers_by_peer ON group_file_transfers(peer, status);
-                 PRAGMA user_version = 30;",
+                 PRAGMA user_version = 31;",
             )?;
             transaction.commit()?;
         }
@@ -3445,7 +3460,7 @@ impl Store {
             mentions: unique_mentions,
             kind: "text".into(), file_name: None, file_size: None, file_sha256: None,
             file_status: None, file_transferred: None, file_error: None,
-            recalled_at: None,
+            recalled_at: None, synced_from: None,
         })
     }
 
@@ -3459,7 +3474,7 @@ impl Store {
             "SELECT m.id, m.group_id, m.sender, COALESCE(c.display_name, substr(m.sender, 1, 8)), m.body, m.created_at, m.logical,
                 (SELECT count(*) FROM group_outbox o WHERE o.message_id = m.id AND o.status = 'pending'),
                 m.reply_to, m.reply_sender, m.reply_preview, m.mentions,
-                m.kind, m.file_name, m.file_size, m.file_sha256, f.status, f.transferred, f.error, m.recalled_at
+                m.kind, m.file_name, m.file_size, m.file_sha256, f.status, f.transferred, f.error, m.recalled_at, m.synced_from
              FROM group_messages m LEFT JOIN contacts c ON c.fingerprint = m.sender
              LEFT JOIN group_file_transfers f ON f.message_id = m.id
              WHERE m.group_id = ?1 AND (?2 IS NULL OR (m.logical, m.sender, m.id) < (?2, ?3, ?4))
@@ -3652,7 +3667,7 @@ impl Store {
         let mut statement = self.connection.prepare(
             "SELECT m.id, m.group_id, m.sender, COALESCE(c.display_name, substr(m.sender, 1, 8)), m.body, m.created_at, m.logical,
                 0, m.reply_to, m.reply_sender, m.reply_preview, m.mentions,
-                m.kind, m.file_name, m.file_size, m.file_sha256, f.status, f.transferred, f.error, m.recalled_at
+                m.kind, m.file_name, m.file_size, m.file_sha256, f.status, f.transferred, f.error, m.recalled_at, m.synced_from
              FROM group_messages m
              LEFT JOIN contacts c ON c.fingerprint = m.sender
              LEFT JOIN group_file_transfers f ON f.message_id = m.id
@@ -3789,7 +3804,7 @@ impl Store {
             reply_to: reply_to.map(str::to_owned), reply_sender, reply_preview, mentions: Vec::new(),
             kind: "file".into(), file_name: Some(clean), file_size: Some(size_i64), file_sha256: Some(sha256.into()),
             file_status: Some("pending".into()), file_transferred: Some(0), file_error: None,
-            recalled_at: None,
+            recalled_at: None, synced_from: None,
         })
     }
 
@@ -4892,6 +4907,102 @@ impl Store {
         Ok(true)
     }
 
+    /// Copies the inviter's own recent messages into the recipient's group
+    /// conversation. Message ids are the deduplication key, so repeating a
+    /// handover never creates a second copy. The banner is written only once
+    /// per group: dismissing it is permanent until the member leaves.
+    #[allow(clippy::too_many_arguments)]
+    pub fn receive_history_sync(&self, self_id: &str, peer: &str, group_id: &str,
+        from: &str, from_name: &str, synced_at: i64,
+        items: &[crate::protocol::HistoryItem], truncated: bool, now: i64) -> Result<IncomingResult> {
+        if !valid_fingerprint(self_id) || !valid_fingerprint(peer) || !valid_fingerprint(from)
+            || peer != from || !valid_group_id(group_id) || from_name.is_empty() || from_name.len() > 128
+            || synced_at <= 0 || synced_at > now + 60 || items.is_empty()
+            || items.len() > crate::protocol::MAX_HISTORY_ITEMS {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        for item in items {
+            if item.id.is_empty() || item.id.len() > 128
+                || !item.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || !valid_fingerprint(&item.sender) || item.sender_name.len() > 128
+                || item.body.is_empty() || item.body.len() > 32768
+                || item.created_at <= 0 || item.logical <= 0 || item.logical == i64::MAX {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let verified: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')",
+            [peer], |row| row.get(0))?;
+        if !verified { return Ok(IncomingResult::Unverified); }
+        let active = |member: &str| -> Result<bool> {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1)",
+                params![group_id, member], |row| row.get(0))
+        };
+        if !active(self_id)? || !active(peer)? { return Ok(IncomingResult::NotMember); }
+        let mut inserted = 0usize;
+        let mut first = i64::MAX;
+        let mut last = 0i64;
+        for item in items {
+            let known: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_messages WHERE id = ?1)
+                    OR EXISTS(SELECT 1 FROM local_messages WHERE id = ?1)
+                    OR EXISTS(SELECT 1 FROM direct_messages WHERE id = ?1)",
+                [&item.id], |row| row.get(0))?;
+            if known { continue; }
+            tx.execute(
+                "INSERT INTO group_messages(id, group_id, sender, body, created_at, logical, mentions, synced_from)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '[]', ?7)",
+                params![item.id, group_id, item.sender, item.body, item.created_at, item.logical, from])?;
+            // Keep the local clock ahead of copied rows so the next live message
+            // is ordered after them instead of colliding with their logical.
+            tx.execute("UPDATE logical_clock SET value = max(value, ?1) WHERE singleton = 1", [item.logical])?;
+            inserted += 1;
+            first = first.min(item.created_at);
+            last = last.max(item.created_at);
+        }
+        let dismissed: bool = tx.query_row(
+            "SELECT COALESCE((SELECT value FROM settings WHERE key = ?1), '') = '1'",
+            [format!("sync_banner_off:{group_id}")], |row| row.get(0))?;
+        if inserted > 0 && !dismissed {
+            let banner = serde_json::json!({
+                "from": from, "from_name": from_name, "synced_at": synced_at,
+                "first": first, "last": last, "count": inserted, "truncated": truncated,
+            }).to_string();
+            tx.execute(
+                "INSERT INTO settings(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![format!("sync_banner:{group_id}"), banner])?;
+        }
+        tx.commit()?;
+        Ok(if inserted > 0 { IncomingResult::Inserted } else { IncomingResult::Duplicate })
+    }
+
+    /// Queue one history handover for an active member.
+    pub fn queue_history_control(&self, group_id: &str, target: &str, payload: &str, now: i64) -> Result<bool> {
+        if !valid_group_id(group_id) || !valid_fingerprint(target) || payload.is_empty() || payload.len() > 65536 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(self.connection.execute(
+            "INSERT INTO group_control(id, group_id, target, kind, payload, status, created_at)
+             VALUES (lower(hex(randomblob(16))), ?1, ?2, 'history', ?3, 'pending', ?4)",
+            params![group_id, target, payload, now])? == 1)
+    }
+
+    /// The banner a recipient still has on screen for one group, if any.
+    pub fn group_sync_banner(&self, group_id: &str) -> Result<Option<String>> {
+        if !valid_group_id(group_id) { return Err(rusqlite::Error::InvalidQuery); }
+        self.get_setting(&format!("sync_banner:{group_id}"))
+    }
+
+    /// Hide the banner now and remember the choice: later handovers do not bring it back.
+    pub fn dismiss_group_sync_banner(&self, group_id: &str) -> Result<bool> {
+        if !valid_group_id(group_id) { return Err(rusqlite::Error::InvalidQuery); }
+        self.set_setting(&format!("sync_banner:{group_id}"), None)?;
+        self.set_setting(&format!("sync_banner_off:{group_id}"), Some("1"))
+    }
+
     pub fn receive_group_control(&self, self_id: &str, peer: &str, kind: &str, group_id: &str, payload: &str, now: i64) -> Result<IncomingResult> {
         if !valid_fingerprint(self_id) || !valid_fingerprint(peer) || !valid_group_id(group_id)
             || payload.is_empty() || payload.len() > 65536 {
@@ -4967,6 +5078,19 @@ impl Store {
                     params![self_id, group_id])?;
                 tx.commit()?;
                 Ok(IncomingResult::Inserted)
+            }
+            "history" => {
+                let value: serde_json::Value = serde_json::from_str(payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let from = value.get("from").and_then(|v| v.as_str()).ok_or(rusqlite::Error::InvalidQuery)?;
+                let from_name = value.get("from_name").and_then(|v| v.as_str()).ok_or(rusqlite::Error::InvalidQuery)?;
+                let synced_at = value.get("synced_at").and_then(|v| v.as_i64()).ok_or(rusqlite::Error::InvalidQuery)?;
+                let truncated = value.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false);
+                let raw = value.get("messages").and_then(|v| v.as_array()).ok_or(rusqlite::Error::InvalidQuery)?;
+                let items: Vec<crate::protocol::HistoryItem> = raw.iter()
+                    .map(|v| serde_json::from_value(v.clone()).map_err(|_| rusqlite::Error::InvalidQuery))
+                    .collect::<Result<Vec<_>>>()?;
+                self.receive_history_sync(self_id, peer, group_id, from, from_name, synced_at,
+                    &items, truncated, now)
             }
             "role" => {
                 let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
@@ -5222,7 +5346,7 @@ fn group_message_row(row: &rusqlite::Row<'_>) -> Result<GroupMessage> {
         mentions: parse_mentions(&row.get::<_, String>(11)?),
         kind: row.get(12)?, file_name: row.get(13)?, file_size: row.get(14)?, file_sha256: row.get(15)?,
         file_status: row.get(16)?, file_transferred: row.get(17)?, file_error: row.get(18)?,
-        recalled_at: row.get(19)?,
+        recalled_at: row.get(19)?, synced_from: row.get(20)?,
     })
 }
 
@@ -6162,6 +6286,81 @@ mod tests {
         assert!(store.set_group_admin(&group.id, &owner, &alice, false, 11).unwrap());
         assert!(!store.add_group_member(&group.id, &alice, &bob, 12).unwrap());
         assert_eq!(store.get_member_role(&group.id, &alice).unwrap().as_deref(), Some("member"));
+    }
+
+    #[test]
+    fn v30_history_sync_dedupes_and_banner_stays_dismissed() {
+        let store = memory_store();
+        let owner = "b".repeat(64);
+        let other = "c".repeat(64);
+        for peer in [&owner, &other] {
+            store.add_candidate(peer, "P").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        let group = store.create_group(&owner, "Team", &[other.clone()], 1).unwrap();
+        let item = |id: &str, body: &str| crate::protocol::HistoryItem {
+            id: id.into(), sender: owner.clone(), sender_name: "陈默".into(),
+            body: body.into(), created_at: 100, logical: 5,
+        };
+        let batch = vec![item("sync-a", "周五三点评审"), item("sync-b", "材料已上传")];
+
+        assert_eq!(store.receive_history_sync(&other, &owner, &group.id, &owner, "陈默", 200,
+            &batch, false, 210).unwrap(), IncomingResult::Inserted);
+        let rows = store.list_group_messages(&group.id, 20, None).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.synced_from.as_deref() == Some(owner.as_str())));
+        // Original logical/created_at survive the copy.
+        assert!(rows.iter().all(|row| row.logical == 5 && row.created_at == 100));
+
+        // Repeating the handover inserts nothing, even with a fresh banner time.
+        assert_eq!(store.receive_history_sync(&other, &owner, &group.id, &owner, "陈默", 300,
+            &batch, false, 310).unwrap(), IncomingResult::Duplicate);
+        assert_eq!(store.list_group_messages(&group.id, 20, None).unwrap().len(), 2);
+
+        let banner = store.group_sync_banner(&group.id).unwrap().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&banner).unwrap();
+        assert_eq!(value["from_name"], "陈默");
+        assert_eq!(value["first"], 100);
+        assert_eq!(value["last"], 100);
+        assert_eq!(value["count"], 2);
+
+        // Dismissal is permanent: a later handover may add rows but no banner.
+        assert!(store.dismiss_group_sync_banner(&group.id).unwrap());
+        let later = vec![item("sync-c", "新消息")];
+        assert_eq!(store.receive_history_sync(&other, &owner, &group.id, &owner, "陈默", 400,
+            &later, true, 410).unwrap(), IncomingResult::Inserted);
+        assert_eq!(store.list_group_messages(&group.id, 20, None).unwrap().len(), 3);
+        assert!(store.group_sync_banner(&group.id).unwrap().is_none());
+
+        // A forged sender cannot pass its own fingerprint off as the inviter.
+        let forged = store.receive_history_sync(&other, &owner, &group.id, &other, "冒充", 500,
+            &later, false, 510).unwrap_err();
+        assert_eq!(forged.to_string(), rusqlite::Error::InvalidQuery.to_string());
+    }
+
+    #[test]
+    fn v30_trim_history_for_wire_keeps_valid_utf8_and_flags_loss() {
+        let item = |id: &str, body: String| crate::protocol::HistoryItem {
+            id: id.into(), sender: "c".repeat(64), sender_name: "林小满".into(),
+            body, created_at: 10, logical: 1,
+        };
+        let overlong = format!("{}{}", "a".repeat(32768), "结尾");
+        let (kept, truncated) = crate::protocol::trim_history_for_wire(vec![
+            item("one", overlong), item("two", "短消息".into()),
+        ]);
+        assert!(truncated);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].body.len(), 32768);
+        assert!(kept[0].body.is_char_boundary(32768));
+        assert!(!kept[0].body.contains("结尾"));
+
+        // Twenty small messages fit; one more than the byte budget does not.
+        let crowd: Vec<crate::protocol::HistoryItem> = (0..20)
+            .map(|i| item(&format!("m{i}"), "x".repeat(4000))).collect();
+        let (kept, truncated) = crate::protocol::trim_history_for_wire(crowd);
+        assert!(truncated);
+        assert!(kept.len() < 20);
+        assert!(kept.len() > 0);
     }
 
     #[test]
