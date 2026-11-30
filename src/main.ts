@@ -419,6 +419,7 @@ function openChatMenu(button: HTMLElement, event: MouseEvent): void {
   const items: ContextItem[] = [
     { label: t('聊天记录'), run: () => { void openRecordsWindow(kind); } },
     ...(kind === 'group' ? [
+      { label: t('群设置'), run: () => { groupChat.openSettings(); } },
       { label: t('搜索聊天记录'), run: () => { groupChat.toggleSearch(); } },
       { label: t('群公告'), run: () => { groupChat.toggleNoticeEditor(); } },
       { label: groupChat.sideVisible ? t('隐藏群信息') : t('显示群信息'), run: () => { groupChat.toggleSide(); } },
@@ -3996,6 +3997,9 @@ app.addEventListener('click', (event) => {
   }
   if (action?.dataset.action === 'add-group-members') { void groupChat.addMembers(); return; }
   if (action?.dataset.action === 'dismiss-sync-banner') { void groupChat.dismissSyncBanner(); return; }
+  if (action?.dataset.action === 'group-settings-search') { groupChat.toggleSearch(); return; }
+  if (action?.dataset.action === 'group-settings-clear') { void groupChat.clearHistory(); return; }
+  if (action?.dataset.action === 'group-settings-exit') { void groupChat.leave(); return; }
   if (action?.dataset.action === 'remove-group-member' && action.dataset.member) { void groupChat.removeMember(action.dataset.member); return; }
   if (action?.dataset.action === 'create-group') { void createGroup(); return; }
   if (action?.dataset.action === 'install-plugin') { void installPlugin(); return; }

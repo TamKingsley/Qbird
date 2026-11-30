@@ -7,7 +7,7 @@ import { recallItems, showContextMenu, type ContextItem } from './context_menu';
 import { workspace, type LoadedTab } from './workspace';
 import { linkifiedText } from './linkify';
 import { t, trError } from './i18n';
-import { formatStamp, readUiPref, writeUiPref } from './chat_prefs';
+import { formatStamp, readUiPref, writeUiPref, readShowGroupNames, writeShowGroupNames, readGroupAlias, writeGroupAlias, readGroupRemark, writeGroupRemark } from './chat_prefs';
 import { clampSideWidth, parseSidePanel, serializeSidePanel, SIDE_PANEL_DEFAULT_WIDTH } from './side_panel';
 import { loadUntilFound } from './search_navigation';
 import { groupedMessage, invalidatePeerAvatars, messageAvatar } from './message_avatar';
@@ -86,7 +86,11 @@ export class GroupChat {
   private generation = 0;
   private drafts = new Map<string, string>();
   private refreshBefore: Cursor | null = null;
-  private hideNames = false;
+  private showGroupNames = true;
+  private groupAlias = '';
+  private groupRemark = '';
+  private muted = false;
+  private pinned = false;
   private quoted: Quoted | null = null;
   private mentionQuery: string | null = null;
   private mentioned = new Map<string, string>();
@@ -126,6 +130,12 @@ export class GroupChat {
         if (list) this.renderPickRows(list, this.pickInGroup());
         return;
       }
+      if (target?.id === 'group-alias' || target?.id === 'group-remark') {
+        const value = (target as HTMLInputElement).value;
+        if (target.id === 'group-alias') { this.groupAlias = value; void writeGroupAlias(this.groupId, value); }
+        else { this.groupRemark = value; void writeGroupRemark(this.groupId, value); }
+        return;
+      }
       if (target?.id === 'group-sync-limit') {
         this.syncLimit = Number((target as HTMLSelectElement).value) || 10;
         this.historyPicked = new Set(this.historyPreview.slice(0, this.syncLimit).map(item => item.id));
@@ -143,6 +153,9 @@ export class GroupChat {
     this.root.addEventListener('change', (event) => {
       const target = event.target as HTMLInputElement | null;
       if (!target) return;
+      if (target.id === 'group-setting-names') { void this.setShowGroupNames(target.checked); return; }
+      if (target.id === 'group-setting-muted') { void this.setMuted(target.checked); return; }
+      if (target.id === 'group-setting-pinned') { void this.setPinned(target.checked); return; }
       if (target.id === 'group-sync-toggle') {
         this.syncEnabled = target.checked;
         const details = this.root.querySelector<HTMLDetailsElement>('.group-history-pick');
@@ -234,6 +247,33 @@ export class GroupChat {
             <input class="side-search" id="group-member-filter" type="search" maxlength="64" placeholder="${t('搜索成员')}" aria-label="${t('搜索成员')}" value="${escapeHtml(this.memberFilter)}">
             <div class="group-members" id="group-members"></div>
           </section>
+          <section class="side-card group-settings" id="group-settings">
+            <div class="side-section-head"><span>${t('群设置')}</span></div>
+            <div class="settings-block">
+              <div class="side-section-head"><span>${t('群资料')}</span></div>
+              <p class="setting-line"><span>${t('群名称')}</span><strong id="group-setting-name"></strong></p>
+              <p class="setting-line"><span>${t('群公告')}</span><button class="linkish" data-action="group-notice-edit">${t('编辑')}</button></p>
+              <label class="setting-line" for="group-alias"><span>${t('我的群昵称')}<small>${t('仅本机')}</small></span><input id="group-alias" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
+              <label class="setting-line" for="group-remark"><span>${t('群备注')}<small>${t('仅本机')}</small></span><input id="group-remark" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
+            </div>
+            <div class="settings-block">
+              <div class="side-section-head"><span>${t('偏好')}</span></div>
+              <p><label><input id="group-setting-muted" type="checkbox"> ${t('消息免打扰')}</label></p>
+              <p><label><input id="group-setting-pinned" type="checkbox"> ${t('置顶会话')}</label></p>
+              <p><label><input id="group-setting-names" type="checkbox"> ${t('显示成员昵称')}</label></p>
+            </div>
+            <div class="settings-block">
+              <div class="side-section-head"><span>${t('操作')}</span></div>
+              <div class="setting-actions">
+                <button class="outline" data-action="group-settings-search">${t('搜索聊天记录')}</button>
+                <button class="outline" data-action="group-settings-clear">${t('清空聊天记录')}</button>
+                <button class="outline danger" data-action="group-settings-exit">${this.isOwner ? t('解散群聊') : t('退出群聊')}</button>
+                <button class="outline" disabled>${t('群二维码')}</button>
+                <button class="outline" disabled>${t('保存到通讯录')}</button>
+              </div>
+              <small class="setting-hint">${t('即将推出')}</small>
+            </div>
+          </section>
         </div>
       </aside>
     </section>`;
@@ -281,6 +321,7 @@ export class GroupChat {
     await this.loadSidePrefs();
     await Promise.all([this.load(false, true), this.loadMembers(), this.loadAvatar(), this.loadOffers()]);
     void this.loadNotice(); void this.loadHistoryPreview(); void this.loadSyncBanner();
+    void this.loadLocalNotes(); void this.loadGroupFlags();
   }
 
   async load(older = false, initial = false): Promise<void> {
@@ -748,7 +789,93 @@ export class GroupChat {
     const prefs = parseSidePanel(await readUiPref(GROUP_SIDE_PREF));
     this.sideOpen = prefs.open;
     this.sideWidth = prefs.width;
+    this.showGroupNames = await readShowGroupNames();
     this.applySide();
+    this.paintSettings();
+  }
+
+  /// Alias and remark are device-only; two members can set different notes.
+  private async loadLocalNotes(): Promise<void> {
+    const groupId = this.groupId, generation = this.generation;
+    if (!groupId) return;
+    const [alias, remark] = await Promise.all([readGroupAlias(groupId), readGroupRemark(groupId)]);
+    if (generation !== this.generation) return;
+    this.groupAlias = alias; this.groupRemark = remark;
+    this.paintSettings();
+  }
+
+  /// Mute and pin live on the conversation row. Read them on open so the two
+  /// surfaces never disagree, and refresh after either surface writes.
+  private async loadGroupFlags(): Promise<void> {
+    const groupId = this.groupId, generation = this.generation;
+    if (!isTauri() || !groupId) return;
+    try {
+      const list = await invoke<{ id: string; kind: string; muted: boolean; pinned: boolean }[]>('v1_list_conversations');
+      const row = list.find(item => item.kind === 'group' && item.id === groupId);
+      if (generation !== this.generation || !row) return;
+      this.muted = row.muted; this.pinned = row.pinned;
+      this.paintSettings();
+    } catch { /* leave the last known state on screen */ }
+  }
+
+  private paintSettings(): void {
+    const name = this.root.querySelector<HTMLElement>('#group-setting-name');
+    if (name) name.textContent = this.name;
+    for (const [id, value] of [['group-alias', this.groupAlias], ['group-remark', this.groupRemark]] as const) {
+      const input = this.root.querySelector<HTMLInputElement>(`#${id}`);
+      if (input && document.activeElement !== input) input.value = value;
+    }
+    const names = this.root.querySelector<HTMLInputElement>('#group-setting-names');
+    if (names) names.checked = this.showGroupNames;
+    const muted = this.root.querySelector<HTMLInputElement>('#group-setting-muted');
+    if (muted) muted.checked = this.muted;
+    const pinned = this.root.querySelector<HTMLInputElement>('#group-setting-pinned');
+    if (pinned) pinned.checked = this.pinned;
+  }
+
+  async setShowGroupNames(value: boolean): Promise<void> {
+    this.showGroupNames = value;
+    const list = this.root.querySelector<HTMLElement>('#group-messages');
+    if (list) list.classList.toggle('messages-hide-names', !value);
+    this.paintSettings();
+    await writeShowGroupNames(value);
+  }
+
+  private async setMuted(value: boolean): Promise<void> {
+    if (!this.groupId) return;
+    try {
+      await invoke('v1_set_conversation_muted', { kind: 'group', id: this.groupId, muted: value });
+      this.muted = value; this.paintSettings(); this.onChange();
+    } catch (error) { this.notify(trError(error, t('无法更新消息提醒'))); }
+  }
+
+  private async setPinned(value: boolean): Promise<void> {
+    if (!this.groupId) return;
+    try {
+      await invoke('v1_set_conversation_pinned', { kind: 'group', id: this.groupId, pinned: value });
+      this.pinned = value; this.paintSettings(); this.onChange();
+    } catch (error) { this.notify(trError(error, t('无法更新置顶'))); }
+  }
+
+  /// The ⋯ entry opens the full sidebar and scrolls to the settings card.
+  openSettings(): void {
+    if (!this.sideOpen) this.toggleSide();
+    this.root.querySelector<HTMLElement>('#group-settings')?.scrollIntoView({ block: 'nearest' });
+    this.paintSettings();
+  }
+
+  /// Deletes only this device's copy; the backend also removes downloaded files.
+  async clearHistory(): Promise<void> {
+    if (!this.groupId || !window.confirm(t('确定清空本机的群聊记录吗？已下载的群文件也会被删除。'))) return;
+    const groupId = this.groupId, generation = this.generation;
+    try {
+      await invoke('v1_delete_group_history', { groupId });
+      if (generation !== this.generation) return;
+      this.messages = []; this.hasOlder = false; this.refreshBefore = null;
+      this.batches.clear();
+      this.renderedBatches.clear(); this.offers = [];
+      this.paint('bottom'); this.onChange();
+    } catch (error) { this.notify(trError(error, t('无法清空聊天记录'))); }
   }
 
   toggleNoticeEditor(): void { this.noticeOpen = !this.noticeOpen; this.paintNotice(); }
@@ -1392,8 +1519,7 @@ export class GroupChat {
       const avatar = messageAvatar(incoming ? message.sender : 'self', senderName);
       avatar.title = t('双击头像显示或隐藏群成员昵称');
       avatar.addEventListener('dblclick', () => {
-        this.hideNames = !this.hideNames;
-        list.classList.toggle('messages-hide-names', this.hideNames);
+        void this.setShowGroupNames(!this.showGroupNames);
       });
       const column = document.createElement('div'); column.className = 'message-column';
       if (message.recalled_at) {
@@ -1528,7 +1654,7 @@ export class GroupChat {
       row.append(avatar, column); list.append(row);
       previous = message;
     }
-    list.classList.toggle('messages-hide-names', this.hideNames);
+    list.classList.toggle('messages-hide-names', !this.showGroupNames);
     older.hidden = !this.hasOlder;
     if (mode === 'bottom' || (mode === 'auto' && atBottom)) history.scrollTop = history.scrollHeight;
     else {
@@ -1580,6 +1706,7 @@ export class GroupChat {
     this.paintSubtitle();
     this.paintMembers();
     this.applySide();
+    this.paintSettings();
     this.paintSyncBanner();
     void this.loadSyncBanner();
   }
@@ -1598,6 +1725,7 @@ export class GroupChat {
     this.paintSearchMembers();
     this.paintSearch();
     this.applySide();
+    this.paintSettings();
     this.paintSyncBanner();
     this.paint('bottom');
   }

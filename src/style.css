@@ -1426,3 +1426,15 @@ body.ws-open .shell{padding-right:var(--ws-width,420px)}
 .sync-banner-text span { color: var(--text-2); overflow-wrap: anywhere; }
 .sync-banner-close { flex: none; padding: 2px 10px; }
 .message-sync-source { display: block; color: var(--text-3); font-size: 11px; }
+
+.group-settings .settings-block { padding: 8px 0; border-top: 1px solid var(--line); }
+.group-settings .settings-block:first-of-type { border-top: 0; }
+.group-settings .setting-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: 12px; color: var(--text-2); }
+.group-settings .setting-line small { display: block; font-size: 10px; color: var(--text-3); }
+.group-settings .setting-line input[type="text"] { width: 120px; max-width: 55%; padding: 4px 8px; border: 1px solid var(--line-input); border-radius: 6px; background: var(--surface); }
+.group-settings .settings-block p { margin: 4px 0; font-size: 12px; color: var(--text-2); }
+.group-settings .settings-block label input[type="checkbox"] { margin-right: 6px; }
+.setting-actions { display: grid; gap: 6px; }
+.setting-actions .outline { width: 100%; margin-top: 0; padding: 5px 10px; font-size: 12px; }
+.setting-actions .outline:disabled { opacity: .45; cursor: not-allowed; }
+.setting-hint { display: block; margin-top: 6px; color: var(--text-3); font-size: 11px; }
