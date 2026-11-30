@@ -2632,6 +2632,22 @@ pub fn v1_dissolve_group(state: tauri::State<'_, AppState>, group_id: String) ->
 }
 
 /// Clears only this device's copy of a verified contact's conversation.
+#[derive(Debug, serde::Serialize)]
+pub struct SharedGroup {
+    pub id: String,
+    pub name: String,
+}
+
+/// Active groups shared with a verified contact, for the contact card.
+#[tauri::command]
+pub fn v1_shared_groups(state: tauri::State<'_, AppState>, peer: String) -> Result<Vec<SharedGroup>, String> {
+    let self_id = state.identity.fingerprint();
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .shared_groups(&self_id, &peer)
+        .map(|groups| groups.into_iter().map(|(id, name)| SharedGroup { id, name }).collect())
+        .map_err(|_| "无法读取共同群".to_owned())
+}
+
 #[tauri::command]
 pub fn v1_clear_direct_history(state: tauri::State<'_, AppState>, peer: String) -> Result<u32, String> {
     state.store.lock().map_err(|_| "本地存储不可用".to_owned())?

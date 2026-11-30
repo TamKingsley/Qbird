@@ -146,6 +146,14 @@ export class DirectChat {
     </section>`;
   }
 
+  /// A saved remark changes the name in every surface without reopening chat.
+  setContactName(name: string): void {
+    this.name = name;
+    const header = this.root.querySelector<HTMLElement>("#direct-name");
+    if (header) header.textContent = name;
+    this.paintInfoChecks();
+  }
+
   private displayName(): string {
     return this.name || this.peer.slice(0, 8);
   }
@@ -235,7 +243,7 @@ export class DirectChat {
   }
 
   /// Full rebuild only on conversation switch; ticks are updated in place.
-  private paintInfo(): void {
+  paintInfo(): void {
     const name = this.root.querySelector<HTMLElement>("#direct-info-name");
     if (name) name.textContent = this.displayName();
     const host = this.root.querySelector<HTMLElement>("#direct-info-avatar");
