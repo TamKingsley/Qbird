@@ -1,24 +1,27 @@
-import "./style.css";
-import { formatStamp, loadChatDisplay, setShowSeconds, getShowSeconds } from "./chat_prefs";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { listen } from "@tauri-apps/api/event";
-import { version as appVersion } from "../package.json";
-import { DirectChat } from "./direct_chat";
-import { GroupChat } from "./group_chat";
-import { groupedMessage, messageAvatar } from "./message_avatar";
-import { composerTools, toolIcon } from "./ui_icons";
-import { showClosePrompt } from "./close_prompt";
-import { cropAvatarInteractively } from "./avatar_crop";
-import { workspace } from "./workspace";
-import { linkifiedText } from "./linkify";
-import { recallItems, showContextMenu, type ContextItem } from "./context_menu";
-import { t, trError, getLang, setLang, syncLangToBackend, LANG_LABEL, type Lang } from "./i18n";
-import { loadUntilFound } from "./search_navigation";
-import { moreMenuHtml } from "./more_menu";
-import { caretTextBefore, editorText } from "./mixed_content";
+import './style.css';
+import './profile_card.css';
+import { openProfileCard } from './profile_card';
+import { formatStamp, loadChatDisplay, setShowSeconds, getShowSeconds } from './chat_prefs';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { listen } from '@tauri-apps/api/event';
+import { version as appVersion } from '../package.json';
+import { DirectChat } from './direct_chat';
+import { GroupChat } from './group_chat';
+import { confirmGroupExit, groupExitCommand } from './group_exit';
+import { groupedMessage, messageAvatar } from './message_avatar';
+import { composerTools, toolIcon } from './ui_icons';
+import { caretTextBefore, editorText } from './mixed_content';
+import { showClosePrompt } from './close_prompt';
+import { cropAvatarInteractively } from './avatar_crop';
+import { workspace } from './workspace';
+import { linkifiedText } from './linkify';
+import { recallItems, showContextMenu, type ContextItem } from './context_menu';
+import { t, trError, getLang, setLang, syncLangToBackend, LANG_LABEL, type Lang } from './i18n';
+import { loadUntilFound } from './search_navigation';
+import { moreMenuHtml } from './more_menu';
 
 type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile";
 const root = document.querySelector<HTMLDivElement>("#app");
@@ -151,16 +154,14 @@ let outgoingRequests: ContactRequest[] = [];
 let dissolvedGroups: DissolvedGroup[] = [];
 let requestNotice = "";
 let lanVisible = true;
-let contactRequestMode: "ask" | "auto" = "ask";
-let privacyNotice = "";
-type NoticeMode = "popup" | "tray" | "off";
-let noticeSettings: { mode: NoticeMode; raise_window: boolean; preview: boolean } = {
-  mode: "popup",
-  raise_window: false,
-  preview: true,
-};
-let noticeNotice = "";
-let invitesNotice = "";
+let contactRequestMode: 'ask' | 'auto' = 'ask';
+let privacyNotice = '';
+type NoticeMode = 'popup' | 'tray' | 'off';
+type DmAlert = 'standard' | 'raise';
+type NoticeSettings = { mode: NoticeMode; raise_window: boolean; preview: boolean; dm_alert: DmAlert };
+let noticeSettings: NoticeSettings = { mode: 'popup', raise_window: false, preview: true, dm_alert: 'standard' };
+let noticeNotice = '';
+let invitesNotice = '';
 let autoJoinGroups = false;
 let autoAcceptContacts = true;
 let contactSyncNotice = "";
@@ -290,25 +291,9 @@ let onboardingDraft = { nickname: "", username: "", email: "", recvDir: "" };
 let qbirdId = "";
 let contactNotice = "";
 /// Browser-only visual check of the first-run flow (`?demo=1`); desktop builds ignore it.
-const demoMode = !isTauri() && new URLSearchParams(location.search).get("demo") === "1";
-type Conversation = {
-  id: string;
-  last_body: string;
-  last_logical: number;
-  kind: string;
-  unread: number;
-  muted: boolean;
-};
-type Group = {
-  id: string;
-  name: string;
-  owner: string;
-  member_count: number;
-  hidden: boolean;
-  is_owner: boolean;
-  last_body: string;
-  last_logical: number;
-};
+const demoMode = !isTauri() && new URLSearchParams(location.search).get('demo') === '1';
+type Conversation = { id: string; last_body: string; last_logical: number; kind: string; unread: number; muted: boolean; pinned: boolean };
+type Group = { id: string; name: string; owner: string; member_count: number; hidden: boolean; is_owner: boolean; last_body: string; last_logical: number };
 let groups: Group[] = [];
 /// Fixtures so the message list can be reviewed in a browser without the desktop shell.
 const demoContacts: Contact[] = [
@@ -342,30 +327,9 @@ const demoGroupList: Group[] = [
   },
 ];
 const demoConversationList: Conversation[] = [
-  {
-    id: "self",
-    last_body: t("记一下：周三交周报"),
-    last_logical: 40,
-    kind: "self",
-    unread: 0,
-    muted: true,
-  },
-  {
-    id: "a".repeat(64),
-    last_body: t("晚点把接口文档发你"),
-    last_logical: 35,
-    kind: "direct",
-    unread: 3,
-    muted: false,
-  },
-  {
-    id: "d".repeat(32),
-    last_body: t("周隐：明天十点评审"),
-    last_logical: 30,
-    kind: "group",
-    unread: 12,
-    muted: true,
-  },
+  { id: 'self', last_body: t('记一下：周三交周报'), last_logical: 40, kind: 'self', unread: 0, muted: true, pinned: false },
+  { id: 'a'.repeat(64), last_body: t('晚点把接口文档发你'), last_logical: 35, kind: 'direct', unread: 3, muted: false, pinned: false },
+  { id: 'd'.repeat(32), last_body: t('周隐：明天十点评审'), last_logical: 30, kind: 'group', unread: 12, muted: true, pinned: false },
 ];
 type LocalMessage = {
   id: string;
@@ -648,13 +612,12 @@ function conversationMenu(event: MouseEvent, conversation: Conversation, label: 
       void setConversationMuted(conversation);
     },
   });
-  if (conversation.kind !== "self") {
-    items.push({
-      label: t("查看聊天记录"),
-      run: () => {
-        void openRecordsWindow(conversation.kind as "direct" | "group", conversation.id);
-      },
-    });
+  items.push({
+    label: conversation.pinned ? t('取消置顶') : t('置顶会话'),
+    run: () => { void setConversationPinned(conversation); },
+  });
+  if (conversation.kind !== 'self') {
+    items.push({ label: t('查看聊天记录'), run: () => { void openRecordsWindow(conversation.kind as 'direct' | 'group', conversation.id); } });
   }
   items.push({
     label: t("不显示该会话"),
@@ -678,6 +641,14 @@ async function setConversationMuted(conversation: Conversation): Promise<void> {
   } catch (error) {
     workspace.notify(displayError(error));
   }
+}
+
+async function setConversationPinned(conversation: Conversation): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke('v1_set_conversation_pinned', { kind: conversation.kind, id: conversation.id, pinned: !conversation.pinned });
+    await refreshConversations();
+  } catch (error) { workspace.notify(displayError(error)); }
 }
 
 async function setConversationUnread(conversation: Conversation): Promise<void> {
@@ -724,31 +695,23 @@ async function hideConversation(conversation: Conversation, label: string): Prom
 function openChatMenu(button: HTMLElement, event: MouseEvent): void {
   const kind = button.dataset.kind as "self" | "direct" | "group";
   const items: ContextItem[] = [
-    {
-      label: t("聊天记录"),
-      run: () => {
-        void openRecordsWindow(kind);
-      },
-    },
-    ...(kind === "group"
-      ? [
-          {
-            label: t("群公告"),
-            run: () => {
-              groupChat.toggleNoticeEditor();
-            },
-          },
-        ]
-      : []),
-    {
-      label: t("不显示此会话"),
-      danger: true,
-      run: () => {
-        if (kind === "direct") void direct.hide();
-        else if (kind === "group") void groupChat.hide();
-        else void hideSelf();
-      },
-    },
+    { label: t('聊天记录'), run: () => { void openRecordsWindow(kind); } },
+    ...(kind === 'group' ? [
+      { label: t('群设置'), run: () => { groupChat.openSettings(); } },
+      { label: t('搜索聊天记录'), run: () => { groupChat.toggleSearch(); } },
+      { label: t('群公告'), run: () => { groupChat.toggleNoticeEditor(); } },
+      { label: groupChat.sideVisible ? t('隐藏群信息') : t('显示群信息'), run: () => { groupChat.toggleSide(); } },
+      ...(groupChat.isGroupOwner ? [
+        { label: t('群头像'), run: () => { void chooseGroupAvatar(); } },
+        { label: t('移除群头像'), run: () => { void clearGroupAvatar(); } },
+      ] : []),
+      { label: groupChat.isGroupOwner ? t('解散群聊') : t('退出群聊'), danger: true, run: () => { void groupChat.leave(); } },
+    ] : []),
+    { label: t('不显示此会话'), danger: true, run: () => {
+      if (kind === 'direct') void direct.hide();
+      else if (kind === 'group') void groupChat.hide();
+      else void hideSelf();
+    } },
   ];
   showContextMenu(event, items);
 }
@@ -817,16 +780,13 @@ async function refreshConversations(): Promise<void> {
       if (conversation.kind === "group") {
         const group = groups.find((item) => item.id === conversation.id);
         if (!group) continue;
-        const button = document.createElement("button");
-        button.className = `conversation-row${groupChat.groupId === conversation.id ? " selected" : ""}`;
-        button.dataset.action = "open-group";
-        button.dataset.group = group.id;
-        button.dataset.name = group.name;
-        const name = document.createElement("strong");
-        name.textContent = group.name;
-        const preview = document.createElement("span");
-        preview.textContent = conversation.last_body || `${group.member_count} 位成员`;
-        if (conversation.muted) button.classList.add("muted");
+        const button = document.createElement('button');
+        button.className = `conversation-row${groupChat.groupId === conversation.id ? ' selected' : ''}`;
+        button.dataset.action = 'open-group'; button.dataset.group = group.id; button.dataset.name = group.name;
+        const name = document.createElement('strong'); name.textContent = group.name;
+        const preview = document.createElement('span'); preview.textContent = conversation.last_body || `${group.member_count} 位成员`;
+        if (conversation.muted) button.classList.add('muted');
+        if (conversation.pinned) button.classList.add('pinned');
         button.append(name, preview);
         if (conversation.muted) preview.prepend(muteMark());
         appendUnread(button, conversation.unread, conversation.muted);
@@ -836,29 +796,21 @@ async function refreshConversations(): Promise<void> {
         list.append(button);
         continue;
       }
-      const contact = contacts.find(
-        (item) => item.fingerprint === conversation.id && item.trust_state === "verified",
-      );
-      if (conversation.id !== "self" && !contact) continue;
-      const button = document.createElement("button");
-      button.className = `conversation-row${conversation.id === "self" ? (selfOpen ? " selected" : "") : direct.peer === conversation.id ? " selected" : ""}`;
-      button.dataset.action = conversation.id === "self" ? "open-self" : "open-direct";
-      if (conversation.muted) button.classList.add("muted");
-      if (contact) {
-        button.dataset.peer = contact.fingerprint;
-        button.dataset.name = contact.display_name;
-      }
-      const name = document.createElement("strong");
-      name.textContent = contact?.display_name ?? t("自己");
-      const preview = document.createElement("span");
-      preview.textContent = conversation.last_body;
+      const contact = contacts.find(item => item.fingerprint === conversation.id && item.trust_state === 'verified');
+      if (conversation.id !== 'self' && !contact) continue;
+      const button = document.createElement('button');
+      button.className = `conversation-row${conversation.id === 'self' ? (selfOpen ? ' selected' : '') : (direct.peer === conversation.id ? ' selected' : '')}`;
+      button.dataset.action = conversation.id === 'self' ? 'open-self' : 'open-direct';
+      if (conversation.muted) button.classList.add('muted');
+      if (conversation.pinned) button.classList.add('pinned');
+      const contactName = contact?.remark || contact?.display_name || t('自己');
+      if (contact) { button.dataset.peer = contact.fingerprint; button.dataset.name = contactName; }
+      const name = document.createElement('strong'); name.textContent = contactName;
+      const preview = document.createElement('span'); preview.textContent = conversation.last_body;
       button.append(name, preview);
       if (conversation.muted) preview.prepend(muteMark());
       appendUnread(button, conversation.unread, conversation.muted);
-      const label = contact?.display_name ?? t("自己");
-      button.addEventListener("contextmenu", (event) =>
-        conversationMenu(event, conversation, label),
-      );
+      button.addEventListener('contextmenu', (event) => conversationMenu(event, conversation, contactName));
       list.append(button);
     }
   } catch {
@@ -1640,9 +1592,9 @@ const SETTINGS_TABS: { id: SettingsTab; label: () => string }[] = [
 function settingsView(): string {
   const tab = SETTINGS_TABS.find((item) => item.id === settingsTab) ?? SETTINGS_TABS[0];
   return `<section class="card settings-card">
-    <span class="eyebrow">${t("settings.eyebrow")}</span><h2>${tab.label()}</h2>
-    ${settingsTab === "privacy" ? privacySettingsHtml() : settingsTab === "backup" ? backupSettingsHtml() : settingsTab === "workspace" ? workspaceSettingsHtml() : settingsTab === "experimental" ? experimentalSettingsHtml() : settingsTab === "debug" ? debugSettingsHtml() : generalSettingsHtml()}
-  </section>`;
+    <span class="eyebrow">${t('settings.eyebrow')}</span><h2>${tab.label()}</h2>
+    ${settingsTab === 'privacy' ? privacySettingsHtml() : settingsTab === 'backup' ? backupSettingsHtml() : settingsTab === 'workspace' ? workspaceSettingsHtml() : settingsTab === 'experimental' ? experimentalSettingsHtml() : settingsTab === 'debug' ? debugSettingsHtml() : generalSettingsHtml()}
+  </section>${uaDialogOpen ? userArchiveDialogHtml() : ''}`;
 }
 
 function generalSettingsHtml(): string {
@@ -1687,9 +1639,15 @@ function generalSettingsHtml(): string {
         <option value="tray" ${noticeSettings.mode === "tray" ? "selected" : ""}>${t("general.noticeTray")}</option>
         <option value="off" ${noticeSettings.mode === "off" ? "selected" : ""}>${t("general.noticeOff")}</option>
       </select>
-      <p><label><input id="notice-raise" type="checkbox" ${noticeSettings.raise_window ? "checked" : ""}> ${t("general.noticeRaise")}</label></p>
-      <p><label><input id="notice-preview" type="checkbox" ${noticeSettings.preview ? "checked" : ""}> ${t("general.noticePreview")}</label></p>
-      <div class="probe-row"><button class="outline" data-action="save-notice-settings">${t("general.saveNotice")}</button></div>
+      <p><label><input id="notice-raise" type="checkbox" ${noticeSettings.raise_window ? 'checked' : ''}> ${t('general.noticeRaise')}</label></p>
+      <p><label><input id="notice-preview" type="checkbox" ${noticeSettings.preview ? 'checked' : ''}> ${t('general.noticePreview')}</label></p>
+      <label for="notice-dm-alert">${t('general.noticeDmLabel')}</label>
+      <div class="probe-row"><select id="notice-dm-alert">
+        <option value="standard" ${noticeSettings.dm_alert === 'standard' ? 'selected' : ''}>${t('general.noticeDmStandard')}</option>
+        <option value="raise" ${noticeSettings.dm_alert === 'raise' ? 'selected' : ''}>${t('general.noticeDmRaise')}</option>
+      </select></div>
+      <small>${t('general.noticeDmHint')}</small>
+      <div class="probe-row"><button class="outline" data-action="save-notice-settings">${t('general.saveNotice')}</button></div>
       <p id="notice-settings-status" role="status">${noticeNotice}</p>
       <small>浮窗只在本机显示，不上传任何内容；应用锁生效时浮窗不显示消息摘要。</small>
     </div>
@@ -1821,7 +1779,8 @@ function backupSettingsHtml(): string {
       <p id="backup-path">${backupPath ? t("pr.currentFile", { path: backupPath }) : t("pr.mergeNote")}</p>
       <div class="probe-row"><button class="outline" data-action="backup-restore-merge" ${backupBusy || !backupPath ? "disabled" : ""}>${t("pr.merge")}</button><button class="outline danger" data-action="backup-restore-overwrite" ${backupBusy || !backupPath ? "disabled" : ""}>${t("pr.overwrite")}</button></div>
       <p id="backup-notice" role="status">${backupNotice}</p>
-      <small>${t("pr.backupHint")}</small>
+      <small>${t('pr.backupHint')}</small>
+      <p class="hint">${t('pr.noIdentityNotice')}</p>
     </div>
     <div class="probe-box"><h3>${t("导出会话")}</h3>
       <p>${t("按联系人（单聊/群聊/自聊）选择会话，导出全部聊天记录；每个会话分别生成加密的 .qchat 文件。")}</p>
@@ -1853,8 +1812,9 @@ function backupSettingsHtml(): string {
       <input id="chat-archive-import-password" type="password" maxlength="256" autocomplete="off">
       <div class="probe-row"><button class="outline" data-action="import-chat-archive" ${chatArchiveBusy ? "disabled" : ""}>${t("pr.importArchive")}</button></div>
       <p id="chat-archive-import-notice" role="status">${chatArchiveNotice}</p>
-      <small>${t("pr.archiveHint")}</small>
-    </div>`;
+      <small>${t('pr.archiveHint')}</small>
+    </div>
+    ${userArchiveSettingsHtml()}`;
 }
 
 function privacySettingsHtml(): string {
@@ -2461,6 +2421,141 @@ async function restoreBackup(overwrite: boolean): Promise<void> {
   }
 }
 
+/* ---------- user archive: identity and data migration ---------- */
+
+type UserArchiveManifest = {
+  format: number; exported_at: number; fingerprint: string; qbird_id: string;
+  nickname: string; username: string; message_count: number; conversation_count: number;
+  attachment_count: number; sticker_count: number; include_chat: boolean;
+};
+
+let uaDialogOpen = false;
+let uaPath = '';
+let uaPassword = '';
+let uaManifest: UserArchiveManifest | null = null;
+let uaBusy = false;
+let uaNotice = '';
+let uaExportNotice = '';
+
+function userArchiveDialogHtml(): string {
+  const preview = uaManifest;
+  const rows = preview ? `<dl class="ua-preview">
+      <div><dt>${t('ua.qbid')}</dt><dd>${escapeText(preview.qbird_id)}</dd></div>
+      <div><dt>${t('ua.fingerprint')}</dt><dd>${escapeText(preview.fingerprint.slice(0, 8).toUpperCase())}</dd></div>
+      <div><dt>${t('ua.nickname')}</dt><dd>${escapeText(preview.nickname)}${preview.username ? ` · @${escapeText(preview.username)}` : ''}</dd></div>
+      <div><dt>${t('ua.conversations')}</dt><dd>${preview.conversation_count}${preview.include_chat ? ` · ${t('ua.messages', { n: preview.message_count })}` : ''}</dd></div>
+      <div><dt>${t('ua.exportedAt')}</dt><dd>${new Date(preview.exported_at * 1000).toLocaleString()}</dd></div>
+    </dl>` : '';
+  return `<div class="close-dialog-backdrop">
+    <section class="close-dialog ua-dialog" role="dialog" aria-modal="true" aria-labelledby="ua-title">
+      <span class="eyebrow">${t('ua.eyebrow')}</span>
+      <h2 id="ua-title">${t('ua.title')}</h2>
+      <p>${t('ua.intro')}</p>
+      <p class="hint">${t('ua.hint')}</p>
+      <div class="probe-row"><button class="outline" data-action="ua-pick" ${uaBusy ? 'disabled' : ''}>${uaPath ? t('ua.changeFile') : t('ua.pickFile')}</button></div>
+      <p class="ua-path">${uaPath ? escapeText(uaPath) : t('ua.noFile')}</p>
+      <label for="ua-password">${t('ua.password')}</label>
+      <input id="ua-password" type="password" maxlength="256" autocomplete="off" spellcheck="false" value="${escapeText(uaPassword)}">
+      <div class="probe-row"><button class="outline" data-action="ua-verify" ${uaBusy || !uaPath ? 'disabled' : ''}>${t('ua.verify')}</button></div>
+      ${rows}
+      <p class="ua-notice" role="status">${escapeText(uaNotice)}</p>
+      <small>${t('ua.warning')}</small>
+      <div class="close-dialog-actions">
+        <button class="outline" data-action="ua-close">${t('取消')}</button>
+        <button class="outline danger" data-action="ua-import" ${uaBusy || !preview ? 'disabled' : ''}>${t('ua.import')}</button>
+      </div>
+    </section>
+  </div>`;
+}
+
+function userArchiveSettingsHtml(): string {
+  return `<div class="probe-box"><h3>${t('ua.section')}</h3>
+      <p>${t('ua.sectionIntro')}</p>
+      <label for="ua-export-password">${t('ua.password')}</label>
+      <input id="ua-export-password" type="password" maxlength="256" autocomplete="new-password">
+      <p><label><input id="ua-include-chat" type="checkbox" checked> ${t('pr.includeChat')}</label></p>
+      <div class="probe-row"><button class="outline" data-action="ua-export" ${uaBusy ? 'disabled' : ''}>${t('ua.export')}</button><button class="outline" data-action="ua-open" ${uaBusy ? 'disabled' : ''}>${t('ua.importEntry')}</button></div>
+      <p id="ua-export-notice" role="status">${escapeText(uaExportNotice)}</p>
+      <small>${t('ua.sectionHint')}</small>
+    </div>`;
+}
+
+function openUserArchiveDialog(): void {
+  uaDialogOpen = true;
+  uaNotice = '';
+  uaManifest = null;
+  uaPassword = '';
+  uaPath = '';
+  render();
+}
+
+async function pickUserArchive(): Promise<void> {
+  if (!isTauri() || uaBusy) return;
+  const picked = await openFileDialog({
+    title: t('ua.pickTitle'),
+    multiple: false,
+    filters: [{ name: t('ua.fileFilter'), extensions: ['quser'] }],
+  }).catch(() => null);
+  if (!picked || Array.isArray(picked)) return;
+  // The previous preview belonged to the previous file, so it must not stay visible.
+  uaPath = picked;
+  uaManifest = null;
+  uaNotice = '';
+  render();
+}
+
+async function verifyUserArchive(): Promise<void> {
+  if (!isTauri() || uaBusy || !uaPath) return;
+  if (uaPassword.length < 8) { uaNotice = t('ua.passwordShort'); render(); return; }
+  uaBusy = true; uaNotice = t('ua.verifying'); uaManifest = null;
+  render();
+  try {
+    uaManifest = await invoke<UserArchiveManifest>('v1_inspect_user_archive', { password: uaPassword, path: uaPath });
+    uaNotice = t('ua.verified');
+  } catch (error) { uaManifest = null; uaNotice = trError(error, t('ua.verifyFailed')); }
+  finally { uaBusy = false; render(); }
+}
+
+async function importUserArchive(): Promise<void> {
+  if (!isTauri() || uaBusy || !uaManifest) return;
+  if (!window.confirm(t('ua.confirm', { name: uaManifest.nickname, id: uaManifest.qbird_id }))) return;
+  uaBusy = true;
+  uaNotice = t('ua.importing');
+  render();
+  try {
+    await invoke('v1_import_user_archive', { password: uaPassword, path: uaPath });
+    // The backend restarts the app so the restored identity takes effect; the reply
+    // usually arrives just before the process goes away.
+    uaNotice = t('ua.restarting');
+  } catch (error) {
+    uaBusy = false;
+    uaNotice = trError(error, t('ua.importFailed'));
+  }
+  render();
+}
+
+async function exportUserArchive(): Promise<void> {
+  if (!isTauri() || uaBusy) return;
+  const password = app.querySelector<HTMLInputElement>('#ua-export-password')?.value ?? '';
+  if (password.length < 8) { uaExportNotice = t('ua.passwordShort'); if (page === 'settings') render(); return; }
+  const includeChat = app.querySelector<HTMLInputElement>('#ua-include-chat')?.checked ?? true;
+  const date = new Date();
+  const stamp = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`;
+  const target = await saveFileDialog({
+    title: t('ua.exportTitle'),
+    defaultPath: `qbird-user-${stamp}.quser`,
+    filters: [{ name: t('ua.fileFilter'), extensions: ['quser'] }],
+  }).catch(() => null);
+  if (!target) return;
+  uaBusy = true; uaExportNotice = t('ua.exporting');
+  if (page === 'settings') render();
+  try {
+    const manifest = await invoke<UserArchiveManifest>('v1_export_user_archive', { password, path: target, includeChat });
+    uaExportNotice = t('ua.exported', { id: manifest.qbird_id, n: manifest.conversation_count });
+  } catch (error) { uaExportNotice = trError(error, t('ua.exportFailed')); }
+  finally { uaBusy = false; if (page === 'settings') render(); }
+}
+
 function shortId(value: string): string {
   const upper = (value || "").toUpperCase();
   return upper.length >= 8 ? `QB-${upper.slice(0, 4)}-${upper.slice(4, 8)}` : "QB-0000-0000";
@@ -2567,6 +2662,8 @@ function onboardingView(): string {
       </div>`
       }
     </div>
+    <button class="ob-import" data-action="ua-open">${t('ua.entry')}</button>
+    ${uaDialogOpen ? userArchiveDialogHtml() : ''}
   </div>`;
 }
 
@@ -3753,12 +3850,13 @@ async function removeContact(contact: Contact, label: string): Promise<void> {
   if (page === "contacts") render();
 }
 
-/// Leaves a group from the address book card context menu.
+/// Leaves or dissolves a group from the address book card context menu.
 async function leaveGroupFromCard(group: Group): Promise<void> {
-  if (!window.confirm(`${t("确定退出群聊")}「${group.name}」？历史记录会保留在本机。`)) return;
+  const kind = confirmGroupExit(group.is_owner, t);
+  if (!kind) return;
   try {
-    await invoke("v1_leave_group", { groupId: group.id });
-    contactNotice = `${t("已退出")}「${group.name}」`;
+    await invoke(groupExitCommand(kind), { groupId: group.id });
+    contactNotice = `${t(kind === 'dissolve' ? '已解散' : '已退出')}「${group.name}」`;
     await refreshContacts();
   } catch (error) {
     contactNotice = displayError(error);
@@ -4000,23 +4098,19 @@ async function refreshPrivacyState(): Promise<void> {
 async function refreshNoticeState(): Promise<void> {
   if (!isTauri()) return;
   try {
-    noticeSettings = await invoke<{ mode: NoticeMode; raise_window: boolean; preview: boolean }>(
-      "v1_notice_settings",
-    );
-  } catch {
-    /* keep defaults */
-  }
+    noticeSettings = await invoke<NoticeSettings>('v1_notice_settings');
+  } catch { /* keep defaults */ }
 }
 
 async function saveNoticeSettings(): Promise<void> {
   if (!isTauri()) return;
-  const mode = (app.querySelector<HTMLSelectElement>("#notice-mode")?.value ||
-    "popup") as NoticeMode;
-  const raise = app.querySelector<HTMLInputElement>("#notice-raise")?.checked ?? false;
-  const preview = app.querySelector<HTMLInputElement>("#notice-preview")?.checked ?? true;
+  const mode = (app.querySelector<HTMLSelectElement>('#notice-mode')?.value || 'popup') as NoticeMode;
+  const raise = app.querySelector<HTMLInputElement>('#notice-raise')?.checked ?? false;
+  const preview = app.querySelector<HTMLInputElement>('#notice-preview')?.checked ?? true;
+  const dmAlert = (app.querySelector<HTMLSelectElement>('#notice-dm-alert')?.value || 'standard') as DmAlert;
   try {
-    noticeSettings = await invoke("v1_set_notice_settings", { mode, raiseWindow: raise, preview });
-    noticeNotice = t("status.noticeSaved");
+    noticeSettings = await invoke('v1_set_notice_settings', { mode, raiseWindow: raise, preview, dmAlert });
+    noticeNotice = t('status.noticeSaved');
   } catch (error) {
     noticeNotice = displayError(error);
   }
@@ -4048,20 +4142,38 @@ async function handleIncomingNotice(payload: {
 }): Promise<void> {
   if (noticeSettings.mode === "off") return;
   if (document.hasFocus()) return;
-  let name = payload.kind === "group" ? t("群消息") : t("新的消息");
-  if (payload.kind === "direct") {
+  // A muted conversation still counts unread badges; it just never raises a
+  // popup, the taskbar or the tray. Reading the fresh list keeps the gate
+  // honest even when the in-memory snapshot is stale.
+  const list = await invoke<Conversation[]>('v1_list_conversations').catch(() => undefined);
+  const conversation = list?.find((item) => item.kind === payload.kind && item.id === payload.id);
+  if (conversation?.muted) return;
+  let name = payload.kind === 'group' ? t('群消息') : t('新的消息');
+  if (payload.kind === 'direct') {
     const contact = contactsCache.find((item) => item.fingerprint === payload.id);
     if (contact) name = contact.remark || contact.display_name;
   } else {
     const group = groups.find((item) => item.id === payload.id);
     if (group) name = group.name;
   }
-  void invoke("v1_flash_tray", { label: name }).catch(() => undefined);
-  if (noticeSettings.mode === "popup") {
-    const preview = noticeSettings.preview ? payload.preview : t("发来一条消息");
-    void invoke("v1_show_notice", { payload: { ...payload, name, preview } }).catch(
-      () => undefined,
-    );
+  // DM-only preference: restore the main window and jump into the conversation
+  // instead of showing a passive notification. Groups always stay on the
+  // standard notification path.
+  if (payload.kind === 'direct' && noticeSettings.dm_alert === 'raise') {
+    const inBackground = await invoke<boolean>('v1_main_window_in_background').catch(() => false);
+    if (inBackground) {
+      void invoke('v1_open_notice', { payload: { ...payload, name } }).catch(() => undefined);
+      return;
+    }
+    // Window is visible but another app is in front: fall through to the passive
+    // notification path so we never steal focus from what the user is doing.
+  }
+
+  void invoke('v1_flash_window').catch(() => undefined);
+  void invoke('v1_flash_tray', { label: name }).catch(() => undefined);
+  if (noticeSettings.mode === 'popup') {
+    const preview = noticeSettings.preview ? payload.preview : t('发来一条消息');
+    void invoke('v1_show_notice', { payload: { ...payload, name, preview } }).catch(() => undefined);
   }
   if (noticeSettings.raise_window) {
     const window = getCurrentWindow();
@@ -4174,21 +4286,8 @@ function paintGroups(contacts: Contact[]): void {
         const group = groups.find((g) => g.id === card.dataset.groupDrop);
         if (!group) return;
         showContextMenu(event, [
-          {
-            label: t("发消息"),
-            run: () => {
-              page = "messages";
-              render();
-              void groupChat.open(group.id, group.name);
-            },
-          },
-          {
-            label: t("退出群聊"),
-            danger: true,
-            run: () => {
-              void leaveGroupFromCard(group);
-            },
-          },
+          { label: t('发消息'), run: () => { page = 'messages'; render(); void groupChat.open(group.id, group.name); } },
+          { label: group.is_owner ? t('解散群聊') : t('退出群聊'), danger: true, run: () => { void leaveGroupFromCard(group); } },
         ]);
       });
     }
@@ -4325,6 +4424,7 @@ function render(): void {
     void refreshConversations();
     paintSearchList();
     if (direct.peer) direct.render();
+    if (groupChat.groupId) groupChat.repaintSide();
     if (selfOpen) {
       const input = app.querySelector<HTMLTextAreaElement>("#self-input");
       if (input) input.value = selfDraft;
@@ -4871,60 +4971,22 @@ app.addEventListener("input", (event) => {
     return;
   }
   if (!(target instanceof HTMLInputElement)) return;
-  if (target.id === "direct-address") {
-    direct.addressDraft(target.value);
-    return;
-  }
-  if (target.id === "probe-port") probePort = target.value;
-  if (target.id === "scan-cidr") scanCidr = target.value;
-  if (target.id === "scan-block") scanBlacklistDraft = target.value;
-  if (target.id === "probe-address") {
-    manualAddress = target.value;
-    remoteFingerprint = "";
-    observedAddress = "";
-    paintDiscovery();
-  }
-  if (target.id === "group-search-query") {
-    groupChat.searchDraft("query", target.value);
-    return;
-  }
-  if (target.id === "group-search-member") {
-    groupChat.searchDraft("member", target.value);
-    return;
-  }
-  if (target.id === "group-search-category") {
-    groupChat.searchDraft("category", target.value);
-    return;
-  }
-  if (target.id === "backup-password") {
-    backupPassword = target.value;
-    return;
-  }
-  if (target.id === "contact-search") {
-    contactQuery = target.value;
-    void refreshContacts();
-    return;
-  }
-  if (target.id === "lan-search") {
-    lanQuery = target.value;
-    paintLanPeopleList(app.querySelector<HTMLUListElement>("#lan-list"));
-    return;
-  }
-  if (target.id === "ob-nickname") {
-    onboardingDraft.nickname = target.value;
-    paintOnboardingAvatar();
-    return;
-  }
-  if (target.id === "ob-username") {
-    onboardingDraft.username = target.value.trim();
-    paintUsernameState();
-    return;
-  }
-  if (target.id === "ob-email") {
-    onboardingDraft.email = target.value;
-    return;
-  }
-  if (target.id === "global-search") {
+  if (target.id === 'direct-address') { direct.addressDraft(target.value); return; }
+  if (target.id === 'probe-port') probePort = target.value;
+  if (target.id === 'scan-cidr') scanCidr = target.value;
+  if (target.id === 'scan-block') scanBlacklistDraft = target.value;
+  if (target.id === 'probe-address') { manualAddress = target.value; remoteFingerprint = ''; observedAddress = ''; paintDiscovery(); }
+  if (target.id === 'group-search-query') { groupChat.searchDraft('query', target.value); return; }
+  if (target.id === 'group-search-member') { groupChat.searchDraft('member', target.value); return; }
+  if (target.id === 'group-search-category') { groupChat.searchDraft('category', target.value); return; }
+  if (target.id === 'backup-password') { backupPassword = target.value; return; }
+  if (target.id === 'ua-password') { uaPassword = target.value; return; }
+  if (target.id === 'contact-search') { contactQuery = target.value; void refreshContacts(); return; }
+  if (target.id === 'lan-search') { lanQuery = target.value; paintLanPeopleList(app.querySelector<HTMLUListElement>('#lan-list')); return; }
+  if (target.id === 'ob-nickname') { onboardingDraft.nickname = target.value; paintOnboardingAvatar(); return; }
+  if (target.id === 'ob-username') { onboardingDraft.username = target.value.trim(); paintUsernameState(); return; }
+  if (target.id === 'ob-email') { onboardingDraft.email = target.value; return; }
+  if (target.id === 'global-search') {
     searchQuery = target.value;
     scheduleSearch();
     if (!exportTargetsLoaded) void loadExportTargets();
@@ -5123,82 +5185,58 @@ app.addEventListener("click", (event) => {
     workspace.openUrl(action.dataset.url);
     return;
   }
-  if (action?.dataset.action === "direct-send") {
-    void direct.send();
+  if (action?.dataset.action === 'direct-send') { void direct.send(); return; }
+  if (action?.dataset.action === 'direct-reply' && action.dataset.id) { direct.quote(action.dataset.id); return; }
+  if (action?.dataset.action === 'direct-cancel-reply') { direct.cancelQuote(); return; }
+  if (action?.dataset.action === 'direct-jump' && action.dataset.id) { void direct.jumpTo(action.dataset.id); return; }
+  if (action?.dataset.action === 'toggle-direct-info') { direct.toggleInfo(); return; }
+  if (action?.dataset.action === 'direct-find') { direct.toggleFind(); return; }
+  if (action?.dataset.action === 'direct-search-run') { void direct.runSearch(); return; }
+  if (action?.dataset.action === 'direct-clear-history') { void direct.clearHistory(); return; }
+  if (action?.dataset.action === 'open-contact-card') {
+    const peer = direct.peer;
+    if (!peer) return;
+    const contact = contactsCache.find((item) => item.fingerprint === peer);
+    const fallbackName = contact?.remark || contact?.display_name || peer.slice(0, 8);
+    const anchor = app.querySelector<HTMLElement>('#direct-info-avatar') ?? action;
+    openProfileCard({
+      peer,
+      displayName: contact?.display_name || peer.slice(0, 8),
+      remark: contact?.remark ?? null,
+      verified: contact?.trust_state === 'verified',
+      presence: presence.get(peer) ? t('在线') : t('离线'),
+      anchor,
+      onRemarkSaved: (name) => {
+        direct.setContactName(name);
+        void refreshContacts().then(() => {
+          direct.paintInfo();
+          render();
+          workspace.notify(t('已保存备注'));
+        });
+      },
+      onOpenGroup: (groupId, name) => {
+        direct.clear(); selfOpen = false; page = 'messages';
+        void groupChat.open(groupId, name).catch((error) => workspace.notify(displayError(error)));
+      },
+      onSendMessage: () => {
+        page = 'messages'; render();
+        void direct.open(peer, fallbackName).catch((error) => workspace.notify(displayError(error)));
+      },
+    });
     return;
   }
-  if (action?.dataset.action === "direct-unstage") {
-    direct.unstage(Number(action.dataset.index ?? "-1"));
-    return;
-  }
-  if (action?.dataset.action === "direct-move-image") {
-    direct.moveImage(
-      Number(action.dataset.index ?? "-1"),
-      action.dataset.direction === "-1" ? -1 : 1,
-    );
-    return;
-  }
-  if (action?.dataset.action === "composer-remove-image" && action.dataset.token) {
-    const token = action.dataset.token;
-    if (action.closest("#direct-input")) direct.unstageByToken(token);
-    else if (action.closest("#group-input")) groupChat.unstageByToken(token);
-    return;
-  }
-  if (action?.dataset.action === "composer-move-image" && action.dataset.token) {
-    const token = action.dataset.token;
-    const direction = action.dataset.direction === "-1" ? -1 : 1;
-    if (action.closest("#direct-input")) direct.moveByToken(token, direction);
-    else if (action.closest("#group-input")) groupChat.moveByToken(token, direction);
-    return;
-  }
-  if (action?.dataset.action === "accept-contact" && action.dataset.peer) {
-    void acceptContact(action.dataset.peer);
-    return;
-  }
-  if (action?.dataset.action === "decline-contact" && action.dataset.peer) {
-    void declineContact(action.dataset.peer);
-    return;
-  }
-  if (action?.dataset.action === "group-unstage") {
-    groupChat.unstage(Number(action.dataset.index ?? "-1"));
-    return;
-  }
-  if (action?.dataset.action === "group-move-image") {
-    groupChat.moveImage(
-      Number(action.dataset.index ?? "-1"),
-      action.dataset.direction === "-1" ? -1 : 1,
-    );
-    return;
-  }
-  if (action?.dataset.action === "direct-image") {
-    void direct.pick("image");
-    return;
-  }
-  if (action?.dataset.action === "direct-file") {
-    void direct.pick("file");
-    return;
-  }
-  if (action?.dataset.action === "direct-older") {
-    void direct.load(true);
-    return;
-  }
-  if (action?.dataset.action === "direct-preview" && action.dataset.id) {
-    direct.openPreviewById(action.dataset.id);
-    return;
-  }
-  if (action?.dataset.action === "direct-reveal" && action.dataset.id) {
-    void direct.reveal(action.dataset.id);
-    return;
-  }
-  if (action?.dataset.action === "save-storage-quota") {
-    void saveQuota();
-    return;
-  }
-  if (action?.dataset.action === "debug-scan" || action?.dataset.action === "debug-space") {
-    void refreshDebugReports();
-    return;
-  }
-  if (action?.dataset.action === "debug-log-view") {
+  if (action?.dataset.action === 'direct-unstage') { direct.unstage(Number(action.dataset.index ?? '-1')); return; }
+  if (action?.dataset.action === 'accept-contact' && action.dataset.peer) { void acceptContact(action.dataset.peer); return; }
+  if (action?.dataset.action === 'decline-contact' && action.dataset.peer) { void declineContact(action.dataset.peer); return; }
+  if (action?.dataset.action === 'group-unstage') { groupChat.unstage(Number(action.dataset.index ?? '-1')); return; }
+  if (action?.dataset.action === 'direct-image') { void direct.pick('image'); return; }
+  if (action?.dataset.action === 'direct-file') { void direct.pick('file'); return; }
+  if (action?.dataset.action === 'direct-older') { void direct.load(true); return; }
+  if (action?.dataset.action === 'direct-preview' && action.dataset.id) { direct.openPreviewById(action.dataset.id); return; }
+  if (action?.dataset.action === 'direct-reveal' && action.dataset.id) { void direct.reveal(action.dataset.id); return; }
+  if (action?.dataset.action === 'save-storage-quota') { void saveQuota(); return; }
+  if (action?.dataset.action === 'debug-scan' || action?.dataset.action === 'debug-space') { void refreshDebugReports(); return; }
+  if (action?.dataset.action === 'debug-log-view') {
     logVisible = !logVisible;
     if (logVisible) {
       void invoke<string>("v1_read_logs")
@@ -5219,55 +5257,25 @@ app.addEventListener("click", (event) => {
     if (mode === "restart" || mode === "rediscover" || mode === "all") void runNetworkRepair(mode);
     return;
   }
-  if (action?.dataset.action === "backup-export") {
-    void exportBackup();
-    return;
-  }
-  if (action?.dataset.action === "backup-choose") {
-    void chooseBackup();
-    return;
-  }
-  if (action?.dataset.action === "backup-inspect") {
-    void inspectBackup();
-    return;
-  }
-  if (action?.dataset.action === "backup-restore-merge") {
-    void restoreBackup(false);
-    return;
-  }
-  if (action?.dataset.action === "backup-restore-overwrite") {
-    void restoreBackup(true);
-    return;
-  }
-  if (action?.dataset.action === "save-profile") {
-    void saveProfile();
-    return;
-  }
-  if (action?.dataset.action === "save-composer") {
-    void saveComposer();
-    return;
-  }
-  if (action?.dataset.action === "save-listen-port") {
-    void saveListenPort();
-    return;
-  }
-  if (action?.dataset.action === "save-close-action") {
-    void saveCloseAction();
-    return;
-  }
-  if (action?.dataset.action === "scan-start") {
-    void startScan();
-    return;
-  }
-  if (action?.dataset.action === "save-scan-blacklist") {
-    void saveScanBlacklist();
-    return;
-  }
-  if (action?.dataset.action === "probe-scanned" && action.dataset.address) {
-    void probePeer(action.dataset.address);
-    return;
-  }
-  if (action?.dataset.action === "ob-next") {
+  if (action?.dataset.action === 'backup-export') { void exportBackup(); return; }
+  if (action?.dataset.action === 'backup-choose') { void chooseBackup(); return; }
+  if (action?.dataset.action === 'backup-inspect') { void inspectBackup(); return; }
+  if (action?.dataset.action === 'backup-restore-merge') { void restoreBackup(false); return; }
+  if (action?.dataset.action === 'backup-restore-overwrite') { void restoreBackup(true); return; }
+  if (action?.dataset.action === 'ua-open') { openUserArchiveDialog(); return; }
+  if (action?.dataset.action === 'ua-close') { uaDialogOpen = false; uaNotice = ''; render(); return; }
+  if (action?.dataset.action === 'ua-pick') { void pickUserArchive(); return; }
+  if (action?.dataset.action === 'ua-verify') { void verifyUserArchive(); return; }
+  if (action?.dataset.action === 'ua-import') { void importUserArchive(); return; }
+  if (action?.dataset.action === 'ua-export') { void exportUserArchive(); return; }
+  if (action?.dataset.action === 'save-profile') { void saveProfile(); return; }
+  if (action?.dataset.action === 'save-composer') { void saveComposer(); return; }
+  if (action?.dataset.action === 'save-listen-port') { void saveListenPort(); return; }
+  if (action?.dataset.action === 'save-close-action') { void saveCloseAction(); return; }
+  if (action?.dataset.action === 'scan-start') { void startScan(); return; }
+  if (action?.dataset.action === 'save-scan-blacklist') { void saveScanBlacklist(); return; }
+  if (action?.dataset.action === 'probe-scanned' && action.dataset.address) { void probePeer(action.dataset.address); return; }
+  if (action?.dataset.action === 'ob-next') {
     syncOnboardingDraft();
     if (onboardingStep === 1) {
       if (!onboardingDraft.nickname.trim()) {
@@ -5395,140 +5403,30 @@ app.addEventListener("click", (event) => {
     void chooseAvatar();
     return;
   }
-  if (action?.dataset.action === "clear-avatar") {
-    void clearAvatar();
-    return;
-  }
-  if (action?.dataset.action === "save-contact-profile" && action.dataset.peer) {
-    void saveContactProfile(action.dataset.peer);
-    return;
-  }
-  if (action?.dataset.action === "save-direct-address") {
-    void direct.saveAddress();
-    return;
-  }
-  if (action?.dataset.action === "group-send") {
-    void groupChat.send();
-    return;
-  }
-  if (action?.dataset.action === "group-image") {
-    void groupChat.pick("image");
-    return;
-  }
-  if (
-    action?.dataset.action === "direct-screenshot" ||
-    action?.dataset.action === "group-screenshot"
-  ) {
-    void takeScreenshot();
-    return;
-  }
-  if (action?.dataset.action === "group-file") {
-    void groupChat.pick("file");
-    return;
-  }
-  if (action?.dataset.action === "group-reveal-file" && action.dataset.id) {
-    void invoke("v1_reveal_group_attachment", {
-      groupId: groupChat.groupId,
-      messageId: action.dataset.id,
-    }).catch((error) => {
-      groupChat.notify(displayError(error));
-    });
-    return;
-  }
-  if (action?.dataset.action === "save-experiment") {
-    void saveExperiments();
-    return;
-  }
-  if (action?.dataset.action === "save-file-accept") {
-    void saveFileAccept();
-    return;
-  }
-  if (action?.dataset.action === "forget-file-sources") {
-    void forgetFileSources();
-    return;
-  }
-  if (action?.dataset.action === "choose-recv-direct") {
-    void chooseRecvDir("direct");
-    return;
-  }
-  if (action?.dataset.action === "choose-recv-group") {
-    void chooseRecvDir("group");
-    return;
-  }
-  if (action?.dataset.action === "reset-recv-direct") {
-    void resetRecvDir("direct");
-    return;
-  }
-  if (action?.dataset.action === "reset-recv-group") {
-    void resetRecvDir("group");
-    return;
-  }
-  if (action?.dataset.action === "accept-file-offer" && action.dataset.id) {
-    void direct.resolveOffer(action.dataset.id, true);
-    return;
-  }
-  if (action?.dataset.action === "reject-file-offer" && action.dataset.id) {
-    void direct.resolveOffer(action.dataset.id, false);
-    return;
-  }
-  if (action?.dataset.action === "accept-file-offer-remember" && action.dataset.id) {
-    void direct.resolveOffer(action.dataset.id, true, { remember: true });
-    return;
-  }
-  if (action?.dataset.action === "saveas-file-offer" && action.dataset.id) {
-    void direct.saveOfferAs(action.dataset.id);
-    return;
-  }
-  if (action?.dataset.action === "accept-group-file-offer" && action.dataset.id) {
-    void groupChat.resolveOffer(action.dataset.id, true);
-    return;
-  }
-  if (action?.dataset.action === "accept-group-file-offer-remember" && action.dataset.id) {
-    void groupChat.resolveOffer(action.dataset.id, true, { remember: true });
-    return;
-  }
-  if (action?.dataset.action === "saveas-group-file-offer" && action.dataset.id) {
-    void groupChat.saveOfferAs(action.dataset.id);
-    return;
-  }
-  if (action?.dataset.action === "reject-group-file-offer" && action.dataset.id) {
-    void groupChat.resolveOffer(action.dataset.id, false);
-    return;
-  }
-  if (action?.dataset.action === "group-older") {
-    void groupChat.load(true);
-    return;
-  }
-  if (action?.dataset.action === "hide-group") {
-    void groupChat.hide();
-    return;
-  }
-  if (action?.dataset.action === "leave-group") {
-    void groupChat.leave();
-    return;
-  }
-  if (action?.dataset.action === "save-notice-settings") {
-    void saveNoticeSettings();
-    return;
-  }
-  if (action?.dataset.action === "save-contact-privacy") {
-    void saveContactPrivacy();
-    return;
-  }
-  if (action?.dataset.action === "accept-request" && action.dataset.id) {
-    void respondContactRequest(action.dataset.id, true);
-    return;
-  }
-  if (action?.dataset.action === "reject-request" && action.dataset.id) {
-    void respondContactRequest(action.dataset.id, false);
-    return;
-  }
-  if (action?.dataset.action === "open-dissolved-group" && action.dataset.group) {
-    const groupId = action.dataset.group,
-      name = action.dataset.name || t("群聊");
-    direct.clear();
-    selfOpen = false;
-    page = "messages";
+  if (action?.dataset.action === 'save-experiment') { void saveExperiments(); return; }
+  if (action?.dataset.action === 'save-file-accept') { void saveFileAccept(); return; }
+  if (action?.dataset.action === 'forget-file-sources') { void forgetFileSources(); return; }
+  if (action?.dataset.action === 'choose-recv-direct') { void chooseRecvDir('direct'); return; }
+  if (action?.dataset.action === 'choose-recv-group') { void chooseRecvDir('group'); return; }
+  if (action?.dataset.action === 'reset-recv-direct') { void resetRecvDir('direct'); return; }
+  if (action?.dataset.action === 'reset-recv-group') { void resetRecvDir('group'); return; }
+  if (action?.dataset.action === 'accept-file-offer' && action.dataset.id) { void direct.resolveOffer(action.dataset.id, true); return; }
+  if (action?.dataset.action === 'reject-file-offer' && action.dataset.id) { void direct.resolveOffer(action.dataset.id, false); return; }
+  if (action?.dataset.action === 'accept-file-offer-remember' && action.dataset.id) { void direct.resolveOffer(action.dataset.id, true, { remember: true }); return; }
+  if (action?.dataset.action === 'saveas-file-offer' && action.dataset.id) { void direct.saveOfferAs(action.dataset.id); return; }
+  if (action?.dataset.action === 'accept-group-file-offer' && action.dataset.id) { void groupChat.resolveOffer(action.dataset.id, true); return; }
+  if (action?.dataset.action === 'accept-group-file-offer-remember' && action.dataset.id) { void groupChat.resolveOffer(action.dataset.id, true, { remember: true }); return; }
+  if (action?.dataset.action === 'saveas-group-file-offer' && action.dataset.id) { void groupChat.saveOfferAs(action.dataset.id); return; }
+  if (action?.dataset.action === 'reject-group-file-offer' && action.dataset.id) { void groupChat.resolveOffer(action.dataset.id, false); return; }
+  if (action?.dataset.action === 'group-older') { void groupChat.load(true); return; }
+  if (action?.dataset.action === 'hide-group') { void groupChat.hide(); return; }
+  if (action?.dataset.action === 'save-notice-settings') { void saveNoticeSettings(); return; }
+  if (action?.dataset.action === 'save-contact-privacy') { void saveContactPrivacy(); return; }
+  if (action?.dataset.action === 'accept-request' && action.dataset.id) { void respondContactRequest(action.dataset.id, true); return; }
+  if (action?.dataset.action === 'reject-request' && action.dataset.id) { void respondContactRequest(action.dataset.id, false); return; }
+  if (action?.dataset.action === 'open-dissolved-group' && action.dataset.group) {
+    const groupId = action.dataset.group, name = action.dataset.name || t('群聊');
+    direct.clear(); selfOpen = false; page = 'messages';
     void groupChat.open(groupId, name, true, true).catch((error) => {
       page = "contacts";
       render();
@@ -5541,19 +5439,11 @@ app.addEventListener("click", (event) => {
     void deleteDissolvedGroup(action.dataset.group, action.dataset.name || t("该群"));
     return;
   }
-  if (action?.dataset.action === "toggle-group-members") {
-    groupChat.toggleMembers();
-    return;
-  }
-  if (
-    action?.dataset.action === "group-notice-edit" ||
-    action?.dataset.action === "group-notice-close"
-  ) {
-    groupChat.toggleNoticeEditor();
-    return;
-  }
-  if (action?.dataset.action === "group-notice-save") {
-    const input = app.querySelector<HTMLTextAreaElement>("#group-notice-input");
+  if (action?.dataset.action === 'toggle-group-side') { groupChat.toggleSide(); return; }
+  if (action?.dataset.action === 'toggle-notice-more') { groupChat.toggleNoticeExpanded(); return; }
+  if (action?.dataset.action === 'group-notice-edit' || action?.dataset.action === 'group-notice-close') { groupChat.toggleNoticeEditor(); return; }
+  if (action?.dataset.action === 'group-notice-save') {
+    const input = app.querySelector<HTMLTextAreaElement>('#group-notice-input');
     if (input) void groupChat.saveNotice(input.value.trim());
     return;
   }
@@ -5562,216 +5452,67 @@ app.addEventListener("click", (event) => {
       void groupChat.saveNotice("");
     return;
   }
-  if (action?.dataset.action === "add-group-member") {
-    void groupChat.addMember();
-    return;
-  }
-  if (action?.dataset.action === "remove-group-member" && action.dataset.member) {
-    void groupChat.removeMember(action.dataset.member);
-    return;
-  }
-  if (action?.dataset.action === "create-group") {
-    void createGroup();
-    return;
-  }
-  if (action?.dataset.action === "install-plugin") {
-    void installPlugin();
-    return;
-  }
-  if (action?.dataset.action === "remove-plugin" && action.dataset.id) {
-    void removePlugin(action.dataset.id);
-    return;
-  }
-  if (action?.dataset.action === "save-hover-settings") {
-    void saveHover();
-    return;
-  }
-  if (action?.dataset.action === "save-image-open-mode") {
-    void saveImageOpenMode();
-    return;
-  }
-  if (action?.dataset.action === "save-file-open-mode") {
-    void saveFileOpenMode();
-    return;
-  }
-  if (action?.dataset.action === "group-preview-file" && action.dataset.id) {
-    groupChat.openPreviewById(action.dataset.id);
-    return;
-  }
-  if (action?.dataset.action === "toggle-export-wizard") {
+  if (action?.dataset.action === 'add-group-members') { void groupChat.addMembers(); return; }
+  if (action?.dataset.action === 'dismiss-sync-banner') { void groupChat.dismissSyncBanner(); return; }
+  if (action?.dataset.action === 'group-settings-search') { groupChat.toggleSearch(); return; }
+  if (action?.dataset.action === 'group-settings-clear') { void groupChat.clearHistory(); return; }
+  if (action?.dataset.action === 'group-settings-exit') { void groupChat.leave(); return; }
+  if (action?.dataset.action === 'remove-group-member' && action.dataset.member) { void groupChat.removeMember(action.dataset.member); return; }
+  if (action?.dataset.action === 'create-group') { void createGroup(); return; }
+  if (action?.dataset.action === 'install-plugin') { void installPlugin(); return; }
+  if (action?.dataset.action === 'remove-plugin' && action.dataset.id) { void removePlugin(action.dataset.id); return; }
+  if (action?.dataset.action === 'save-hover-settings') { void saveHover(); return; }
+  if (action?.dataset.action === 'save-image-open-mode') { void saveImageOpenMode(); return; }
+  if (action?.dataset.action === 'save-file-open-mode') { void saveFileOpenMode(); return; }
+  if (action?.dataset.action === 'group-preview-file' && action.dataset.id) { groupChat.openPreviewById(action.dataset.id); return; }
+  if (action?.dataset.action === 'toggle-export-wizard') {
     exportWizardOpen = !exportWizardOpen;
     if (exportWizardOpen && !exportTargetsLoaded) void loadExportTargets();
     render();
     return;
   }
-  if (action?.dataset.action === "export-chat-archives") {
-    void runExportWizard();
+  if (action?.dataset.action === 'export-chat-archives') { void runExportWizard(); return; }
+  if (action?.dataset.action === 'import-chat-archive') { void importChatArchive(); return; }
+  if (action?.dataset.action === 'save-team-name') { void saveTeamName(); return; }
+  if (action?.dataset.action === 'choose-team-logo') { void chooseTeamLogo(); return; }
+  if (action?.dataset.action === 'clear-team-logo') { void clearTeamLogo(); return; }
+  if (action?.dataset.action === 'search-groups') { void searchGroups(); return; }
+  if (action?.dataset.action === 'join-group' && action.dataset.group) {
+    void requestJoin(action.dataset.group, action.dataset.name ?? '', action.dataset.owner ?? ''); return;
+  }
+  if (action?.dataset.action === 'accept-join' && action.dataset.id) { void resolveJoin(action.dataset.id, true); return; }
+  if (action?.dataset.action === 'reject-join' && action.dataset.id) { void resolveJoin(action.dataset.id, false); return; }
+  if (action?.dataset.action === 'open-self') { void openSelf(); return; }
+  if (action?.dataset.action === 'hide-self') { void hideSelf(); return; }
+  if (action?.dataset.action === 'self-send') { void sendSelf(); return; }
+  if (action?.dataset.action === 'self-older') { void loadSelfMessages(true); return; }
+  if (action?.dataset.action === 'menu') { menuOpen = !menuOpen; render(); return; }
+  if (action?.dataset.action === 'lock-now') { void lockNow(); return; }
+  if (action?.dataset.action === 'unlock') { void unlockApp(); return; }
+  if (action?.dataset.action === 'save-lock-password') { void saveLockPassword(); return; }
+  if (action?.dataset.action === 'save-lock-idle') { void saveLockIdle(); return; }
+  if (action?.dataset.action === 'chat-menu') { openChatMenu(action as HTMLElement, event); return; }
+  if (action?.dataset.action === 'open-hit' && action.dataset.kind && action.dataset.id && action.dataset.message) {
+    void openSearchHit(action.dataset.kind, action.dataset.id, action.dataset.message, action.dataset.name || '');
     return;
   }
-  if (action?.dataset.action === "import-chat-archive") {
-    void importChatArchive();
-    return;
-  }
-  if (action?.dataset.action === "save-team-name") {
-    void saveTeamName();
-    return;
-  }
-  if (action?.dataset.action === "choose-team-logo") {
-    void chooseTeamLogo();
-    return;
-  }
-  if (action?.dataset.action === "clear-team-logo") {
-    void clearTeamLogo();
-    return;
-  }
-  if (action?.dataset.action === "choose-group-avatar") {
-    void chooseGroupAvatar();
-    return;
-  }
-  if (action?.dataset.action === "clear-group-avatar") {
-    void clearGroupAvatar();
-    return;
-  }
-  if (action?.dataset.action === "search-groups") {
-    void searchGroups();
-    return;
-  }
-  if (action?.dataset.action === "join-group" && action.dataset.group) {
-    void requestJoin(action.dataset.group, action.dataset.name ?? "", action.dataset.owner ?? "");
-    return;
-  }
-  if (action?.dataset.action === "accept-join" && action.dataset.id) {
-    void resolveJoin(action.dataset.id, true);
-    return;
-  }
-  if (action?.dataset.action === "reject-join" && action.dataset.id) {
-    void resolveJoin(action.dataset.id, false);
-    return;
-  }
-  if (action?.dataset.action === "open-self") {
-    void openSelf();
-    return;
-  }
-  if (action?.dataset.action === "hide-self") {
-    void hideSelf();
-    return;
-  }
-  if (action?.dataset.action === "self-send") {
-    void sendSelf();
-    return;
-  }
-  if (action?.dataset.action === "self-older") {
-    void loadSelfMessages(true);
-    return;
-  }
-  if (action?.dataset.action === "menu") {
-    menuOpen = !menuOpen;
-    render();
-    return;
-  }
-  if (action?.dataset.action === "lock-now") {
-    void lockNow();
-    return;
-  }
-  if (action?.dataset.action === "unlock") {
-    void unlockApp();
-    return;
-  }
-  if (action?.dataset.action === "save-lock-password") {
-    void saveLockPassword();
-    return;
-  }
-  if (action?.dataset.action === "save-lock-idle") {
-    void saveLockIdle();
-    return;
-  }
-  if (action?.dataset.action === "chat-menu") {
-    openChatMenu(action as HTMLElement, event);
-    return;
-  }
-  if (
-    action?.dataset.action === "open-hit" &&
-    action.dataset.kind &&
-    action.dataset.id &&
-    action.dataset.message
-  ) {
-    void openSearchHit(
-      action.dataset.kind,
-      action.dataset.id,
-      action.dataset.message,
-      action.dataset.name || "",
-    );
-    return;
-  }
-  if (action?.dataset.action === "probe-start") {
-    void setProbeService(true);
-    return;
-  }
-  if (action?.dataset.action === "probe-stop") {
-    void setProbeService(false);
-    return;
-  }
-  if (action?.dataset.action === "probe-manual") {
-    void probePeer(manualAddress);
-    return;
-  }
-  if (action?.dataset.action === "probe-candidate" && action.dataset.address) {
-    void probePeer(action.dataset.address);
-    return;
-  }
-  if (action?.dataset.action === "select-outbound" && remoteFingerprint) {
-    selectFingerprint(remoteFingerprint);
-    return;
-  }
-  if (action?.dataset.action === "select-inbound" && action.dataset.fingerprint) {
-    selectFingerprint(action.dataset.fingerprint);
-    return;
-  }
-  if (action?.dataset.action === "confirm-contact") {
-    void confirmContact();
-    return;
-  }
-  if (action?.dataset.action === "toggle-group-search") {
-    groupChat.toggleSearch();
-    return;
-  }
-  if (action?.dataset.action === "group-search-close") {
-    groupChat.closeSearch();
-    return;
-  }
-  if (action?.dataset.action === "group-search-run") {
-    void groupChat.runSearch();
-    return;
-  }
-  if (action?.dataset.action === "group-reply" && action.dataset.id) {
-    void groupChat.quote(action.dataset.id);
-    return;
-  }
-  if (action?.dataset.action === "group-cancel-reply") {
-    groupChat.cancelQuote();
-    return;
-  }
-  if (action?.dataset.action === "group-jump" && action.dataset.id) {
-    void groupChat.jumpTo(action.dataset.id);
-    return;
-  }
-  if (action?.dataset.action === "group-mention" && action.dataset.member) {
-    groupChat.selectMention(action.dataset.member);
-    return;
-  }
-  if (action?.dataset.action === "group-transfer-owner" && action.dataset.member) {
-    void groupChat.transferOwner(action.dataset.member);
-    return;
-  }
-  if (action?.dataset.action === "group-dissolve") {
-    void groupChat.dissolve();
-    return;
-  }
-  const settingsNav = target.closest<HTMLButtonElement>("button[data-settings-tab]");
-  if (
-    settingsNav?.dataset.settingsTab &&
-    SETTINGS_TABS.some((tab) => tab.id === settingsNav.dataset.settingsTab)
-  ) {
+  if (action?.dataset.action === 'probe-start') { void setProbeService(true); return; }
+  if (action?.dataset.action === 'probe-stop') { void setProbeService(false); return; }
+  if (action?.dataset.action === 'probe-manual') { void probePeer(manualAddress); return; }
+  if (action?.dataset.action === 'probe-candidate' && action.dataset.address) { void probePeer(action.dataset.address); return; }
+  if (action?.dataset.action === 'select-outbound' && remoteFingerprint) { selectFingerprint(remoteFingerprint); return; }
+  if (action?.dataset.action === 'select-inbound' && action.dataset.fingerprint) { selectFingerprint(action.dataset.fingerprint); return; }
+  if (action?.dataset.action === 'confirm-contact') { void confirmContact(); return; }
+  if (action?.dataset.action === 'group-search-close') { groupChat.closeSearch(); return; }
+  if (action?.dataset.action === 'group-search-run') { void groupChat.runSearch(); return; }
+  if (action?.dataset.action === 'group-reply' && action.dataset.id) { void groupChat.quote(action.dataset.id); return; }
+  if (action?.dataset.action === 'group-cancel-reply') { groupChat.cancelQuote(); return; }
+  if (action?.dataset.action === 'group-jump' && action.dataset.id) { void groupChat.jumpTo(action.dataset.id); return; }
+  if (action?.dataset.action === 'group-mention' && action.dataset.member) { groupChat.selectMention(action.dataset.member); return; }
+  if (action?.dataset.action === 'group-transfer-owner' && action.dataset.member) { void groupChat.transferOwner(action.dataset.member); return; }
+  if (action?.dataset.action === 'group-dissolve') { void groupChat.dissolve(); return; }
+  const settingsNav = target.closest<HTMLButtonElement>('button[data-settings-tab]');
+  if (settingsNav?.dataset.settingsTab && SETTINGS_TABS.some((tab) => tab.id === settingsNav.dataset.settingsTab)) {
     settingsTab = settingsNav.dataset.settingsTab as SettingsTab;
     page = "settings";
     menuOpen = false;

@@ -10,6 +10,14 @@ import { t, trError } from "./i18n";
 import { formatStamp } from "./chat_prefs";
 import { loadUntilFound } from "./search_navigation";
 import { groupedMessage, messageAvatar } from "./message_avatar";
+import { ChatInfoPanel } from "./chat_info";
+import { readUiPref, writeUiPref } from "./chat_prefs";
+import {
+  DIRECT_INFO_PREF,
+  parseInfoPanel,
+  serializeInfoPanel,
+  shouldAutoCollapse,
+} from "./side_panel";
 import {
   createImageNode,
   editorParts,
@@ -40,6 +48,9 @@ type DirectMessage = {
   file_transferred: number | null;
   file_error: string | null;
   recalled_at: number | null;
+  reply_to: string | null;
+  reply_sender: string | null;
+  reply_preview: string | null;
 };
 type TextPreview = { name: string; kind: string; text: string };
 type FileOffer = {
@@ -72,6 +83,11 @@ const POLL_INTERVAL = 1500;
 export class DirectChat {
   peer = "";
   private name = "";
+  private infoOpen = true;
+  private infoWidth = 280;
+  private infoMuted = false;
+  private infoPinned = false;
+  private searchResults: DirectMessage[] = [];
   private messages: DirectMessage[] = [];
   private hasOlder = false;
   private loading = false;
@@ -89,8 +105,10 @@ export class DirectChat {
   private staged: Staged[] = [];
   private batches = new Map<string, string>();
   private batchCaptions = new Map<string, string>();
+  private batchAnchors = new Map<string, string>();
   private batchContents = new Map<string, MixedContentManifestPart[]>();
   private renderedBatches = new Set<string>();
+  private quoted: { id: string; name: string; preview: string } | null = null;
   private markerSequence = 0;
   /// 'lightbox' keeps the in-app viewer; 'workspace' opens the right panel instead.
   imageOpenMode: "lightbox" | "workspace" = "lightbox";
@@ -100,14 +118,285 @@ export class DirectChat {
   constructor(
     private root: HTMLElement,
     private onChange: () => void,
-  ) {}
+  ) {
+    this.root.addEventListener("change", (event) => {
+      const target = event.target as HTMLInputElement | null;
+      if (target?.id === "direct-info-muted") {
+        void this.setInfoFlag("muted", target.checked);
+        return;
+      }
+      if (target?.id === "direct-info-pinned") {
+        void this.setInfoFlag("pinned", target.checked);
+        return;
+      }
+    });
+    this.root.addEventListener("pointerdown", (event) => this.startInfoResize(event));
+    this.root.addEventListener("keydown", (event) => {
+      if (
+        (event.target as HTMLElement | null)?.id === "direct-search-query" &&
+        event.key === "Enter"
+      ) {
+        event.preventDefault();
+        void this.runSearch();
+      }
+    });
+  }
 
   view(): string {
-    return `<section class="self-chat" aria-label="${t("单聊")}">
+    const sideLabel = this.infoOpen ? t("收起联系人信息") : t("展开联系人信息");
+    return `<section class="self-chat has-info" aria-label="${t("单聊")}">
+      <div class="chat-main">
       <header class="chat-header"><div><strong id="direct-name"></strong><span id="direct-presence" class="presence-dot" hidden></span><span id="direct-presence-text" class="presence-text"></span><small>${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
       <div class="chat-history" id="direct-history" aria-label="${t("单聊记录")}"><div class="direct-address"><label for="direct-address">${t("联系人地址（仅连接提示）")}</label><div class="probe-row"><input id="direct-address" type="text" placeholder="192.168.1.8:42853"><button class="outline" data-action="save-direct-address">${t("保存地址")}</button></div><small>${t("地址不代表身份，连接时仍核对指纹。请在发现页面启动聊天服务；离线消息与文件须双方同时在线才能补发或续传。")}</small><p id="direct-address-status" role="status"></p></div><button class="load-older" data-action="direct-older" hidden>${t("加载更早消息")}</button><div id="direct-messages"></div><div id="direct-offers" class="direct-offers" hidden></div></div>
-      <div class="chat-compose"><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><div id="direct-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></div>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"))}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
+      <div class="chat-compose"><div class="reply-bar" id="direct-reply-bar" hidden><span id="direct-reply-text"></span><button class="outline" data-action="direct-cancel-reply">${t("取消引用")}</button></div><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><div id="direct-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></div>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"))}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
+      </div>
+      <aside class="chat-side${this.infoOpen ? "" : " collapsed"}" id="direct-side" style="--side-width:${this.infoWidth}px" aria-label="${t("联系人信息")}">
+        <button class="side-handle" data-action="toggle-direct-info" aria-label="${sideLabel}" title="${sideLabel}">${this.infoOpen ? "‹" : "›"}</button>
+        <div class="side-resizer" aria-hidden="true"></div>
+        <div class="side-body">
+          <section class="side-card">
+            <div class="side-card-head"><span>${t("联系人")}</span><button class="linkish" data-action="open-contact-card">${t("查看名片")}</button></div>
+            <div class="direct-info-identity"><span class="av av-44" id="direct-info-avatar"></span><div><strong id="direct-info-name"></strong><small id="direct-info-presence"></small></div></div>
+            <button class="outline info-action" data-action="direct-find">${t("查找聊天内容")}</button>
+            <div id="direct-info-search" hidden><input class="side-search" id="direct-search-query" type="search" maxlength="200" placeholder="${t("搜索聊天记录")}" aria-label="${t("搜索聊天记录")}"><p id="direct-search-status" role="status"></p><ul id="direct-search-results" class="search-results"></ul></div>
+          </section>
+          <section class="side-card"><div class="side-section-head"><span>${t("偏好")}</span></div><div id="direct-info-prefs"></div></section>
+          <section class="side-card"><div class="side-section-head"><span>${t("操作")}</span></div><div id="direct-info-actions"></div></section>
+        </div>
+      </aside>
     </section>`;
+  }
+
+  /// A saved remark changes the name in every surface without reopening chat.
+  setContactName(name: string): void {
+    this.name = name;
+    const header = this.root.querySelector<HTMLElement>("#direct-name");
+    if (header) header.textContent = name;
+    this.paintInfoChecks();
+  }
+
+  private displayName(): string {
+    return this.name || this.peer.slice(0, 8);
+  }
+
+  private applyInfo(): void {
+    const side = this.root.querySelector<HTMLElement>("#direct-side");
+    if (!side) return;
+    side.classList.toggle("collapsed", !this.infoOpen);
+    side.style.setProperty("--side-width", `${this.infoWidth}px`);
+    const handle = side.querySelector<HTMLElement>(".side-handle");
+    if (handle) {
+      const label = this.infoOpen ? t("收起联系人信息") : t("展开联系人信息");
+      handle.textContent = this.infoOpen ? "‹" : "›";
+      handle.setAttribute("aria-label", label);
+      handle.title = label;
+    }
+  }
+
+  /// Drag the left edge; the width is clamped and saved once on release.
+  private startInfoResize(event: PointerEvent): void {
+    const handle = event.target as HTMLElement | null;
+    if (!handle?.classList.contains("side-resizer") || !this.infoOpen) return;
+    const side = this.root.querySelector<HTMLElement>("#direct-side");
+    if (!side) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = this.infoWidth;
+    handle.setPointerCapture(event.pointerId);
+    const move = (e: PointerEvent) => {
+      this.infoWidth = Math.min(420, Math.max(220, Math.round(startWidth + startX - e.clientX)));
+      side.style.setProperty("--side-width", `${this.infoWidth}px`);
+    };
+    const finish = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", finish);
+      handle.removeEventListener("pointercancel", finish);
+      void writeUiPref(
+        DIRECT_INFO_PREF,
+        serializeInfoPanel({ open: this.infoOpen, width: this.infoWidth }),
+      );
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", finish);
+    handle.addEventListener("pointercancel", finish);
+  }
+
+  toggleInfo(): void {
+    this.infoOpen = !this.infoOpen;
+    this.applyInfo();
+    void writeUiPref(
+      DIRECT_INFO_PREF,
+      serializeInfoPanel({ open: this.infoOpen, width: this.infoWidth }),
+    );
+  }
+
+  private async loadInfoPrefs(): Promise<void> {
+    const prefs = parseInfoPanel(await readUiPref(DIRECT_INFO_PREF));
+    this.infoOpen = prefs.open;
+    this.infoWidth = prefs.width;
+    if (shouldAutoCollapse(window.innerWidth) && this.infoOpen) {
+      this.infoOpen = false;
+      void writeUiPref(
+        DIRECT_INFO_PREF,
+        serializeInfoPanel({ open: false, width: this.infoWidth }),
+      );
+    }
+    this.applyInfo();
+  }
+
+  private async loadInfoFlags(): Promise<void> {
+    if (!isTauri() || !this.peer) return;
+    const peer = this.peer,
+      generation = this.generation;
+    try {
+      const list =
+        await invoke<{ id: string; kind: string; muted: boolean; pinned: boolean }[]>(
+          "v1_list_conversations",
+        );
+      const row = list.find((item) => item.kind === "direct" && item.id === peer);
+      if (generation !== this.generation || !row) return;
+      this.infoMuted = row.muted;
+      this.infoPinned = row.pinned;
+      this.paintInfoChecks();
+    } catch {
+      /* keep the last known state */
+    }
+  }
+
+  /// Full rebuild only on conversation switch; ticks are updated in place.
+  paintInfo(): void {
+    const name = this.root.querySelector<HTMLElement>("#direct-info-name");
+    if (name) name.textContent = this.displayName();
+    const host = this.root.querySelector<HTMLElement>("#direct-info-avatar");
+    if (host) {
+      const avatar = messageAvatar(this.peer || "self", this.displayName());
+      avatar.id = "direct-info-avatar";
+      host.replaceWith(avatar);
+    }
+    const prefs = this.root.querySelector<HTMLElement>("#direct-info-prefs");
+    if (prefs) {
+      const panel = new ChatInfoPanel();
+      prefs.replaceChildren(
+        panel.check("direct-info-muted", t("消息免打扰"), this.infoMuted),
+        panel.check("direct-info-pinned", t("置顶会话"), this.infoPinned),
+      );
+    }
+    const actions = this.root.querySelector<HTMLElement>("#direct-info-actions");
+    if (actions) {
+      const panel = new ChatInfoPanel();
+      actions.replaceChildren(panel.action(t("清空聊天记录"), "direct-clear-history", true));
+    }
+    this.paintInfoChecks();
+    this.paintSearchResults();
+  }
+
+  private paintInfoChecks(): void {
+    const name = this.root.querySelector<HTMLElement>("#direct-info-name");
+    if (name) name.textContent = this.displayName();
+    const muted = this.root.querySelector<HTMLInputElement>("#direct-info-muted");
+    if (muted) muted.checked = this.infoMuted;
+    const pinned = this.root.querySelector<HTMLInputElement>("#direct-info-pinned");
+    if (pinned) pinned.checked = this.infoPinned;
+    const presence = this.root.querySelector<HTMLElement>("#direct-info-presence");
+    const header = this.root.querySelector<HTMLElement>("#direct-presence-text");
+    if (presence && header) presence.textContent = header.textContent || "";
+  }
+
+  private async setInfoFlag(kind: "muted" | "pinned", value: boolean): Promise<void> {
+    if (!this.peer) return;
+    try {
+      await invoke(kind === "muted" ? "v1_set_conversation_muted" : "v1_set_conversation_pinned", {
+        kind: "direct",
+        id: this.peer,
+        [kind]: value,
+      });
+      if (kind === "muted") this.infoMuted = value;
+      else this.infoPinned = value;
+      this.paintInfoChecks();
+      this.onChange();
+    } catch (error) {
+      this.status("#direct-error", trError(error, t("无法更新会话设置")));
+    }
+  }
+
+  toggleFind(): void {
+    const box = this.root.querySelector<HTMLElement>("#direct-info-search");
+    if (!box) return;
+    box.hidden = !box.hidden;
+    if (!box.hidden) this.root.querySelector<HTMLInputElement>("#direct-search-query")?.focus();
+  }
+
+  async runSearch(): Promise<void> {
+    if (!this.peer || !isTauri()) return;
+    const input = this.root.querySelector<HTMLInputElement>("#direct-search-query");
+    const query = input?.value.trim() ?? "";
+    if (!query) return;
+    const peer = this.peer,
+      generation = this.generation;
+    const status = this.root.querySelector<HTMLElement>("#direct-search-status");
+    if (status) status.textContent = t("搜索中…");
+    try {
+      const results = await invoke<DirectMessage[]>("v1_search_direct", {
+        peer,
+        query,
+        category: "all",
+        limit: 50,
+        offset: 0,
+      });
+      if (generation !== this.generation) return;
+      this.searchResults = results;
+      this.paintSearchResults();
+    } catch (error) {
+      if (generation === this.generation && status)
+        status.textContent = trError(error, t("搜索失败"));
+    }
+  }
+
+  private paintSearchResults(): void {
+    const list = this.root.querySelector<HTMLUListElement>("#direct-search-results");
+    if (!list) return;
+    list.replaceChildren();
+    for (const message of this.searchResults) {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.className = "search-result";
+      button.dataset.action = "direct-jump";
+      button.dataset.id = message.id;
+      const meta = document.createElement("small");
+      meta.textContent = `${message.sender === this.peer ? this.displayName() : t("我")} · ${formatStamp(message.created_at)}`;
+      const body = document.createElement("span");
+      body.textContent = message.body;
+      button.append(meta, body);
+      item.append(button);
+      list.append(item);
+    }
+    const status = this.root.querySelector<HTMLElement>("#direct-search-status");
+    if (status)
+      status.textContent = this.searchResults.length
+        ? t("找到 {count} 条消息", { count: this.searchResults.length })
+        : t("没有匹配的聊天记录");
+  }
+
+  /// Only this device loses the conversation; no wire message is sent.
+  async clearHistory(): Promise<void> {
+    if (!this.peer || !window.confirm(t("确定清空本机的聊天记录吗？对方的设备不受影响。"))) return;
+    const peer = this.peer,
+      generation = this.generation;
+    try {
+      const removed = await invoke<number>("v1_clear_direct_history", { peer });
+      if (generation !== this.generation) return;
+      this.messages = [];
+      this.hasOlder = false;
+      this.refreshBefore = null;
+      this.offers = [];
+      this.searchResults = [];
+      this.paint("bottom");
+      this.paintSearchResults();
+      this.onChange();
+      workspace.notify(t("已清空本机的聊天记录（{count} 条）", { count: removed }));
+    } catch (error) {
+      this.status("#direct-error", trError(error, t("无法清空聊天记录")));
+    }
   }
 
   clear(): void {
@@ -115,6 +404,7 @@ export class DirectChat {
     this.generation++;
     this.offers = [];
     this.staged = [];
+    this.quoted = null;
     this.paintStaging();
     this.stopPolling();
   }
@@ -130,6 +420,43 @@ export class DirectChat {
   }
   addressDraft(value: string): void {
     if (this.peer) this.addressDrafts.set(this.peer, value);
+  }
+
+  quote(messageId: string): void {
+    const message = this.messages.find((item) => item.id === messageId);
+    if (!message || message.recalled_at) return;
+    const image = this.isImageMessage(message);
+    if (message.kind === "file" && !image) return;
+    const batch = image ? this.batches.get(message.id) : undefined;
+    const preview = image
+      ? batch && this.batchCaptions.get(batch)?.trim()
+        ? previewOfDirect(this.batchCaptions.get(batch)!)
+        : t("图片")
+      : previewOfDirect(message.body);
+    this.quoted = {
+      id: batch ? (this.batchAnchors.get(batch) ?? message.id) : message.id,
+      name: message.sender === this.peer ? this.name || t("对方") : t("我"),
+      preview,
+    };
+    this.paintReplyBar();
+    this.root.querySelector<HTMLTextAreaElement>("#direct-input")?.focus();
+  }
+
+  cancelQuote(): void {
+    this.quoted = null;
+    this.paintReplyBar();
+  }
+
+  private paintReplyBar(): void {
+    const bar = this.root.querySelector<HTMLElement>("#direct-reply-bar");
+    const text = this.root.querySelector<HTMLElement>("#direct-reply-text");
+    if (!bar || !text) return;
+    bar.hidden = !this.quoted;
+    text.textContent = this.quoted ? `${t("引用")}${this.quoted.name}：${this.quoted.preview}` : "";
+  }
+
+  private isImageMessage(message: DirectMessage): boolean {
+    return message.kind === "file" && /\.(png|jpe?g|gif|webp|bmp)$/i.test(message.file_name ?? "");
   }
 
   async hide(): Promise<void> {
@@ -196,6 +523,7 @@ export class DirectChat {
     const staged = this.staged.slice();
     const imageRefs = this.imageRefs(staged);
     const plainBody = body;
+    const replyTo = this.quoted?.id ?? null;
     if (!body.trim() && !staged.length) {
       this.status("#direct-error", t("请输入消息，或先添加图片/文件"));
       return;
@@ -218,10 +546,14 @@ export class DirectChat {
         for (const path of files)
           await invoke<DirectMessage>("v1_queue_direct_file", { peer, path });
         if (!images.length && plainBody.trim())
-          await invoke<DirectMessage>("v1_queue_direct", { peer, body: plainBody });
+          await invoke<DirectMessage>("v1_queue_direct", { peer, body: plainBody, replyTo });
         this.staged = [];
         this.paintStaging();
         if (this.drafts.get(peer) === plainBody) this.drafts.set(peer, "");
+        if (images.length || plainBody.trim()) {
+          this.quoted = null;
+          this.paintReplyBar();
+        }
         if (generation === this.generation) {
           if (input.isConnected && editorText(input) === body) setEditorText(input, "");
           await this.load(false, true);
@@ -235,8 +567,10 @@ export class DirectChat {
         }
         return;
       }
-      const message = await invoke<DirectMessage>("v1_queue_direct", { peer, body });
+      const message = await invoke<DirectMessage>("v1_queue_direct", { peer, body, replyTo });
       if (this.drafts.get(peer) === plainBody) this.drafts.set(peer, "");
+      this.quoted = null;
+      this.paintReplyBar();
       if (generation === this.generation) {
         if (input.isConnected && editorText(input) === body) setEditorText(input, "");
         if (!this.messages.some((item) => item.id === message.id)) {
@@ -280,7 +614,8 @@ export class DirectChat {
   }
 
   async queueImages(paths: string[]): Promise<void> {
-    if (!this.peer || !paths.length) return;
+    if (!this.peer || this.attaching) return;
+    if (!paths.length) return;
     await this.stagePaths(paths);
   }
 
@@ -291,16 +626,19 @@ export class DirectChat {
         {
           message_id: string;
           batch_id: string;
+          anchor_id: string;
           caption: string;
           mixed_content: { parts: MixedContentManifestPart[] } | null;
         }[]
       >("v1_image_batches", { kind: "direct", target: this.peer });
       this.batches.clear();
       this.batchCaptions.clear();
+      this.batchAnchors.clear();
       this.batchContents.clear();
       for (const row of rows) {
         this.batches.set(row.message_id, row.batch_id);
         this.batchCaptions.set(row.batch_id, row.caption);
+        this.batchAnchors.set(row.batch_id, row.anchor_id);
         // Rust sends `{ parts: [...] }`; guard the shape so a field change cannot
         // turn the bubble loop into "content is not iterable".
         if (Array.isArray(row.mixed_content?.parts)) {
@@ -379,8 +717,10 @@ export class DirectChat {
             insertImageNode(input, createImageNode(input.ownerDocument, marker, name, preview));
             this.draft(editorText(input));
           }
+          this.staged.push({ path, name, image, preview, token });
+        } else if (!this.staged.some((item) => item.path === path)) {
+          this.staged.push({ path, name, image, preview });
         }
-        this.staged.push({ path, name, image, preview, token });
       }
       this.paintStaging();
       this.status(
@@ -562,6 +902,8 @@ export class DirectChat {
 
   private canRecall(message: DirectMessage): boolean {
     if (message.sender === this.peer || message.recalled_at) return false;
+    // An unfinished file never reached the peer, so the 2-minute window does not apply.
+    if (message.kind === "file" && message.file_status !== "completed") return true;
     return Date.now() / 1000 - message.created_at <= 120;
   }
 
@@ -673,10 +1015,21 @@ export class DirectChat {
     if (generation !== this.generation) return;
     this.peer = peer;
     this.name = name;
+    try {
+      const contacts =
+        await invoke<{ fingerprint: string; display_name: string; remark: string | null }[]>(
+          "v1_list_contacts",
+        );
+      const contact = contacts.find((item) => item.fingerprint === peer);
+      if (contact) this.name = contact.remark || contact.display_name;
+    } catch {
+      /* the caller's name is a good fallback */
+    }
     this.messages = [];
     this.address = "";
     this.hasOlder = false;
     this.refreshBefore = null;
+    this.quoted = null;
     this.loading = false;
     this.previews.clear();
     this.previewPending.clear();
@@ -702,6 +1055,9 @@ export class DirectChat {
         t("尚未记录对方地址：消息会一直显示“待发送”，请填入对方 IP:端口并保存地址。"),
       );
     void this.loadOffers();
+    void this.loadInfoPrefs();
+    void this.loadInfoFlags();
+    this.paintInfo();
     this.startPolling();
   }
 
@@ -992,6 +1348,7 @@ export class DirectChat {
         this.renderedBatches.add(batch);
         const bubble = document.createElement("div");
         bubble.className = "message-bubble image-batch";
+        this.appendQuoteBlock(bubble, message);
         const content = this.batchContents.get(batch);
         if (content) {
           const mixed = document.createElement("div");
@@ -1060,6 +1417,7 @@ export class DirectChat {
       } else if (message.kind === "file") {
         const bubble = document.createElement("div");
         bubble.className = "message-bubble file-bubble";
+        this.appendQuoteBlock(bubble, message);
         const name = document.createElement("div");
         name.className = "file-title";
         name.textContent = message.file_name ?? message.body;
@@ -1074,7 +1432,7 @@ export class DirectChat {
         bubble.append(meta);
         bubble.addEventListener("contextmenu", (event) => this.fileMenu(event, message));
         bubble.addEventListener("click", (event) => {
-          if ((event.target as HTMLElement).closest(".linkish")) return;
+          if ((event.target as HTMLElement).closest(".linkish, .quote-block")) return;
           this.activateFile(message);
         });
         if (message.file_status === "completed") {
@@ -1098,6 +1456,7 @@ export class DirectChat {
       } else {
         const body = document.createElement("div");
         body.className = "message-bubble";
+        this.appendQuoteBlock(body, message);
         body.append(linkifiedText(message.body));
         body.addEventListener("contextmenu", (event) => this.textMenu(event, message));
         column.append(body);
@@ -1106,6 +1465,17 @@ export class DirectChat {
       time.className = "message-time";
       time.textContent = formatStamp(message.created_at);
       column.prepend(time);
+      if (message.kind === "text" || this.isImageMessage(message)) {
+        const tools = document.createElement("div");
+        tools.className = "message-tools";
+        const reply = document.createElement("button");
+        reply.className = "linkish";
+        reply.textContent = t("引用");
+        reply.dataset.action = "direct-reply";
+        reply.dataset.id = message.id;
+        tools.append(reply);
+        column.append(tools);
+      }
       if (!incoming) {
         const status = document.createElement("small");
         status.className = "message-status";
@@ -1133,14 +1503,35 @@ export class DirectChat {
 
   render(): void {
     const name = this.root.querySelector<HTMLElement>("#direct-name");
-    const input = this.root.querySelector<HTMLElement>("#direct-input");
+    const input = this.root.querySelector<HTMLTextAreaElement>("#direct-input");
     const address = this.root.querySelector<HTMLInputElement>("#direct-address");
     if (name) name.textContent = this.name;
-    if (input) setEditorText(input, this.drafts.get(this.peer) ?? "");
+    if (input) input.value = this.drafts.get(this.peer) ?? "";
     if (address) address.value = this.addressDrafts.get(this.peer) ?? this.address;
+    this.applyInfo();
+    const prefs = this.root.querySelector<HTMLElement>("#direct-info-prefs");
+    if (prefs && !prefs.childElementCount) this.paintInfo();
+    else this.paintInfoChecks();
     this.paintStaging();
+    this.paintReplyBar();
     this.paint("bottom");
   }
+
+  private appendQuoteBlock(container: HTMLElement, message: DirectMessage): void {
+    if (!message.reply_preview) return;
+    const quote = document.createElement("button");
+    quote.className = "quote-block";
+    quote.dataset.action = "direct-jump";
+    if (message.reply_to) quote.dataset.id = message.reply_to;
+    quote.textContent = `${message.reply_sender ?? t("原消息")}：${message.reply_preview}`;
+    container.append(quote);
+  }
+}
+
+function previewOfDirect(body: string): string {
+  const collapsed = body.split(/\s+/).filter(Boolean).join(" ");
+  const chars = Array.from(collapsed);
+  return chars.length > 160 ? `${chars.slice(0, 160).join("")}…` : collapsed;
 }
 
 function fileStatus(message: DirectMessage): string {
@@ -1278,7 +1669,10 @@ function sameMessages(a: DirectMessage[], b: DirectMessage[]): boolean {
       item.status === other.status &&
       item.recalled_at === other.recalled_at &&
       item.file_status === other.file_status &&
-      item.file_transferred === other.file_transferred
+      item.file_transferred === other.file_transferred &&
+      item.reply_to === other.reply_to &&
+      item.reply_sender === other.reply_sender &&
+      item.reply_preview === other.reply_preview
     );
   });
 }

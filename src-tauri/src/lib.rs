@@ -183,8 +183,24 @@ fn migrate_legacy_data(legacy: &Path, target: &Path) {
     }
 }
 
+/// A second launch must never become a second instance: it would add another main
+/// window, another tray icon, and another listener that competes for the same data
+/// directory. The plugin keeps a named lock (`<identifier>-sim`) for the running
+/// process, and a later launch forwards its arguments to the first instance and
+/// exits before any window, tray or listener exists.
+fn single_instance_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        crate::log_info!("检测到 Qbird 已在运行，唤起已有窗口并退出新进程");
+        show_main_window(app);
+    })
+}
+
 pub fn run() {
     tauri::Builder::default()
+        // Registered before every other plugin and before `setup`: the guard has to
+        // abort a duplicate launch while the data directory and the tray are still
+        // untouched.
+        .plugin(single_instance_plugin())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let default_dir = app.path().app_data_dir()?;
@@ -218,6 +234,21 @@ pub fn run() {
                     .title("Qbird").inner_size(1100.0, 740.0).min_inner_size(700.0, 480.0)
                     .build().map_err(|error| Box::new(std::io::Error::other(error.to_string())))?;
                 let _ = window.set_focus();
+
+                // The notice popup is created once at startup and kept hidden. The
+                // frontend used to call v1_show_notice on a window that never existed,
+                // so the default "popup" mode silently did nothing.
+                let notice = WebviewWindowBuilder::new(app, "notice", WebviewUrl::App("notify.html".into()))
+                    .title("Qbird 提醒")
+                    .inner_size(360.0, 132.0)
+                    .decorations(false)
+                    .resizable(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .transparent(true)
+                    .visible(false)
+                    .build().map_err(|error| Box::new(std::io::Error::other(error.to_string())))?;
+                let _ = notice.set_focusable(false);
             }
             crate::log_info!("启动监听与守护线程已安排");
             app_state::start_listener_on_launch(app.handle().clone());
@@ -239,6 +270,8 @@ pub fn run() {
             app_state::v1_file_accept_settings,
             app_state::v1_set_file_accept_policy,
             app_state::v1_remember_file_source,
+            app_state::v1_hold_file_transfer,
+            app_state::v1_resume_file_transfer,
             app_state::v1_forget_file_sources,
             app_state::v1_file_recv_settings,
             app_state::v1_set_file_recv_dir,
@@ -356,6 +389,8 @@ pub fn run() {
             app_state::v1_remove_contact,
             app_state::v1_export_chat_archives,
             app_state::v1_set_chat_display,
+            app_state::v1_ui_pref,
+            app_state::v1_set_ui_pref,
             app_state::v1_migration_notice,
             app_state::v1_open_logs_dir,
             app_state::v1_create_group,
@@ -371,6 +406,7 @@ pub fn run() {
             app_state::v1_open_group,
             app_state::v1_hide_group,
             app_state::v1_set_conversation_muted,
+            app_state::v1_set_conversation_pinned,
             app_state::v1_mark_conversation_unread,
             app_state::v1_queue_group,
             app_state::v1_queue_direct_images,
@@ -388,6 +424,8 @@ pub fn run() {
             app_state::v1_set_group_notice,
             app_state::v1_dissolve_group,
             app_state::v1_search_direct,
+            app_state::v1_clear_direct_history,
+            app_state::v1_shared_groups,
             app_state::v1_search_group,
             app_state::v1_search_all,
             app_state::v1_search_chat_history,
@@ -406,6 +444,12 @@ pub fn run() {
             app_state::v1_join_requests,
             app_state::v1_resolve_join_request,
             app_state::v1_add_group_member,
+            app_state::v1_add_group_members,
+            app_state::v1_set_group_admin,
+            app_state::v1_group_history_preview,
+            app_state::v1_sync_group_history,
+            app_state::v1_group_sync_banner,
+            app_state::v1_dismiss_group_sync_banner,
             app_state::v1_remove_group_member,
             app_state::v1_leave_group,
             app_state::v1_recall_message,
@@ -423,9 +467,12 @@ pub fn run() {
             tray_lang::v1_set_language,
             app_state::v1_set_notice_settings,
             notice::v1_flash_tray,
+            notice::v1_flash_window,
             notice::v1_show_notice,
+            notice::v1_resize_notice,
             notice::v1_hide_notice,
             notice::v1_open_notice,
+            notice::v1_main_window_in_background,
             app_state::v1_probe_peer
         ])
         .run(tauri::generate_context!())

@@ -129,10 +129,10 @@ pub fn v1_list_direct(state: tauri::State<'_, AppState>, peer: String, limit: u3
 }
 
 #[tauri::command]
-pub fn v1_queue_direct(state: tauri::State<'_, AppState>, peer: String, body: String) -> Result<crate::storage::DirectMessage, String> {
+pub fn v1_queue_direct(state: tauri::State<'_, AppState>, peer: String, body: String, reply_to: Option<String>) -> Result<crate::storage::DirectMessage, String> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "系统时间无效".to_owned())?.as_secs();
     let created_at = i64::try_from(now).map_err(|_| "系统时间无效".to_owned())?;
-    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?.queue_direct(&state.identity.fingerprint(), &peer, &body, created_at)
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?.queue_direct_with_reply(&state.identity.fingerprint(), &peer, &body, created_at, reply_to.as_deref())
         .map_err(|_| "联系人未确认，或消息为空、过长或无法保存".to_owned())
 }
 
@@ -700,6 +700,25 @@ pub fn v1_set_chat_display(state: tauri::State<'_, AppState>, show_seconds: bool
     Ok(ChatDisplaySettings { show_seconds })
 }
 
+/// Interface preferences (sidebar layout, member-name display) reuse the small
+/// key/value settings table, so they survive a restart without a migration. The
+/// `ui_` prefix is enforced here so these commands can never rewrite feature
+/// flags such as `chat_show_seconds`; storage still caps key/value length.
+#[tauri::command]
+pub fn v1_ui_pref(state: tauri::State<'_, AppState>, key: String) -> Result<Option<String>, String> {
+    if !key.starts_with("ui_") { return Err("界面偏好键名不合法".to_owned()); }
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    store.get_setting(&key).map_err(|_| "无法读取界面偏好".to_owned())
+}
+
+#[tauri::command]
+pub fn v1_set_ui_pref(state: tauri::State<'_, AppState>, key: String, value: Option<String>) -> Result<(), String> {
+    if !key.starts_with("ui_") { return Err("界面偏好键名不合法".to_owned()); }
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    store.set_setting(&key, value.as_deref()).map_err(|_| "无法保存界面偏好".to_owned())?;
+    Ok(())
+}
+
 /// Exportable conversations for the archive wizard: self, verified direct
 /// contacts and active groups.
 #[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
@@ -1263,6 +1282,26 @@ pub fn v1_resolve_file_offer(state: tauri::State<'_, AppState>, id: String, acce
     };
     state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
         .resolve_file_offer(&id, accept, chosen.as_deref()).map_err(|_| "无法更新文件确认状态".to_owned())
+}
+
+/// Hold a transfer: bytes are kept and the retry worker stops re-offering it.
+#[tauri::command]
+pub fn v1_hold_file_transfer(state: tauri::State<'_, AppState>, id: String) -> Result<bool, String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs() as i64).map_err(|_| "系统时间异常".to_owned())?;
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .hold_file_transfer(&id, now).map_err(|_| "无法暂停传输".to_owned())?;
+    Ok(true)
+}
+
+/// Resume from the recorded offset on the next offer.
+#[tauri::command]
+pub fn v1_resume_file_transfer(state: tauri::State<'_, AppState>, id: String) -> Result<bool, String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs() as i64).map_err(|_| "系统时间异常".to_owned())?;
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .resume_file_transfer(&id, now).map_err(|_| "无法继续传输".to_owned())?;
+    Ok(true)
 }
 
 /// Remember a contact or group so later offers from it skip the prompt.
@@ -2120,8 +2159,14 @@ pub fn v1_list_conversations(state: tauri::State<'_, AppState>) -> Result<Vec<cr
 }
 
 /// Opens (or focuses) the standalone chat-records window for one conversation.
+///
+/// This command must stay `async`. A synchronous command runs on the IPC thread,
+/// where building a webview blocks waiting for the main thread and deadlocks the
+/// app: the stalled main thread never serves the new window's asset requests
+/// (blank content) nor processes its close command (unclosable window). The
+/// screenshot overlay command above is async for the same reason.
 #[tauri::command]
-pub fn v1_open_records_window(app: tauri::AppHandle, kind: String, id: String) -> Result<(), String> {
+pub async fn v1_open_records_window(app: tauri::AppHandle, kind: String, id: String) -> Result<(), String> {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
     let label = match kind.as_str() {
         "self" => "records-self".to_string(),
@@ -2374,6 +2419,18 @@ pub fn v1_hide_group(state: tauri::State<'_, AppState>, group_id: String) -> Res
         .hide_group(&group_id, &self_id).map_err(|_| "无法隐藏会话".to_owned())
 }
 
+/// Same routing as the mute toggle: `kind` is "self", "direct" or "group".
+#[tauri::command]
+pub fn v1_set_conversation_pinned(state: tauri::State<'_, AppState>, kind: String, id: String, pinned: bool) -> Result<bool, String> {
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    match kind.as_str() {
+        "self" => store.set_self_pinned(pinned).map_err(|_| "无法更新置顶".to_owned()),
+        "direct" => store.set_direct_pinned(&id, pinned).map_err(|_| "无法更新置顶".to_owned()),
+        "group" => store.set_group_pinned(&id, &state.identity.fingerprint(), pinned).map_err(|_| "无法更新置顶".to_owned()),
+        _ => Err("未知的会话类型".to_owned()),
+    }
+}
+
 /// One entry point for the conversation list's right-click menu: `kind` is
 /// "self", "direct" or "group" and `id` is the peer fingerprint or group id.
 #[tauri::command]
@@ -2491,7 +2548,7 @@ fn resolve_mixed_image_ids(mut draft: crate::protocol::MixedContent, ids: &[Stri
 }
 
 #[tauri::command]
-pub async fn v1_queue_direct_images(state: tauri::State<'_, AppState>, peer: String, paths: Vec<String>, caption: String)
+pub async fn v1_queue_direct_images(state: tauri::State<'_, AppState>, peer: String, paths: Vec<String>, caption: String, reply_to: Option<String>)
     -> Result<Vec<crate::storage::DirectMessage>, String> {
     let store = Arc::clone(&state.store);
     let sender = state.identity.fingerprint();
@@ -2508,7 +2565,7 @@ pub async fn v1_queue_direct_images(state: tauri::State<'_, AppState>, peer: Str
             if size > crate::protocol::MAX_FILE_BYTES { return Err("图片超过 512 MiB 限制".to_owned()); }
             let sha256 = crate::files::sha256_file(&source).map_err(|_| "无法计算校验值".to_owned())?;
             let message = store.lock().map_err(|_| "本地存储不可用".to_owned())?
-                .queue_direct_file(&sender, &peer, &name, size, &sha256, &source, created_at)
+                .queue_direct_file_with_reply(&sender, &peer, &name, size, &sha256, &source, created_at, reply_to.as_deref())
                 .map_err(|_| "对方须为已确认联系人".to_owned())?;
             store.lock().map_err(|_| "本地存储不可用".to_owned())?
                 .attach_image_batch(&message.id, &batch, &caption, created_at)
@@ -2549,7 +2606,7 @@ pub async fn v1_queue_direct_mixed(state: tauri::State<'_, AppState>, peer: Stri
 }
 
 #[tauri::command]
-pub async fn v1_queue_group_images(state: tauri::State<'_, AppState>, group_id: String, paths: Vec<String>, caption: String)
+pub async fn v1_queue_group_images(state: tauri::State<'_, AppState>, group_id: String, paths: Vec<String>, caption: String, reply_to: Option<String>)
     -> Result<Vec<crate::storage::GroupMessage>, String> {
     let store = Arc::clone(&state.store);
     let sender = state.identity.fingerprint();
@@ -2566,7 +2623,7 @@ pub async fn v1_queue_group_images(state: tauri::State<'_, AppState>, group_id: 
             if size > crate::protocol::MAX_FILE_BYTES { return Err("图片超过 512 MiB 限制".to_owned()); }
             let sha256 = crate::files::sha256_file(&source).map_err(|_| "无法计算校验值".to_owned())?;
             let message = store.lock().map_err(|_| "本地存储不可用".to_owned())?
-                .queue_group_file(&sender, &group_id, &name, size, &sha256, &source, created_at)
+                .queue_group_file_with_reply(&sender, &group_id, &name, size, &sha256, &source, created_at, reply_to.as_deref())
                 .map_err(|_| "群不存在或你不是活跃成员".to_owned())?;
             store.lock().map_err(|_| "本地存储不可用".to_owned())?
                 .attach_image_batch(&message.id, &batch, &caption, created_at)
@@ -2691,6 +2748,30 @@ pub fn v1_dissolve_group(state: tauri::State<'_, AppState>, group_id: String) ->
     if dissolved { Ok(()) } else { Err("只有群主可以解散该群".into()) }
 }
 
+/// Clears only this device's copy of a verified contact's conversation.
+#[derive(Debug, serde::Serialize)]
+pub struct SharedGroup {
+    pub id: String,
+    pub name: String,
+}
+
+/// Active groups shared with a verified contact, for the contact card.
+#[tauri::command]
+pub fn v1_shared_groups(state: tauri::State<'_, AppState>, peer: String) -> Result<Vec<SharedGroup>, String> {
+    let self_id = state.identity.fingerprint();
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .shared_groups(&self_id, &peer)
+        .map(|groups| groups.into_iter().map(|(id, name)| SharedGroup { id, name }).collect())
+        .map_err(|_| "无法读取共同群".to_owned())
+}
+
+#[tauri::command]
+pub fn v1_clear_direct_history(state: tauri::State<'_, AppState>, peer: String) -> Result<u32, String> {
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .clear_direct_history(&peer).map(|count| u32::try_from(count).unwrap_or(u32::MAX))
+        .map_err(|_| "无法清空聊天记录".to_owned())
+}
+
 #[tauri::command]
 pub fn v1_search_direct(state: tauri::State<'_, AppState>, peer: String, query: String,
     category: String, limit: u32, offset: u32) -> Result<Vec<crate::storage::DirectMessage>, String> {
@@ -2719,6 +2800,106 @@ pub fn v1_add_group_member(state: tauri::State<'_, AppState>, group_id: String, 
     let added = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
         .add_group_member(&group_id, &actor, &member, now).map_err(|_| "无法添加成员".to_owned())?;
     if added { Ok(()) } else { Err("只有群主可以添加，且该联系人须已确认、尚未在群中".into()) }
+}
+
+/// Batch invitation behind the multi-select picker. The 256-member cap is
+/// checked here first so the error can name the limit and the current count.
+#[tauri::command]
+pub fn v1_add_group_members(state: tauri::State<'_, AppState>, group_id: String, members: Vec<String>) -> Result<(), String> {
+    let actor = state.identity.fingerprint();
+    let now = unix_now()?;
+    let targets: Vec<String> = members.into_iter().filter(|member| !member.is_empty()).collect();
+    if targets.is_empty() { return Err("请先勾选要邀请的联系人".into()); }
+    let active = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .list_group_members(&group_id).map_err(|_| "无法读取群成员".to_owned())?
+        .into_iter().filter(|item| item.active).count();
+    let cap = crate::protocol::MAX_GROUP_MEMBERS;
+    if active + targets.len() > cap {
+        return Err(format!("群成员上限 {cap} 人，当前 {active} 人，无法一次邀请 {} 人", targets.len()));
+    }
+    let added = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .add_group_members(&group_id, &actor, &targets, now).map_err(|_| "无法添加成员".to_owned())?;
+    if added { Ok(()) } else { Err("只有群主和管理员可以邀请，且联系人须已确认、尚未在群中".into()) }
+}
+
+/// Recent messages offered by the inviter's own history, newest first. The
+/// panel renders at most twenty of them; selection is by message id.
+#[tauri::command]
+pub fn v1_group_history_preview(state: tauri::State<'_, AppState>, group_id: String, limit: u32) -> Result<Vec<crate::protocol::HistoryItem>, String> {
+    let limit = limit.clamp(1, crate::protocol::MAX_HISTORY_ITEMS as u32);
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    let messages = store.list_group_messages(&group_id, limit, None).map_err(|_| "无法读取聊天记录".to_owned())?;
+    Ok(messages.into_iter().map(|message| crate::protocol::HistoryItem {
+        id: message.id, sender: message.sender, sender_name: message.sender_name,
+        body: message.body, created_at: message.created_at, logical: message.logical,
+    }).collect())
+}
+
+/// Queue a copy of the checked history for every invited member. Nothing is
+/// written to the inviter's own conversation; targets must be active members.
+#[tauri::command]
+pub fn v1_sync_group_history(state: tauri::State<'_, AppState>, group_id: String,
+    members: Vec<String>, ids: Vec<String>, from_name: String) -> Result<(), String> {
+    let self_id = state.identity.fingerprint();
+    let now = unix_now()?;
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    match store.get_member_role(&group_id, &self_id).map_err(|_| "无法读取群身份".to_owned())?.as_deref() {
+        Some("owner") | Some("admin") => {}
+        _ => return Err("只有群主或管理员可以同步聊天记录".into()),
+    }
+    if from_name.is_empty() || from_name.len() > 128 || from_name.chars().any(char::is_control) {
+        return Err("无效的名字".into());
+    }
+    let wanted: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let messages = store.list_group_messages(&group_id, crate::protocol::MAX_HISTORY_ITEMS as u32, None)
+        .map_err(|_| "无法读取聊天记录".to_owned())?;
+    let selected: Vec<crate::protocol::HistoryItem> = messages.into_iter()
+        .filter(|message| wanted.contains(message.id.as_str()))
+        .map(|message| crate::protocol::HistoryItem {
+            id: message.id, sender: message.sender, sender_name: message.sender_name,
+            body: message.body, created_at: message.created_at, logical: message.logical,
+        }).collect();
+    let (items, truncated) = crate::protocol::trim_history_for_wire(selected);
+    if items.is_empty() { return Err("请先勾选要同步的消息".into()); }
+    let payload = serde_json::json!({
+        "from": self_id, "from_name": from_name, "synced_at": now,
+        "messages": items, "truncated": truncated,
+    }).to_string();
+    let mut queued = 0usize;
+    for member in members {
+        if member == self_id || member.is_empty() { continue; }
+        if !store.get_member_role(&group_id, &member).map_err(|_| "无法读取群成员".to_owned())?.is_some() { continue; }
+        store.queue_history_control(&group_id, &member, &payload, now)
+            .map_err(|_| "无法排队同步记录".to_owned())?;
+        queued += 1;
+    }
+    if queued == 0 { return Err("没有可接收的成员".into()); }
+    Ok(())
+}
+
+/// Banner shown to a recipient after a history handover, as a JSON string.
+#[tauri::command]
+pub fn v1_group_sync_banner(state: tauri::State<'_, AppState>, group_id: String) -> Result<Option<String>, String> {
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    store.group_sync_banner(&group_id).map_err(|_| "无法读取横幅".to_owned())
+}
+
+/// Dismisses the banner permanently for this group.
+#[tauri::command]
+pub fn v1_dismiss_group_sync_banner(state: tauri::State<'_, AppState>, group_id: String) -> Result<(), String> {
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    store.dismiss_group_sync_banner(&group_id).map_err(|_| "无法关闭横幅".to_owned())?;
+    Ok(())
+}
+
+/// Appoints or revokes an administrator; the owner is the only caller allowed.
+#[tauri::command]
+pub fn v1_set_group_admin(state: tauri::State<'_, AppState>, group_id: String, member: String, is_admin: bool) -> Result<(), String> {
+    let actor = state.identity.fingerprint();
+    let now = unix_now()?;
+    let changed = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .set_group_admin(&group_id, &actor, &member, is_admin, now).map_err(|_| "无法设置管理员".to_owned())?;
+    if changed { Ok(()) } else { Err("只有群主可以设置管理员，且目标须为群内成员".into()) }
 }
 
 /// Avatar bytes for one group; only readable by active members.
@@ -3065,6 +3246,10 @@ pub struct NoticeSettings {
     pub mode: String,
     pub raise_window: bool,
     pub preview: bool,
+    /// Direct-message alert behavior: `standard` (notification) or `raise`
+    /// (restore the main window and open the conversation). Groups always use
+    /// the standard notification path.
+    pub dm_alert: String,
 }
 
 fn read_notice_settings(store: &crate::storage::Store) -> Result<NoticeSettings, String> {
@@ -3074,7 +3259,9 @@ fn read_notice_settings(store: &crate::storage::Store) -> Result<NoticeSettings,
         .as_deref() == Some("1");
     let preview = store.get_setting("notice_preview").map_err(|_| "无法读取提醒设置".to_owned())?
         .as_deref() != Some("0");
-    Ok(NoticeSettings { mode, raise_window, preview })
+    let dm_alert = store.get_setting("notice_dm_alert").map_err(|_| "无法读取提醒设置".to_owned())?
+        .unwrap_or_else(|| "standard".into());
+    Ok(NoticeSettings { mode, raise_window, preview, dm_alert })
 }
 
 #[tauri::command]
@@ -3084,13 +3271,16 @@ pub fn v1_notice_settings(state: tauri::State<'_, AppState>) -> Result<NoticeSet
 }
 
 #[tauri::command]
-pub fn v1_set_notice_settings(state: tauri::State<'_, AppState>, mode: String, raise_window: bool, preview: bool)
-    -> Result<NoticeSettings, String> {
+pub fn v1_set_notice_settings(
+    state: tauri::State<'_, AppState>, mode: String, raise_window: bool, preview: bool, dm_alert: String
+) -> Result<NoticeSettings, String> {
     if !matches!(mode.as_str(), "popup" | "tray" | "off") { return Err("未知的提醒方式".into()); }
+    if !matches!(dm_alert.as_str(), "standard" | "raise") { return Err("未知的私信提醒方式".into()); }
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
     store.set_setting("notice_mode", Some(&mode)).map_err(|_| "无法保存提醒设置".to_owned())?;
     store.set_setting("notice_raise_window", Some(if raise_window { "1" } else { "0" })).map_err(|_| "无法保存提醒设置".to_owned())?;
     store.set_setting("notice_preview", Some(if preview { "1" } else { "0" })).map_err(|_| "无法保存提醒设置".to_owned())?;
+    store.set_setting("notice_dm_alert", Some(&dm_alert)).map_err(|_| "无法保存提醒设置".to_owned())?;
     read_notice_settings(&store)
 }
 

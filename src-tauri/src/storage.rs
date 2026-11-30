@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 27;
+const SCHEMA_VERSION: i64 = 31;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -123,6 +123,9 @@ pub struct DirectMessage {
     pub created_at: i64,
     pub logical: i64,
     pub status: String,
+    pub reply_to: Option<String>,
+    pub reply_sender: Option<String>,
+    pub reply_preview: Option<String>,
     pub kind: String,
     pub file_name: Option<String>,
     pub file_size: Option<i64>,
@@ -182,7 +185,7 @@ pub enum GroupFileDecision {
     NotMember,
 }
 
-const MESSAGE_COLUMNS: &str = "m.id, m.peer, m.sender, m.body, m.created_at, m.logical, m.status, m.kind, m.file_name, m.file_size, m.file_sha256, f.status, f.transferred, f.error, m.recalled_at";
+const MESSAGE_COLUMNS: &str = "m.id, m.peer, m.sender, m.body, m.created_at, m.logical, m.status, m.kind, m.file_name, m.file_size, m.file_sha256, f.status, f.transferred, f.error, m.recalled_at, m.reply_to, m.reply_sender, m.reply_preview";
 
 #[derive(Debug, serde::Deserialize)]
 pub struct DirectCursor {
@@ -203,6 +206,8 @@ pub struct Conversation {
     pub unread: u32,
     /// Local "do not disturb" flag; the UI shows a dot instead of a count.
     pub muted: bool,
+    /// Local "keep at the top" flag; ordering is pinned-first, then recency.
+    pub pinned: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -323,6 +328,9 @@ pub struct GroupMessage {
     pub file_error: Option<String>,
     /// Unix time when the sender withdrew this message; body is blank in that case.
     pub recalled_at: Option<i64>,
+    /// Fingerprint of the member who handed this message over as history.
+    /// Live messages leave this NULL and render exactly as before.
+    pub synced_from: Option<String>,
 }
 
 /// Which conversation a received file belongs to; direct and group files keep
@@ -428,6 +436,7 @@ pub struct PluginRow {
 pub struct ImageBatch {
     pub message_id: String,
     pub batch_id: String,
+    pub anchor_id: String,
     pub caption: String,
     pub mixed_content: Option<crate::protocol::MixedContent>,
 }
@@ -1112,10 +1121,132 @@ impl Store {
         }
         if version < 27 {
             let transaction = connection.transaction()?;
+            for statement in [
+                "ALTER TABLE direct_messages ADD COLUMN reply_to TEXT",
+                "ALTER TABLE direct_messages ADD COLUMN reply_sender TEXT",
+                "ALTER TABLE direct_messages ADD COLUMN reply_preview TEXT",
+            ] {
+                if let Err(error) = transaction.execute_batch(statement) {
+                    if !error.to_string().contains("duplicate column name") { return Err(error); }
+                }
+            }
             if let Err(error) = transaction.execute_batch("ALTER TABLE image_batches ADD COLUMN mixed_content TEXT") {
                 if !error.to_string().contains("duplicate column name") { return Err(error); }
             }
             transaction.execute_batch("PRAGMA user_version = 27;")?;
+            transaction.commit()?;
+        }
+        if version < 28 {
+            let transaction = connection.transaction()?;
+            // Group roles gain an administrator tier and the control outbox needs a
+            // matching kind. SQLite cannot alter a CHECK constraint, so both tables
+            // are rebuilt with every row carried over — including the unread and
+            // muted columns added by later migrations.
+            transaction.execute_batch(
+                "CREATE TABLE group_members_v28 (
+                    group_id TEXT NOT NULL REFERENCES groups(id),
+                    member TEXT NOT NULL CHECK(length(member) = 64),
+                    role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'member')),
+                    joined_at INTEGER NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+                    hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0, 1)),
+                    unread INTEGER NOT NULL DEFAULT 0 CHECK(unread >= 0),
+                    muted INTEGER NOT NULL DEFAULT 0 CHECK(muted IN (0, 1)),
+                    PRIMARY KEY(group_id, member)
+                );
+                INSERT INTO group_members_v28(group_id, member, role, joined_at, active, hidden, unread, muted)
+                    SELECT group_id, member, role, joined_at, active, hidden, unread, muted FROM group_members;
+                DROP TABLE group_members;
+                ALTER TABLE group_members_v28 RENAME TO group_members;
+                CREATE INDEX IF NOT EXISTS group_members_by_member ON group_members(member, active);
+                CREATE TABLE group_control_v28 (
+                    id TEXT PRIMARY KEY NOT NULL CHECK(length(id) = 32),
+                    group_id TEXT NOT NULL,
+                    target TEXT NOT NULL CHECK(length(target) = 64),
+                    kind TEXT NOT NULL CHECK(kind IN ('invite', 'members', 'remove', 'leave', 'transfer', 'dissolve', 'join', 'join_reject', 'recall', 'notice', 'role')),
+                    payload TEXT NOT NULL CHECK(length(payload) <= 65536),
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'delivered')),
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO group_control_v28(id, group_id, target, kind, payload, status, created_at)
+                    SELECT id, group_id, target, kind, payload, status, created_at FROM group_control;
+                DROP TABLE group_control;
+                ALTER TABLE group_control_v28 RENAME TO group_control;
+                CREATE INDEX IF NOT EXISTS group_control_pending ON group_control(target, status);
+                PRAGMA user_version = 28;",
+            )?;
+            transaction.commit()?;
+        }
+        if version < 29 {
+            let transaction = connection.transaction()?;
+            // Pinned conversations sort above the rest; per-device local state,
+            // so a plain ADD COLUMN with a code default is enough.
+            for statement in [
+                "ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1))",
+                "ALTER TABLE direct_conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1))",
+                "ALTER TABLE group_members ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1))",
+            ] {
+                if let Err(error) = transaction.execute_batch(statement) {
+                    if !error.to_string().contains("duplicate column name") { return Err(error); }
+                }
+            }
+            transaction.execute_batch("PRAGMA user_version = 29;")?;
+            transaction.commit()?;
+        }
+        if version < 30 {
+            let transaction = connection.transaction()?;
+            // History handovers store who supplied each copied message next to
+            // the message itself. Live messages keep NULL, so nothing is re-tagged.
+            match transaction.execute_batch("ALTER TABLE group_messages ADD COLUMN synced_from TEXT") {
+                Ok(()) => {}
+                Err(error) if error.to_string().contains("duplicate column name") => {}
+                Err(error) => return Err(error),
+            }
+            transaction.execute_batch("PRAGMA user_version = 30;")?;
+            transaction.commit()?;
+        }
+        if version < 31 {
+            let transaction = connection.transaction()?;
+            // Paused is a real transfer state now: the retry worker must skip it, so it
+            // has to be part of the CHECK constraint. SQLite cannot alter a CHECK.
+            transaction.execute_batch(
+                "CREATE TABLE file_transfers_v31 (
+                    message_id TEXT PRIMARY KEY NOT NULL REFERENCES direct_messages(id),
+                    peer TEXT NOT NULL CHECK(length(peer) = 64),
+                    direction TEXT NOT NULL CHECK(direction IN ('incoming', 'outgoing')),
+                    source_path TEXT,
+                    target_path TEXT,
+                    total INTEGER NOT NULL CHECK(total > 0 AND total <= 536870912),
+                    transferred INTEGER NOT NULL DEFAULT 0 CHECK(transferred >= 0 AND transferred <= total),
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'transferring', 'paused', 'completed', 'failed')),
+                    error TEXT,
+                    updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO file_transfers_v31(message_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at)
+                    SELECT message_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at FROM file_transfers;
+                 DROP TABLE file_transfers;
+                 ALTER TABLE file_transfers_v31 RENAME TO file_transfers;
+                 CREATE INDEX IF NOT EXISTS file_transfers_by_peer ON file_transfers(peer, status);
+                 CREATE TABLE group_file_transfers_v31 (
+                    message_id TEXT PRIMARY KEY NOT NULL,
+                    group_id TEXT NOT NULL CHECK(length(group_id) = 32),
+                    peer TEXT NOT NULL CHECK(length(peer) = 64),
+                    direction TEXT NOT NULL CHECK(direction IN ('incoming', 'outgoing')),
+                    source_path TEXT,
+                    target_path TEXT,
+                    total INTEGER NOT NULL CHECK(total > 0 AND total <= 536870912),
+                    transferred INTEGER NOT NULL DEFAULT 0 CHECK(transferred >= 0 AND transferred <= total),
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'transferring', 'paused', 'completed', 'failed')),
+                    error TEXT,
+                    updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO group_file_transfers_v31(message_id, group_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at)
+                    SELECT message_id, group_id, peer, direction, source_path, target_path, total, transferred, status, error, updated_at FROM group_file_transfers;
+                 DROP TABLE group_file_transfers;
+                 ALTER TABLE group_file_transfers_v31 RENAME TO group_file_transfers;
+                 CREATE INDEX IF NOT EXISTS group_file_transfers_by_peer ON group_file_transfers(peer, status);
+                 PRAGMA user_version = 31;",
+            )?;
             transaction.commit()?;
         }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
@@ -1221,10 +1352,12 @@ impl Store {
         self.connection.query_row(
             "SELECT a.peer, a.address,
                 (SELECT m.id FROM direct_messages m WHERE m.peer = a.peer AND m.sender != a.peer AND m.status = 'pending'
+                 AND NOT EXISTS(SELECT 1 FROM file_transfers f WHERE f.message_id = m.id AND f.status = 'paused')
                  ORDER BY m.logical, m.sender, m.id LIMIT 1) AS message_id
              FROM contact_addresses a JOIN contacts c ON c.fingerprint = a.peer
              WHERE c.trust_state = 'verified' AND (?1 IS NULL OR a.peer > ?1)
-             AND EXISTS(SELECT 1 FROM direct_messages m WHERE m.peer = a.peer AND m.sender != a.peer AND m.status = 'pending')
+             AND EXISTS(SELECT 1 FROM direct_messages m WHERE m.peer = a.peer AND m.sender != a.peer AND m.status = 'pending'
+                 AND NOT EXISTS(SELECT 1 FROM file_transfers f WHERE f.message_id = m.id AND f.status = 'paused'))
              ORDER BY a.peer LIMIT 1", [after],
             |row| Ok(PendingDelivery { peer: row.get(0)?, address: row.get(1)?, id: row.get(2)? }),
         ).optional()
@@ -1246,6 +1379,24 @@ impl Store {
 
     /// Toggles "do not disturb" for one direct conversation. Muting never stops the
     /// unread counter; it only asks the list to show a dot instead of a number.
+    /// Pinned-first ordering is a local preference; every conversation kind
+    /// stores its own flag, mirroring the muted trio.
+    pub fn set_self_pinned(&self, pinned: bool) -> Result<bool> {
+        Ok(self.connection.execute("UPDATE conversations SET pinned = ?1 WHERE id = 'self'", [i64::from(pinned)])? == 1)
+    }
+
+    pub fn set_direct_pinned(&self, peer: &str, pinned: bool) -> Result<bool> {
+        if !valid_fingerprint(peer) { return Err(rusqlite::Error::InvalidQuery); }
+        Ok(self.connection.execute("UPDATE direct_conversations SET pinned = ?1 WHERE peer = ?2", params![i64::from(pinned), peer])? == 1)
+    }
+
+    pub fn set_group_pinned(&self, group_id: &str, member: &str, pinned: bool) -> Result<bool> {
+        if !valid_group_id(group_id) || !valid_fingerprint(member) { return Err(rusqlite::Error::InvalidQuery); }
+        Ok(self.connection.execute(
+            "UPDATE group_members SET pinned = ?1 WHERE group_id = ?2 AND member = ?3",
+            params![i64::from(pinned), group_id, member])? == 1)
+    }
+
     pub fn set_direct_muted(&self, peer: &str, muted: bool) -> Result<bool> {
         if !valid_fingerprint(peer) { return Err(rusqlite::Error::InvalidQuery); }
         Ok(self.connection.execute(
@@ -1324,6 +1475,25 @@ impl Store {
             |row| row.get(0),
         ).optional()?;
         Ok(trust.as_deref() == Some("verified"))
+    }
+
+    /// Active groups both this identity and a verified contact belong to.
+    /// Inactive (dissolved) groups and unverified peers are omitted.
+    pub fn shared_groups(&self, self_id: &str, peer: &str) -> Result<Vec<(String, String)>> {
+        if !valid_fingerprint(self_id) || !valid_fingerprint(peer) || self_id == peer {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let verified: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')",
+            [peer], |row| row.get(0))?;
+        if !verified { return Ok(Vec::new()); }
+        let mut statement = self.connection.prepare(
+            "SELECT g.id, g.name FROM groups g
+             JOIN group_members me ON me.group_id = g.id AND me.member = ?1 AND me.active = 1
+             JOIN group_members other ON other.group_id = g.id AND other.member = ?2 AND other.active = 1
+             WHERE g.active = 1 ORDER BY g.name")?;
+        let rows = statement.query_map([self_id, peer], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
     }
 
     /// Authorization is independent of cached images and discovery hints.
@@ -1527,12 +1697,18 @@ impl Store {
 
     /// Persist before attempting transmission; wall-clock time is for display only.
     pub fn queue_direct(&self, sender: &str, peer: &str, body: &str, created_at: i64) -> Result<DirectMessage> {
+        self.queue_direct_with_reply(sender, peer, body, created_at, None)
+    }
+
+    pub fn queue_direct_with_reply(&self, sender: &str, peer: &str, body: &str, created_at: i64,
+        reply_to: Option<&str>) -> Result<DirectMessage> {
         if !valid_fingerprint(sender) || !valid_fingerprint(peer) || sender == peer || body.trim().is_empty() || body.len() > 32768 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         let tx = self.connection.unchecked_transaction()?;
         let verified: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')", [peer], |r| r.get(0))?;
         if !verified { return Err(rusqlite::Error::InvalidQuery); }
+        let (reply_sender, reply_preview) = direct_quote(&tx, sender, peer, reply_to)?;
         tx.execute("INSERT INTO direct_conversations(peer, hidden) VALUES (?1, 0) ON CONFLICT(peer) DO UPDATE SET hidden = 0", [peer])?;
         if tx.execute("UPDATE logical_clock SET value = value + 1 WHERE singleton = 1 AND value < 9223372036854775807", [])? != 1 {
             return Err(rusqlite::Error::InvalidQuery);
@@ -1540,30 +1716,41 @@ impl Store {
         let (id, logical): (String, i64) = tx.query_row("SELECT lower(hex(randomblob(16))), value FROM logical_clock WHERE singleton = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let collision: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM local_messages WHERE id = ?1 UNION ALL SELECT 1 FROM messages WHERE id = ?1)", [&id], |r| r.get(0))?;
         if collision { return Err(rusqlite::Error::InvalidQuery); }
-        tx.execute("INSERT INTO direct_messages(id, peer, sender, body, created_at, logical, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending')", params![id, peer, sender, body, created_at, logical])?;
+        tx.execute("INSERT INTO direct_messages(id, peer, sender, body, created_at, logical, status, reply_to, reply_sender, reply_preview)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?9)",
+            params![id, peer, sender, body, created_at, logical, reply_to, reply_sender, reply_preview])?;
         tx.commit()?;
         Ok(DirectMessage {
             id, peer: peer.into(), sender: sender.into(), body: body.into(), created_at, logical, status: "pending".into(),
             kind: "text".into(), file_name: None, file_size: None, file_sha256: None, file_status: None, file_transferred: None, file_error: None,
             recalled_at: None,
+            reply_to: reply_to.map(str::to_owned), reply_sender, reply_preview,
         })
     }
 
     /// `peer` must be the fingerprint authenticated by the transport, never a payload claim.
     /// Only Inserted or Duplicate may be acknowledged after this transaction returns.
     pub fn receive_direct(&self, peer: &str, id: &str, body: &str, created_at: i64, logical: i64) -> Result<IncomingResult> {
+        self.receive_direct_with_reply(peer, id, body, created_at, logical, None, None, None)
+    }
+
+    pub fn receive_direct_with_reply(&self, peer: &str, id: &str, body: &str, created_at: i64, logical: i64,
+        reply_to: Option<&str>, reply_sender: Option<&str>, reply_preview: Option<&str>) -> Result<IncomingResult> {
         if !valid_fingerprint(peer) || id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || body.is_empty() || body.len() > 32768 || logical <= 0 || logical == i64::MAX {
             return Err(rusqlite::Error::InvalidQuery);
         }
+        if !valid_reply_metadata(reply_to, reply_sender, reply_preview) { return Err(rusqlite::Error::InvalidQuery); }
         let tx = self.connection.unchecked_transaction()?;
         let verified: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')", [peer], |r| r.get(0))?;
         if !verified { return Ok(IncomingResult::Unverified); }
-        let existing: Option<(String, String, String, i64, i64, String)> = tx.query_row(
-            "SELECT peer, sender, body, created_at, logical, status FROM direct_messages WHERE id = ?1", [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        let existing: Option<(String, String, String, i64, i64, String, Option<String>, Option<String>, Option<String>)> = tx.query_row(
+            "SELECT peer, sender, body, created_at, logical, status, reply_to, reply_sender, reply_preview FROM direct_messages WHERE id = ?1", [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
         ).optional()?;
-        if let Some((old_peer, sender, old_body, time, old_logical, status)) = existing {
-            return Ok(if old_peer == peer && sender == peer && old_body == body && time == created_at && old_logical == logical && status == "received" {
+        if let Some((old_peer, sender, old_body, time, old_logical, status, old_reply_to, old_reply_sender, old_reply_preview)) = existing {
+            return Ok(if old_peer == peer && sender == peer && old_body == body && time == created_at && old_logical == logical
+                && status == "received" && old_reply_to.as_deref() == reply_to && old_reply_sender.as_deref() == reply_sender
+                && old_reply_preview.as_deref() == reply_preview {
                 IncomingResult::Duplicate
             } else { IncomingResult::IdConflict });
         }
@@ -1576,7 +1763,9 @@ impl Store {
             "INSERT INTO direct_conversations(peer, hidden, unread) VALUES (?1, 0, 1)
              ON CONFLICT(peer) DO UPDATE SET hidden = 0, unread = unread + 1", [peer],
         )?;
-        tx.execute("INSERT INTO direct_messages(id, peer, sender, body, created_at, logical, status) VALUES (?1, ?2, ?2, ?3, ?4, ?5, 'received')", params![id, peer, body, created_at, logical])?;
+        tx.execute("INSERT INTO direct_messages(id, peer, sender, body, created_at, logical, status, reply_to, reply_sender, reply_preview)
+            VALUES (?1, ?2, ?2, ?3, ?4, ?5, 'received', ?6, ?7, ?8)",
+            params![id, peer, body, created_at, logical, reply_to, reply_sender, reply_preview])?;
         tx.commit()?;
         Ok(IncomingResult::Inserted)
     }
@@ -1802,6 +1991,11 @@ impl Store {
 
     /// Queue an outgoing file. The file stays at `source`; the receiver verifies the hash.
     pub fn queue_direct_file(&self, sender: &str, peer: &str, name: &str, size: u64, sha256: &str, source: &Path, created_at: i64) -> Result<DirectMessage> {
+        self.queue_direct_file_with_reply(sender, peer, name, size, sha256, source, created_at, None)
+    }
+
+    pub fn queue_direct_file_with_reply(&self, sender: &str, peer: &str, name: &str, size: u64, sha256: &str,
+        source: &Path, created_at: i64, reply_to: Option<&str>) -> Result<DirectMessage> {
         let clean = crate::files::sanitize_name(name).ok_or(rusqlite::Error::InvalidQuery)?;
         let source_text = source.to_str().ok_or(rusqlite::Error::InvalidQuery)?;
         if !valid_fingerprint(sender) || !valid_fingerprint(peer) || sender == peer
@@ -1813,6 +2007,7 @@ impl Store {
         let tx = self.connection.unchecked_transaction()?;
         let verified: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')", [peer], |r| r.get(0))?;
         if !verified { return Err(rusqlite::Error::InvalidQuery); }
+        let (reply_sender, reply_preview) = direct_quote(&tx, sender, peer, reply_to)?;
         tx.execute("INSERT INTO direct_conversations(peer, hidden) VALUES (?1, 0) ON CONFLICT(peer) DO UPDATE SET hidden = 0", [peer])?;
         if tx.execute("UPDATE logical_clock SET value = value + 1 WHERE singleton = 1 AND value < 9223372036854775807", [])? != 1 {
             return Err(rusqlite::Error::InvalidQuery);
@@ -1821,9 +2016,9 @@ impl Store {
         let collision: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1 UNION ALL SELECT 1 FROM local_messages WHERE id = ?1)", [&id], |r| r.get(0))?;
         if collision { return Err(rusqlite::Error::InvalidQuery); }
         tx.execute(
-            "INSERT INTO direct_messages(id, peer, sender, body, created_at, logical, status, kind, file_name, file_size, file_sha256)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', 'file', ?4, ?7, ?8)",
-            params![id, peer, sender, clean, created_at, logical, size, sha256],
+            "INSERT INTO direct_messages(id, peer, sender, body, created_at, logical, status, kind, file_name, file_size, file_sha256, reply_to, reply_sender, reply_preview)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', 'file', ?4, ?7, ?8, ?9, ?10, ?11)",
+            params![id, peer, sender, clean, created_at, logical, size, sha256, reply_to, reply_sender, reply_preview],
         )?;
         tx.execute(
             "INSERT INTO file_transfers(message_id, peer, direction, source_path, target_path, total, transferred, status, updated_at)
@@ -1836,6 +2031,7 @@ impl Store {
             kind: "file".into(), file_name: Some(clean), file_size: Some(size), file_sha256: Some(sha256.into()),
             file_status: Some("pending".into()), file_transferred: Some(0), file_error: None,
             recalled_at: None,
+            reply_to: reply_to.map(str::to_owned), reply_sender, reply_preview,
         })
     }
 
@@ -1974,16 +2170,27 @@ impl Store {
     /// Target path recorded for a completed or in-flight transfer.
     pub fn file_transfer_target(&self, id: &str) -> Result<Option<PathBuf>> {
         if !valid_message_id(id) { return Err(rusqlite::Error::InvalidQuery); }
+        // target_path is nullable for a freshly queued transfer; treat NULL like a missing row.
         let value: Option<String> = self.connection.query_row(
-            "SELECT target_path FROM file_transfers WHERE message_id = ?1", [id], |row| row.get(0),
-        ).optional()?;
+            "SELECT target_path FROM file_transfers WHERE message_id = ?1", [id], |row| row.get::<_, Option<String>>(0),
+        ).optional()?.flatten();
         Ok(value.map(PathBuf::from))
     }
 
     /// Validate an offer against trust, existing records and any partial file.
     /// `peer` must be authenticated by the transport, never taken from the payload.
     pub fn receive_file_offer(&self, peer: &str, id: &str, name: &str, size: u64, sha256: &str, created_at: i64, logical: i64, now: i64) -> Result<FileOfferDecision> {
+        self.receive_file_offer_with_reply(peer, id, name, size, sha256, created_at, logical, None, None, None, now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn receive_file_offer_with_reply(&self, peer: &str, id: &str, name: &str, size: u64, sha256: &str,
+        created_at: i64, logical: i64, reply_to: Option<&str>, reply_sender: Option<&str>, reply_preview: Option<&str>, now: i64)
+        -> Result<FileOfferDecision> {
         let clean = match crate::files::sanitize_name(name) { Some(clean) => clean, None => return Ok(FileOfferDecision::Conflict) };
+        if !valid_reply_metadata(reply_to, reply_sender, reply_preview) || (reply_to.is_some() && !is_image_file(&clean)) {
+            return Ok(FileOfferDecision::Conflict);
+        }
         if !valid_fingerprint(peer) || !valid_message_id(id) || size == 0 || size > crate::protocol::MAX_FILE_BYTES
             || !valid_sha256(sha256) || logical <= 0 || logical == i64::MAX {
             return Err(rusqlite::Error::InvalidQuery);
@@ -1995,13 +2202,15 @@ impl Store {
         let dir = self.incoming_dir_for(id, RecvKind::Direct)?;
         let target = crate::files::incoming_target(&dir, id, &clean);
         let partial = crate::files::incoming_partial(&dir, id);
-        let existing: Option<(String, String, Option<String>, Option<i64>, Option<String>, i64, i64)> = tx.query_row(
-            "SELECT peer, sender, kind, file_size, file_sha256, created_at, logical FROM direct_messages WHERE id = ?1", [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+        let existing: Option<(String, String, Option<String>, Option<i64>, Option<String>, i64, i64, Option<String>, Option<String>, Option<String>)> = tx.query_row(
+            "SELECT peer, sender, kind, file_size, file_sha256, created_at, logical, reply_to, reply_sender, reply_preview FROM direct_messages WHERE id = ?1", [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
         ).optional()?;
-        if let Some((old_peer, sender, kind, old_size, old_hash, old_created, old_logical)) = existing {
+        if let Some((old_peer, sender, kind, old_size, old_hash, old_created, old_logical, old_reply_to, old_reply_sender, old_reply_preview)) = existing {
             if old_peer != peer || sender != peer || kind.as_deref() != Some("file") || old_size != Some(size_i64)
-                || old_hash.as_deref() != Some(sha256) || old_created != created_at || old_logical != logical {
+                || old_hash.as_deref() != Some(sha256) || old_created != created_at || old_logical != logical
+                || old_reply_to.as_deref() != reply_to || old_reply_sender.as_deref() != reply_sender
+                || old_reply_preview.as_deref() != reply_preview {
                 return Ok(FileOfferDecision::Conflict);
             }
             let (status, _): (String, i64) = tx.query_row(
@@ -2031,9 +2240,9 @@ impl Store {
         }
         tx.execute("INSERT INTO direct_conversations(peer, hidden) VALUES (?1, 0) ON CONFLICT(peer) DO UPDATE SET hidden = 0", [peer])?;
         tx.execute(
-            "INSERT INTO direct_messages(id, peer, sender, body, created_at, logical, status, kind, file_name, file_size, file_sha256)
-             VALUES (?1, ?2, ?2, ?3, ?4, ?5, 'received', 'file', ?3, ?6, ?7)",
-            params![id, peer, clean, created_at, logical, size_i64, sha256],
+            "INSERT INTO direct_messages(id, peer, sender, body, created_at, logical, status, kind, file_name, file_size, file_sha256, reply_to, reply_sender, reply_preview)
+             VALUES (?1, ?2, ?2, ?3, ?4, ?5, 'received', 'file', ?3, ?6, ?7, ?8, ?9, ?10)",
+            params![id, peer, clean, created_at, logical, size_i64, sha256, reply_to, reply_sender, reply_preview],
         )?;
         tx.execute(
             "INSERT INTO file_transfers(message_id, peer, direction, source_path, target_path, total, transferred, status, updated_at)
@@ -2084,6 +2293,37 @@ impl Store {
             "UPDATE file_transfers SET status = 'pending', error = ?2, updated_at = ?3 WHERE message_id = ?1 AND status != 'completed'",
             params![id, error, now],
         )?;
+        Ok(())
+    }
+
+    /// User-initiated pause: keep the bytes and stop the retry worker from re-offering.
+    pub fn hold_file_transfer(&self, id: &str, now: i64) -> Result<()> {
+        if !valid_message_id(id) { return Err(rusqlite::Error::InvalidQuery); }
+        let tx = self.connection.unchecked_transaction()?;
+        for table in ["file_transfers", "group_file_transfers"] {
+            tx.execute(
+                &format!("UPDATE {table} SET status = 'paused', error = '已暂停', updated_at = ?2
+                          WHERE message_id = ?1 AND status IN ('pending', 'transferring')"),
+                params![id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Resume puts the transfer back in the retry queue; the peer's real offset is
+    /// read from disk when the next offer arrives.
+    pub fn resume_file_transfer(&self, id: &str, now: i64) -> Result<()> {
+        if !valid_message_id(id) { return Err(rusqlite::Error::InvalidQuery); }
+        let tx = self.connection.unchecked_transaction()?;
+        for table in ["file_transfers", "group_file_transfers"] {
+            tx.execute(
+                &format!("UPDATE {table} SET status = 'pending', error = NULL, updated_at = ?2
+                          WHERE message_id = ?1 AND status = 'paused'"),
+                params![id, now],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -2171,31 +2411,31 @@ impl Store {
     pub fn list_conversations(&self, self_id: &str) -> Result<Vec<Conversation>> {
         if !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
         let mut statement = self.connection.prepare(
-            "SELECT c.id AS id, c.hidden AS hidden, CASE WHEN m.recalled_at IS NULL THEN m.body ELSE '你撤回了一条消息' END AS body, m.logical AS logical, 'self' AS kind, 0 AS unread, c.muted AS muted FROM conversations c
+            "SELECT c.id AS id, c.hidden AS hidden, CASE WHEN m.recalled_at IS NULL THEN m.body ELSE '你撤回了一条消息' END AS body, m.logical AS logical, 'self' AS kind, 0 AS unread, c.muted AS muted, c.pinned AS pinned FROM conversations c
              JOIN local_messages m ON m.id = (
                SELECT id FROM local_messages WHERE conversation_id = c.id
                ORDER BY logical DESC, sender DESC, id DESC LIMIT 1
              ) WHERE c.hidden = 0
              UNION ALL
-             SELECT c.peer AS id, c.hidden AS hidden, m.body AS body, m.logical AS logical, 'direct' AS kind, c.unread AS unread, c.muted AS muted FROM direct_conversations c
+             SELECT c.peer AS id, c.hidden AS hidden, m.body AS body, m.logical AS logical, 'direct' AS kind, c.unread AS unread, c.muted AS muted, c.pinned AS pinned FROM direct_conversations c
              JOIN direct_messages m ON m.id = (
                SELECT id FROM direct_messages WHERE peer = c.peer
                ORDER BY logical DESC, sender DESC, id DESC LIMIT 1
              ) WHERE c.hidden = 0
              UNION ALL
              SELECT g.id AS id, gm.hidden AS hidden, COALESCE(m.body, '') AS body,
-                    COALESCE(m.logical, 0) AS logical, 'group' AS kind, gm.unread AS unread, gm.muted AS muted
+                    COALESCE(m.logical, 0) AS logical, 'group' AS kind, gm.unread AS unread, gm.muted AS muted, gm.pinned AS pinned
              FROM groups g JOIN group_members gm ON gm.group_id = g.id
              LEFT JOIN group_messages m ON m.id = (
                SELECT id FROM group_messages WHERE group_id = g.id
                ORDER BY logical DESC, sender DESC, id DESC LIMIT 1
              )
              WHERE gm.member = ?1 AND gm.active = 1 AND gm.hidden = 0
-             ORDER BY logical DESC, id"
+             ORDER BY pinned DESC, logical DESC, id"
         )?;
         let rows = statement.query_map([self_id], |row| Ok(Conversation {
             id: row.get(0)?, hidden: row.get(1)?, last_body: row.get(2)?, last_logical: row.get(3)?, kind: row.get(4)?,
-            unread: row.get(5)?, muted: row.get(6)?,
+            unread: row.get(5)?, muted: row.get(6)?, pinned: row.get(7)?,
         }))?;
         rows.collect()
     }
@@ -2247,7 +2487,21 @@ impl Store {
         })
     }
 
-    /// Only the owner may add a member; the member must already be a verified contact.
+    /// Resolves the stored role of one active member. Permission checks go
+    /// through here instead of comparing against `'owner'` by hand, so a new
+    /// tier only has to be taught in one place.
+    pub fn get_member_role(&self, group_id: &str, member: &str) -> Result<Option<String>> {
+        if !valid_group_id(group_id) || !valid_fingerprint(member) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.connection.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            params![group_id, member], |row| row.get(0),
+        ).optional()
+    }
+
+    /// Only owners and administrators may add a member; the member must already
+    /// be a verified contact.
     pub fn add_group_member(&self, group_id: &str, actor: &str, member: &str, now: i64) -> Result<bool> {
         if !valid_group_id(group_id) || !valid_fingerprint(actor) || !valid_fingerprint(member) {
             return Err(rusqlite::Error::InvalidQuery);
@@ -2255,7 +2509,13 @@ impl Store {
         let tx = self.connection.unchecked_transaction()?;
         let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
         let Some(owner) = owner else { return Ok(false); };
-        if owner != actor || member == owner { return Ok(false); }
+        let actor_role: Option<String> = tx.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            params![group_id, actor], |row| row.get(0),
+        ).optional()?;
+        if !matches!(actor_role.as_deref(), Some("owner") | Some("admin")) || member == owner {
+            return Ok(false);
+        }
         let verified: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')",
             [member], |row| row.get(0),
@@ -2296,7 +2556,93 @@ impl Store {
         Ok(true)
     }
 
+    /// Batch invitation: owners and administrators may invite verified contacts
+    /// in one atomic action. Every target is validated before anything is
+    /// queued — one unverified, already-active, or owner-named member rejects
+    /// the whole batch, and the resulting size may not exceed the protocol cap.
+    pub fn add_group_members(&self, group_id: &str, actor: &str, members: &[String], now: i64) -> Result<bool> {
+        if !valid_group_id(group_id) || !valid_fingerprint(actor) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let mut unique = members.to_vec();
+        unique.sort();
+        unique.dedup();
+        if unique.is_empty() || unique.iter().any(|m| !valid_fingerprint(m)) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
+        let Some(owner) = owner else { return Ok(false); };
+        let actor_role: Option<String> = tx.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            params![group_id, actor], |row| row.get(0),
+        ).optional()?;
+        if !matches!(actor_role.as_deref(), Some("owner") | Some("admin")) { return Ok(false); }
+        let active_before: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND active = 1",
+            [group_id], |row| row.get(0),
+        )?;
+        let mut fresh: Vec<&String> = Vec::new();
+        for member in &unique {
+            if member == &owner { return Ok(false); }
+            let already: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1)",
+                params![group_id, member], |row| row.get(0),
+            )?;
+            if already { return Ok(false); }
+            let verified: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')",
+                [member], |row| row.get(0),
+            )?;
+            if !verified { return Ok(false); }
+            fresh.push(member);
+        }
+        if active_before + fresh.len() as i64 > crate::protocol::MAX_GROUP_MEMBERS as i64 {
+            return Ok(false);
+        }
+        for member in &fresh {
+            let existing: Option<bool> = tx.query_row(
+                "SELECT active FROM group_members WHERE group_id = ?1 AND member = ?2",
+                params![group_id, member], |row| row.get(0),
+            ).optional()?;
+            match existing {
+                // A member who left earlier is re-activated, keeping their history row.
+                Some(false) => { tx.execute(
+                    "UPDATE group_members SET active = 1, hidden = 0, joined_at = ?3 WHERE group_id = ?1 AND member = ?2",
+                    params![group_id, member, now])?; },
+                None => { tx.execute(
+                    "INSERT INTO group_members(group_id, member, role, joined_at) VALUES (?1, ?2, 'member', ?3)",
+                    params![group_id, member, now])?; },
+                _ => {}
+            }
+        }
+        let roster: Vec<String> = {
+            let mut statement = tx.prepare("SELECT member FROM group_members WHERE group_id = ?1 AND active = 1 ORDER BY member")?;
+            let rows = statement.query_map([group_id], |row| row.get(0))?;
+            rows.collect::<Result<Vec<String>>>()?
+        };
+        let name: String = tx.query_row("SELECT name FROM groups WHERE id = ?1", [group_id], |row| row.get(0))?;
+        let payload = serde_json::json!({ "name": name, "owner": owner, "members": roster }).to_string();
+        for member in &fresh {
+            tx.execute(
+                "INSERT INTO group_control(id, group_id, target, kind, payload, status, created_at)
+                 VALUES (lower(hex(randomblob(16))), ?1, ?2, 'invite', ?3, 'pending', ?4)",
+                params![group_id, member, payload, now])?;
+        }
+        for other in &roster {
+            if fresh.iter().any(|m| *m == other) || other == actor { continue; }
+            tx.execute(
+                "INSERT INTO group_control(id, group_id, target, kind, payload, status, created_at)
+                 VALUES (lower(hex(randomblob(16))), ?1, ?2, 'invite', ?3, 'pending', ?4)",
+                params![group_id, other, payload, now])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Removing a member also drops its undelivered outbox rows and notifies the rest.
+    /// Administrators may remove ordinary members; only the owner may remove another
+    /// administrator, and nobody removes the owner.
     pub fn remove_group_member(&self, group_id: &str, actor: &str, member: &str, now: i64) -> Result<bool> {
         if !valid_group_id(group_id) || !valid_fingerprint(actor) || !valid_fingerprint(member) {
             return Err(rusqlite::Error::InvalidQuery);
@@ -2304,7 +2650,21 @@ impl Store {
         let tx = self.connection.unchecked_transaction()?;
         let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
         let Some(owner) = owner else { return Ok(false); };
-        if owner != actor || member == owner { return Ok(false); }
+        if member == owner { return Ok(false); }
+        let actor_role: Option<String> = tx.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            params![group_id, actor], |row| row.get(0),
+        ).optional()?;
+        let target_role: Option<String> = tx.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            params![group_id, member], |row| row.get(0),
+        ).optional()?;
+        let allowed = match (actor_role.as_deref(), target_role.as_deref()) {
+            (Some("owner"), Some(role)) => role != "owner",
+            (Some("admin"), Some("member")) => true,
+            _ => false,
+        };
+        if !allowed { return Ok(false); }
         if tx.execute("UPDATE group_members SET active = 0 WHERE group_id = ?1 AND member = ?2 AND active = 1",
             params![group_id, member])? != 1 {
             return Ok(false);
@@ -2328,6 +2688,45 @@ impl Store {
                 "INSERT INTO group_control(id, group_id, target, kind, payload, status, created_at)
                  VALUES (lower(hex(randomblob(16))), ?1, ?2, 'invite', ?3, 'pending', ?4)",
                 params![group_id, other, notice, now])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Appoints or revokes an administrator. Owner-only; the target must be an
+    /// active member other than the owner. Every other active member receives a
+    /// `role` notice, so the badge stays consistent without reshipping a roster.
+    pub fn set_group_admin(&self, group_id: &str, actor: &str, member: &str, is_admin: bool, now: i64) -> Result<bool> {
+        if !valid_group_id(group_id) || !valid_fingerprint(actor) || !valid_fingerprint(member) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
+        let Some(owner) = owner else { return Ok(false); };
+        if owner != actor || member == owner { return Ok(false); }
+        let current: Option<String> = tx.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            params![group_id, member], |row| row.get(0),
+        ).optional()?;
+        let Some(current) = current else { return Ok(false); };
+        let next = if is_admin { "admin" } else { "member" };
+        // Already in the requested state: nothing to announce, but the caller's
+        // intent is satisfied, so this is not an error.
+        if current == next { return Ok(true); }
+        tx.execute("UPDATE group_members SET role = ?3 WHERE group_id = ?1 AND member = ?2",
+            params![group_id, member, next])?;
+        let roster: Vec<String> = {
+            let mut statement = tx.prepare("SELECT member FROM group_members WHERE group_id = ?1 AND active = 1 ORDER BY member")?;
+            let rows = statement.query_map([group_id], |row| row.get(0))?;
+            rows.collect::<Result<Vec<String>>>()?
+        };
+        let payload = serde_json::json!({ "member": member, "role": next }).to_string();
+        for other in &roster {
+            if other == actor { continue; }
+            tx.execute(
+                "INSERT INTO group_control(id, group_id, target, kind, payload, status, created_at)
+                 VALUES (lower(hex(randomblob(16))), ?1, ?2, 'role', ?3, 'pending', ?4)",
+                params![group_id, other, payload, now])?;
         }
         tx.commit()?;
         Ok(true)
@@ -2509,10 +2908,13 @@ impl Store {
         };
         if sender != self_id { return Ok(RecallResult::NotYours); }
         if recalled_at.is_some() { return Ok(RecallResult::Already); }
-        if now - created_at > RECALL_WINDOW_SECONDS { return Ok(RecallResult::TooLate); }
+        // A file that never finished transferring has not reached the peer, so the window
+        // (which bounds recalls of messages the peer may already have read) does not apply.
+        let inflight_file = kind == "file" && file_status.as_deref() != Some("completed");
+        if !inflight_file && now - created_at > RECALL_WINDOW_SECONDS { return Ok(RecallResult::TooLate); }
         let delivered = status != "pending";
         tx.execute("UPDATE direct_messages SET body = ' ', recalled_at = ?2, status = 'delivered' WHERE id = ?1", params![message_id, now])?;
-        if kind == "file" && file_status.as_deref() != Some("completed") {
+        if inflight_file {
             tx.execute("UPDATE file_transfers SET status = 'failed', error = 'recalled', updated_at = ?2 WHERE message_id = ?1",
                 params![message_id, now])?;
             tx.execute("DELETE FROM file_offer_requests WHERE message_id = ?1", [message_id])?;
@@ -2545,6 +2947,12 @@ impl Store {
         let Some((sender, recalled_at, kind, file_status)) = row else { return Ok(IncomingResult::Duplicate); };
         if sender != peer { return Ok(IncomingResult::Unverified); }
         if recalled_at.is_some() { return Ok(IncomingResult::Duplicate); }
+        // Resolve the destination before deleting the offer request: otherwise a custom
+        // folder falls back to the default one and the partial file survives.
+        let partial_to_drop = if kind == "file" && file_status.as_deref() != Some("completed") {
+            self.incoming_dir_for(message_id, RecvKind::Direct).ok()
+                .map(|dir| crate::files::incoming_partial(&dir, message_id))
+        } else { None };
         tx.execute("UPDATE direct_messages SET body = ' ', recalled_at = ?2 WHERE id = ?1", params![message_id, now])?;
         if kind == "file" && file_status.as_deref() != Some("completed") {
             tx.execute("UPDATE file_transfers SET status = 'failed', error = 'recalled', updated_at = ?2 WHERE message_id = ?1",
@@ -2552,6 +2960,7 @@ impl Store {
             tx.execute("DELETE FROM file_offer_requests WHERE message_id = ?1", [message_id])?;
         }
         tx.commit()?;
+        if let Some(partial) = partial_to_drop { crate::files::remove_quietly(&partial); }
         Ok(IncomingResult::Inserted)
     }
 
@@ -2626,7 +3035,9 @@ impl Store {
         let Some((sender, created_at, recalled_at, kind, file_status)) = row else { return Ok(RecallResult::Missing); };
         if sender != self_id { return Ok(RecallResult::NotYours); }
         if recalled_at.is_some() { return Ok(RecallResult::Already); }
-        if now - created_at > RECALL_WINDOW_SECONDS { return Ok(RecallResult::TooLate); }
+        // Same exemption as direct chats: an unfinished group file has not landed anywhere.
+        let inflight_file = kind == "file" && file_status.as_deref() != Some("completed");
+        if !inflight_file && now - created_at > RECALL_WINDOW_SECONDS { return Ok(RecallResult::TooLate); }
         let recipients: Vec<(String, String)> = {
             let mut statement = tx.prepare(
                 "SELECT member, status FROM group_outbox WHERE message_id = ?1 ORDER BY member")?;
@@ -2637,7 +3048,7 @@ impl Store {
         let logical: i64 = tx.query_row("SELECT logical FROM group_messages WHERE id = ?1", [message_id], |row| row.get(0))?;
         tx.execute("UPDATE group_messages SET body = ' ', recalled_at = ?2 WHERE id = ?1", params![message_id, now])?;
         tx.execute("DELETE FROM group_outbox WHERE message_id = ?1 AND status = 'pending'", [message_id])?;
-        if kind == "file" && file_status.as_deref() != Some("completed") {
+        if inflight_file {
             tx.execute("UPDATE group_file_transfers SET status = 'failed', error = 'recalled', updated_at = ?2 WHERE message_id = ?1",
                 params![message_id, now])?;
             tx.execute("DELETE FROM file_offer_requests WHERE message_id = ?1", [message_id])?;
@@ -2758,6 +3169,27 @@ impl Store {
 
     /// Deletes the selected messages from one local conversation. Only local
     /// rows are removed; peers keep their own copies of the same messages.
+    /// Removes this device's copy of one direct conversation. The peer's own
+    /// store is untouched: no network traffic and no recall notice is sent.
+    /// Transfer rows are deleted first because they reference the messages.
+    pub fn clear_direct_history(&self, peer: &str) -> Result<usize> {
+        if !valid_fingerprint(peer) { return Err(rusqlite::Error::InvalidQuery); }
+        let verified: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')",
+            [peer], |row| row.get(0))?;
+        if !verified { return Ok(0); }
+        let tx = self.connection.unchecked_transaction()?;
+        let ids: Vec<String> = {
+            let mut statement = tx.prepare("SELECT id FROM direct_messages WHERE peer = ?1")?;
+            let rows = statement.query_map([peer], |row| row.get(0))?;
+            rows.collect::<Result<Vec<String>>>()?
+        };
+        tx.execute("DELETE FROM file_transfers WHERE peer = ?1", [peer])?;
+        tx.execute("DELETE FROM direct_messages WHERE peer = ?1", [peer])?;
+        tx.commit()?;
+        Ok(ids.len())
+    }
+
     pub fn delete_messages(&self, kind: &str, id: &str, ids: &[String]) -> Result<usize> {
         if ids.is_empty() || ids.len() > 1000 || ids.iter().any(|mid| mid.is_empty() || mid.len() > 128) {
             return Err(rusqlite::Error::InvalidQuery);
@@ -3072,7 +3504,7 @@ impl Store {
             mentions: unique_mentions,
             kind: "text".into(), file_name: None, file_size: None, file_sha256: None,
             file_status: None, file_transferred: None, file_error: None,
-            recalled_at: None,
+            recalled_at: None, synced_from: None,
         })
     }
 
@@ -3086,7 +3518,7 @@ impl Store {
             "SELECT m.id, m.group_id, m.sender, COALESCE(c.display_name, substr(m.sender, 1, 8)), m.body, m.created_at, m.logical,
                 (SELECT count(*) FROM group_outbox o WHERE o.message_id = m.id AND o.status = 'pending'),
                 m.reply_to, m.reply_sender, m.reply_preview, m.mentions,
-                m.kind, m.file_name, m.file_size, m.file_sha256, f.status, f.transferred, f.error, m.recalled_at
+                m.kind, m.file_name, m.file_size, m.file_sha256, f.status, f.transferred, f.error, m.recalled_at, m.synced_from
              FROM group_messages m LEFT JOIN contacts c ON c.fingerprint = m.sender
              LEFT JOIN group_file_transfers f ON f.message_id = m.id
              WHERE m.group_id = ?1 AND (?2 IS NULL OR (m.logical, m.sender, m.id) < (?2, ?3, ?4))
@@ -3279,7 +3711,7 @@ impl Store {
         let mut statement = self.connection.prepare(
             "SELECT m.id, m.group_id, m.sender, COALESCE(c.display_name, substr(m.sender, 1, 8)), m.body, m.created_at, m.logical,
                 0, m.reply_to, m.reply_sender, m.reply_preview, m.mentions,
-                m.kind, m.file_name, m.file_size, m.file_sha256, f.status, f.transferred, f.error, m.recalled_at
+                m.kind, m.file_name, m.file_size, m.file_sha256, f.status, f.transferred, f.error, m.recalled_at, m.synced_from
              FROM group_messages m
              LEFT JOIN contacts c ON c.fingerprint = m.sender
              LEFT JOIN group_file_transfers f ON f.message_id = m.id
@@ -3317,6 +3749,7 @@ impl Store {
              JOIN contact_addresses a ON a.peer = o.member
              JOIN contacts c ON c.fingerprint = o.member AND c.trust_state = 'verified'
              WHERE o.status = 'pending' AND (?1 IS NULL OR o.member > ?1)
+             AND NOT EXISTS(SELECT 1 FROM group_file_transfers f WHERE f.message_id = o.message_id AND f.status = 'paused')
              ORDER BY o.member, o.message_id LIMIT 1", [after],
             |row| Ok(GroupDelivery { member: row.get(0)?, address: row.get(1)?, message_id: row.get(2)? }),
         ).optional()
@@ -3359,6 +3792,11 @@ impl Store {
     /// Queues one group file message: the local source is referenced, one outbox row
     /// is created per active member, and the message body is the cleaned file name.
     pub fn queue_group_file(&self, sender: &str, group_id: &str, name: &str, size: u64, sha256: &str, source: &Path, created_at: i64) -> Result<GroupMessage> {
+        self.queue_group_file_with_reply(sender, group_id, name, size, sha256, source, created_at, None)
+    }
+
+    pub fn queue_group_file_with_reply(&self, sender: &str, group_id: &str, name: &str, size: u64, sha256: &str,
+        source: &Path, created_at: i64, reply_to: Option<&str>) -> Result<GroupMessage> {
         let clean = crate::files::sanitize_name(name).ok_or(rusqlite::Error::InvalidQuery)?;
         let source_text = source.to_str().ok_or(rusqlite::Error::InvalidQuery)?;
         if !valid_fingerprint(sender) || !valid_group_id(group_id)
@@ -3373,6 +3811,7 @@ impl Store {
             params![group_id, sender], |row| row.get(0),
         )?;
         if !active { return Err(rusqlite::Error::InvalidQuery); }
+        let (reply_sender, reply_preview) = group_quote(&tx, group_id, reply_to)?;
         if tx.execute("UPDATE logical_clock SET value = value + 1 WHERE singleton = 1 AND value < 9223372036854775807", [])? != 1 {
             return Err(rusqlite::Error::InvalidQuery);
         }
@@ -3387,9 +3826,9 @@ impl Store {
         )?;
         if collision { return Err(rusqlite::Error::InvalidQuery); }
         tx.execute(
-            "INSERT INTO group_messages(id, group_id, sender, body, created_at, logical, kind, file_name, file_size, file_sha256)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'file', ?4, ?7, ?8)",
-            params![id, group_id, sender, clean, created_at, logical, size_i64, sha256],
+            "INSERT INTO group_messages(id, group_id, sender, body, created_at, logical, reply_to, reply_sender, reply_preview, kind, file_name, file_size, file_sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'file', ?4, ?10, ?11)",
+            params![id, group_id, sender, clean, created_at, logical, reply_to, reply_sender, reply_preview, size_i64, sha256],
         )?;
         tx.execute("UPDATE group_members SET hidden = 0 WHERE group_id = ?1 AND member = ?2", params![group_id, sender])?;
         let pending = tx.execute(
@@ -3406,10 +3845,10 @@ impl Store {
         Ok(GroupMessage {
             id, group_id: group_id.into(), sender: sender.into(), sender_name: String::new(),
             body: clean.clone(), created_at, logical, pending: i64::try_from(pending).unwrap_or(0),
-            reply_to: None, reply_sender: None, reply_preview: None, mentions: Vec::new(),
+            reply_to: reply_to.map(str::to_owned), reply_sender, reply_preview, mentions: Vec::new(),
             kind: "file".into(), file_name: Some(clean), file_size: Some(size_i64), file_sha256: Some(sha256.into()),
             file_status: Some("pending".into()), file_transferred: Some(0), file_error: None,
-            recalled_at: None,
+            recalled_at: None, synced_from: None,
         })
     }
 
@@ -3499,13 +3938,14 @@ impl Store {
             params![group_id, peer], |row| row.get(0),
         )?;
         if !sender_active { return Ok(IncomingResult::NotMember); }
-        let existing: Option<(String, String, String, i64, i64, Option<String>, String)> = tx.query_row(
-            "SELECT group_id, sender, body, created_at, logical, reply_to, mentions FROM group_messages WHERE id = ?1", [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
+        let existing: Option<(String, String, String, i64, i64, Option<String>, Option<String>, Option<String>, String)> = tx.query_row(
+            "SELECT group_id, sender, body, created_at, logical, reply_to, reply_sender, reply_preview, mentions FROM group_messages WHERE id = ?1", [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?)),
         ).optional()?;
-        if let Some((old_group, sender, old_body, time, old_logical, old_reply, old_mentions)) = existing {
+        if let Some((old_group, sender, old_body, time, old_logical, old_reply, old_reply_sender, old_reply_preview, old_mentions)) = existing {
             let same = old_group == group_id && sender == peer && old_body == body && time == created_at
                 && old_logical == logical && old_reply.as_deref() == reply_to
+                && old_reply_sender.as_deref() == reply_sender && old_reply_preview.as_deref() == reply_preview
                 && parse_mentions(&old_mentions) == unique_mentions;
             return Ok(if same { IncomingResult::Duplicate } else { IncomingResult::IdConflict });
         }
@@ -3536,7 +3976,19 @@ impl Store {
     pub fn receive_group_file(&self, self_id: &str, peer: &str, group_id: &str, name: &str, owner: &str,
         members: &[String], id: &str, file_name: &str, size: u64, sha256: &str, created_at: i64, logical: i64, now: i64)
         -> Result<GroupFileDecision> {
+        self.receive_group_file_with_reply(self_id, peer, group_id, name, owner, members, id, file_name,
+            size, sha256, created_at, logical, None, None, None, now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn receive_group_file_with_reply(&self, self_id: &str, peer: &str, group_id: &str, name: &str, owner: &str,
+        members: &[String], id: &str, file_name: &str, size: u64, sha256: &str, created_at: i64, logical: i64,
+        reply_to: Option<&str>, reply_sender: Option<&str>, reply_preview: Option<&str>, now: i64)
+        -> Result<GroupFileDecision> {
         let clean = match crate::files::sanitize_name(file_name) { Some(clean) => clean, None => return Ok(GroupFileDecision::Conflict) };
+        if !valid_reply_metadata(reply_to, reply_sender, reply_preview) || (reply_to.is_some() && !is_image_file(&clean)) {
+            return Ok(GroupFileDecision::Conflict);
+        }
         if !valid_fingerprint(self_id) || !valid_fingerprint(peer) || !valid_group_id(group_id)
             || size == 0 || size > crate::protocol::MAX_FILE_BYTES || !valid_sha256(sha256)
             || logical <= 0 || logical == i64::MAX {
@@ -3555,7 +4007,7 @@ impl Store {
             return Ok(GroupFileDecision::NoSpace);
         }
         let result = self.receive_group(self_id, peer, group_id, name, owner, members, id, &clean, created_at, logical,
-            None, None, None, &[], now)?;
+            reply_to, reply_sender, reply_preview, &[], now)?;
         if matches!(result, IncomingResult::NotMember) { return Ok(GroupFileDecision::NotMember); }
         if matches!(result, IncomingResult::Unverified) { return Ok(GroupFileDecision::Conflict); }
         if matches!(result, IncomingResult::Inserted) {
@@ -3571,12 +4023,14 @@ impl Store {
             return Ok(GroupFileDecision::Ready { offset: 0, target, partial });
         }
         // Duplicate or a matching conflict: only resume when the stored metadata is identical.
-        let stored: Option<(Option<i64>, Option<String>, i64, i64)> = self.connection.query_row(
-            "SELECT file_size, file_sha256, created_at, logical FROM group_messages WHERE id = ?1 AND group_id = ?2",
-            params![id, group_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        let stored: Option<(Option<i64>, Option<String>, i64, i64, Option<String>, Option<String>, Option<String>)> = self.connection.query_row(
+            "SELECT file_size, file_sha256, created_at, logical, reply_to, reply_sender, reply_preview FROM group_messages WHERE id = ?1 AND group_id = ?2",
+            params![id, group_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
         ).optional()?;
-        let same = matches!(stored, Some((Some(old_size), Some(old_hash), old_created, old_logical))
-            if old_size == size_i64 && old_hash == sha256 && old_created == created_at && old_logical == logical);
+        let same = matches!(stored, Some((Some(old_size), Some(old_hash), old_created, old_logical, old_reply_to, old_reply_sender, old_reply_preview))
+            if old_size == size_i64 && old_hash == sha256 && old_created == created_at && old_logical == logical
+                && old_reply_to.as_deref() == reply_to && old_reply_sender.as_deref() == reply_sender
+                && old_reply_preview.as_deref() == reply_preview);
         if !same { return Ok(GroupFileDecision::Conflict); }
         let state: Option<(String, i64)> = self.connection.query_row(
             "SELECT status, transferred FROM group_file_transfers WHERE message_id = ?1", [id],
@@ -4210,11 +4664,19 @@ impl Store {
     /// Batches for one conversation, bounded by the newest 2,000 images.
     pub fn list_image_batches(&self, kind: &str, target: &str) -> Result<Vec<ImageBatch>> {
         let sql = match kind {
-            "direct" => "SELECT b.message_id, b.batch_id, b.caption, b.mixed_content FROM image_batches b
-                         JOIN direct_messages m ON m.id = b.message_id WHERE m.peer = ?1
+            "direct" => "SELECT b.message_id, b.batch_id, b.caption,
+                         COALESCE((SELECT b0.message_id FROM image_batches b0
+                             JOIN direct_messages m0 ON m0.id = b0.message_id
+                             WHERE b0.batch_id = b.batch_id AND m0.peer = m.peer
+                             ORDER BY m0.logical, m0.sender, m0.id LIMIT 1), b.message_id), b.mixed_content
+                         FROM image_batches b JOIN direct_messages m ON m.id = b.message_id WHERE m.peer = ?1
                          ORDER BY b.created_at DESC LIMIT 2000",
-            "group" => "SELECT b.message_id, b.batch_id, b.caption, b.mixed_content FROM image_batches b
-                        JOIN group_messages m ON m.id = b.message_id WHERE m.group_id = ?1
+            "group" => "SELECT b.message_id, b.batch_id, b.caption,
+                        COALESCE((SELECT b0.message_id FROM image_batches b0
+                            JOIN group_messages m0 ON m0.id = b0.message_id
+                            WHERE b0.batch_id = b.batch_id AND m0.group_id = m.group_id
+                            ORDER BY m0.logical, m0.sender, m0.id LIMIT 1), b.message_id), b.mixed_content
+                        FROM image_batches b JOIN group_messages m ON m.id = b.message_id WHERE m.group_id = ?1
                         ORDER BY b.created_at DESC LIMIT 2000",
             _ => return Err(rusqlite::Error::InvalidQuery),
         };
@@ -4222,15 +4684,16 @@ impl Store {
         if kind == "direct" && !valid_fingerprint(target) { return Err(rusqlite::Error::InvalidQuery); }
         let mut statement = self.connection.prepare(sql)?;
         let rows = statement.query_map([target], |row| Ok((
-            row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Option<String>>(3)?,
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?,
         )))?;
         rows.map(|row| {
-            let (message_id, batch_id, caption, raw) = row?;
+            let (message_id, batch_id, caption, anchor_id, raw) = row?;
             let mixed_content = raw.map(|value| {
                 let content: crate::protocol::MixedContent = serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)?;
                 if crate::protocol::valid_mixed_content(&content) { Ok(content) } else { Err(rusqlite::Error::InvalidQuery) }
             }).transpose()?;
-            Ok(ImageBatch { message_id, batch_id, caption, mixed_content })
+            Ok(ImageBatch { message_id, batch_id, caption, anchor_id, mixed_content })
         }).collect()
     }
 
@@ -4522,6 +4985,102 @@ impl Store {
         Ok(true)
     }
 
+    /// Copies the inviter's own recent messages into the recipient's group
+    /// conversation. Message ids are the deduplication key, so repeating a
+    /// handover never creates a second copy. The banner is written only once
+    /// per group: dismissing it is permanent until the member leaves.
+    #[allow(clippy::too_many_arguments)]
+    pub fn receive_history_sync(&self, self_id: &str, peer: &str, group_id: &str,
+        from: &str, from_name: &str, synced_at: i64,
+        items: &[crate::protocol::HistoryItem], truncated: bool, now: i64) -> Result<IncomingResult> {
+        if !valid_fingerprint(self_id) || !valid_fingerprint(peer) || !valid_fingerprint(from)
+            || peer != from || !valid_group_id(group_id) || from_name.is_empty() || from_name.len() > 128
+            || synced_at <= 0 || synced_at > now + 60 || items.is_empty()
+            || items.len() > crate::protocol::MAX_HISTORY_ITEMS {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        for item in items {
+            if item.id.is_empty() || item.id.len() > 128
+                || !item.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || !valid_fingerprint(&item.sender) || item.sender_name.len() > 128
+                || item.body.is_empty() || item.body.len() > 32768
+                || item.created_at <= 0 || item.logical <= 0 || item.logical == i64::MAX {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let verified: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')",
+            [peer], |row| row.get(0))?;
+        if !verified { return Ok(IncomingResult::Unverified); }
+        let active = |member: &str| -> Result<bool> {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1)",
+                params![group_id, member], |row| row.get(0))
+        };
+        if !active(self_id)? || !active(peer)? { return Ok(IncomingResult::NotMember); }
+        let mut inserted = 0usize;
+        let mut first = i64::MAX;
+        let mut last = 0i64;
+        for item in items {
+            let known: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_messages WHERE id = ?1)
+                    OR EXISTS(SELECT 1 FROM local_messages WHERE id = ?1)
+                    OR EXISTS(SELECT 1 FROM direct_messages WHERE id = ?1)",
+                [&item.id], |row| row.get(0))?;
+            if known { continue; }
+            tx.execute(
+                "INSERT INTO group_messages(id, group_id, sender, body, created_at, logical, mentions, synced_from)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '[]', ?7)",
+                params![item.id, group_id, item.sender, item.body, item.created_at, item.logical, from])?;
+            // Keep the local clock ahead of copied rows so the next live message
+            // is ordered after them instead of colliding with their logical.
+            tx.execute("UPDATE logical_clock SET value = max(value, ?1) WHERE singleton = 1", [item.logical])?;
+            inserted += 1;
+            first = first.min(item.created_at);
+            last = last.max(item.created_at);
+        }
+        let dismissed: bool = tx.query_row(
+            "SELECT COALESCE((SELECT value FROM settings WHERE key = ?1), '') = '1'",
+            [format!("sync_banner_off:{group_id}")], |row| row.get(0))?;
+        if inserted > 0 && !dismissed {
+            let banner = serde_json::json!({
+                "from": from, "from_name": from_name, "synced_at": synced_at,
+                "first": first, "last": last, "count": inserted, "truncated": truncated,
+            }).to_string();
+            tx.execute(
+                "INSERT INTO settings(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![format!("sync_banner:{group_id}"), banner])?;
+        }
+        tx.commit()?;
+        Ok(if inserted > 0 { IncomingResult::Inserted } else { IncomingResult::Duplicate })
+    }
+
+    /// Queue one history handover for an active member.
+    pub fn queue_history_control(&self, group_id: &str, target: &str, payload: &str, now: i64) -> Result<bool> {
+        if !valid_group_id(group_id) || !valid_fingerprint(target) || payload.is_empty() || payload.len() > 65536 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(self.connection.execute(
+            "INSERT INTO group_control(id, group_id, target, kind, payload, status, created_at)
+             VALUES (lower(hex(randomblob(16))), ?1, ?2, 'history', ?3, 'pending', ?4)",
+            params![group_id, target, payload, now])? == 1)
+    }
+
+    /// The banner a recipient still has on screen for one group, if any.
+    pub fn group_sync_banner(&self, group_id: &str) -> Result<Option<String>> {
+        if !valid_group_id(group_id) { return Err(rusqlite::Error::InvalidQuery); }
+        self.get_setting(&format!("sync_banner:{group_id}"))
+    }
+
+    /// Hide the banner now and remember the choice: later handovers do not bring it back.
+    pub fn dismiss_group_sync_banner(&self, group_id: &str) -> Result<bool> {
+        if !valid_group_id(group_id) { return Err(rusqlite::Error::InvalidQuery); }
+        self.set_setting(&format!("sync_banner:{group_id}"), None)?;
+        self.set_setting(&format!("sync_banner_off:{group_id}"), Some("1"))
+    }
+
     pub fn receive_group_control(&self, self_id: &str, peer: &str, kind: &str, group_id: &str, payload: &str, now: i64) -> Result<IncomingResult> {
         if !valid_fingerprint(self_id) || !valid_fingerprint(peer) || !valid_group_id(group_id)
             || payload.is_empty() || payload.len() > 65536 {
@@ -4595,6 +5154,35 @@ impl Store {
                 tx.execute(
                     "UPDATE group_join_requests SET status = 'accepted' WHERE applicant = ?1 AND group_id = ?2 AND status = 'pending'",
                     params![self_id, group_id])?;
+                tx.commit()?;
+                Ok(IncomingResult::Inserted)
+            }
+            "history" => {
+                let value: serde_json::Value = serde_json::from_str(payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let from = value.get("from").and_then(|v| v.as_str()).ok_or(rusqlite::Error::InvalidQuery)?;
+                let from_name = value.get("from_name").and_then(|v| v.as_str()).ok_or(rusqlite::Error::InvalidQuery)?;
+                let synced_at = value.get("synced_at").and_then(|v| v.as_i64()).ok_or(rusqlite::Error::InvalidQuery)?;
+                let truncated = value.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false);
+                let raw = value.get("messages").and_then(|v| v.as_array()).ok_or(rusqlite::Error::InvalidQuery)?;
+                let items: Vec<crate::protocol::HistoryItem> = raw.iter()
+                    .map(|v| serde_json::from_value(v.clone()).map_err(|_| rusqlite::Error::InvalidQuery))
+                    .collect::<Result<Vec<_>>>()?;
+                self.receive_history_sync(self_id, peer, group_id, from, from_name, synced_at,
+                    &items, truncated, now)
+            }
+            "role" => {
+                let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
+                let Some(owner) = owner else { return Ok(IncomingResult::NotMember); };
+                // Only the owner hands out roles; a forged notice from anyone else is ignored.
+                if owner != peer { return Ok(IncomingResult::Unverified); }
+                let value: serde_json::Value = serde_json::from_str(payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let member = value.get("member").and_then(|v| v.as_str()).ok_or(rusqlite::Error::InvalidQuery)?;
+                let role = value.get("role").and_then(|v| v.as_str()).ok_or(rusqlite::Error::InvalidQuery)?;
+                if !valid_fingerprint(member) || member == owner || !matches!(role, "admin" | "member") {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+                tx.execute("UPDATE group_members SET role = ?3 WHERE group_id = ?1 AND member = ?2 AND active = 1",
+                    params![group_id, member, role])?;
                 tx.commit()?;
                 Ok(IncomingResult::Inserted)
             }
@@ -4690,6 +5278,12 @@ impl Store {
                 let Some((sender, recalled_at, kind, file_status)) = row else { return Ok(IncomingResult::Duplicate); };
                 if sender != peer { return Ok(IncomingResult::Unverified); }
                 if recalled_at.is_some() { return Ok(IncomingResult::Duplicate); }
+                // Resolve the destination before deleting the offer request, for the same
+                // reason as the direct recall path.
+                let partial_to_drop = if kind == "file" && file_status.as_deref() != Some("completed") {
+                    self.incoming_dir_for(&message_id, RecvKind::Group).ok()
+                        .map(|dir| crate::files::incoming_partial(&dir, &message_id))
+                } else { None };
                 tx.execute("UPDATE group_messages SET body = ' ', recalled_at = ?3 WHERE id = ?1 AND group_id = ?2",
                     params![message_id, group_id, now])?;
                 if kind == "file" && file_status.as_deref() != Some("completed") {
@@ -4698,6 +5292,7 @@ impl Store {
                     tx.execute("DELETE FROM file_offer_requests WHERE message_id = ?1", [&message_id])?;
                 }
                 tx.commit()?;
+                if let Some(partial) = partial_to_drop { crate::files::remove_quietly(&partial); }
                 Ok(IncomingResult::Inserted)
             }
             "notice" => {
@@ -4829,7 +5424,7 @@ fn group_message_row(row: &rusqlite::Row<'_>) -> Result<GroupMessage> {
         mentions: parse_mentions(&row.get::<_, String>(11)?),
         kind: row.get(12)?, file_name: row.get(13)?, file_size: row.get(14)?, file_sha256: row.get(15)?,
         file_status: row.get(16)?, file_transferred: row.get(17)?, file_error: row.get(18)?,
-        recalled_at: row.get(19)?,
+        recalled_at: row.get(19)?, synced_from: row.get(20)?,
     })
 }
 
@@ -4839,6 +5434,77 @@ fn quote_preview(body: &str) -> String {
     let mut preview: String = collapsed.chars().take(REPLY_PREVIEW_MAX).collect();
     if collapsed.chars().count() > REPLY_PREVIEW_MAX { preview.push('…'); }
     preview
+}
+
+fn valid_reply_metadata(reply_to: Option<&str>, reply_sender: Option<&str>, reply_preview: Option<&str>) -> bool {
+    reply_to.is_none_or(valid_message_id)
+        && reply_sender.is_none_or(|value| !value.is_empty() && value.chars().count() <= 128 && !value.chars().any(char::is_control))
+        // Match protocol::MAX_REPLY_PREVIEW (320) so a frame the transport accepts is
+        // never rejected on ingest (which would drop the whole connection).
+        && reply_preview.is_none_or(|value| value.chars().count() <= REPLY_PREVIEW_MAX * 2)
+        && reply_to.is_some() == reply_preview.is_some()
+        && (reply_to.is_some() || reply_sender.is_none())
+}
+
+fn direct_quote(connection: &Connection, self_id: &str, peer: &str, reply_to: Option<&str>)
+    -> Result<(Option<String>, Option<String>)> {
+    let Some(message_id) = reply_to else { return Ok((None, None)); };
+    if !valid_message_id(message_id) { return Err(rusqlite::Error::InvalidQuery); }
+    let quoted: Option<(String, String, String, Option<String>, Option<i64>)> = connection.query_row(
+        "SELECT sender, body, kind, file_name, recalled_at FROM direct_messages WHERE peer = ?1 AND id = ?2",
+        params![peer, message_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+    ).optional()?;
+    let Some((quoted_sender, body, kind, file_name, recalled_at)) = quoted else { return Err(rusqlite::Error::InvalidQuery); };
+    if recalled_at.is_some() || ![self_id, peer].contains(&quoted_sender.as_str()) {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let preview = if kind == "file" {
+        if !file_name.as_deref().is_some_and(is_image_file) { return Err(rusqlite::Error::InvalidQuery); }
+        connection.query_row("SELECT caption FROM image_batches WHERE message_id = ?1", [message_id], |row| row.get::<_, String>(0))
+            .optional()?.filter(|caption| !caption.trim().is_empty())
+            .map(|caption| quote_preview(&caption)).unwrap_or_else(|| "图片".into())
+    } else {
+        quote_preview(&body)
+    };
+    // Never send the local first-person "我": the receiver would render it as its
+    // own words. Use the sender's own nickname (the peer knows this identity);
+    // when it is unset, omit it so the far end falls back to a neutral label.
+    let display_name: Option<String> = if quoted_sender == self_id {
+        connection.query_row("SELECT value FROM settings WHERE key = 'profile_nickname'", [], |row| row.get::<_, String>(0))
+            .optional()?.filter(|name| !name.trim().is_empty())
+    } else {
+        connection.query_row("SELECT COALESCE(NULLIF(remark, ''), display_name) FROM contacts WHERE fingerprint = ?1", [peer], |row| row.get::<_, String>(0))
+            .optional()?.unwrap_or_else(|| "联系人".into()).into()
+    };
+    Ok((display_name, Some(preview)))
+}
+
+fn group_quote(connection: &Connection, group_id: &str, reply_to: Option<&str>)
+    -> Result<(Option<String>, Option<String>)> {
+    let Some(message_id) = reply_to else { return Ok((None, None)); };
+    if !valid_message_id(message_id) { return Err(rusqlite::Error::InvalidQuery); }
+    let quoted: Option<(String, String, String, Option<String>, Option<i64>)> = connection.query_row(
+        "SELECT sender, body, kind, file_name, recalled_at FROM group_messages WHERE group_id = ?1 AND id = ?2",
+        params![group_id, message_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+    ).optional()?;
+    let Some((sender, body, kind, file_name, recalled_at)) = quoted else { return Err(rusqlite::Error::InvalidQuery); };
+    if recalled_at.is_some() { return Err(rusqlite::Error::InvalidQuery); }
+    let display_name: String = connection.query_row(
+        "SELECT COALESCE(NULLIF(c.display_name, ''), '群成员') FROM group_members gm
+         LEFT JOIN contacts c ON c.fingerprint = gm.member
+         WHERE gm.group_id = ?1 AND gm.member = ?2",
+        params![group_id, sender], |row| row.get(0))?;
+    let preview = if kind == "file" {
+        if !file_name.as_deref().is_some_and(is_image_file) { return Err(rusqlite::Error::InvalidQuery); }
+        connection.query_row("SELECT caption FROM image_batches WHERE message_id = ?1", [message_id], |row| row.get::<_, String>(0))
+            .optional()?.filter(|caption| !caption.trim().is_empty())
+            .map(|caption| quote_preview(&caption)).unwrap_or_else(|| "图片".into())
+    } else {
+        quote_preview(&body)
+    };
+    Ok((Some(display_name), Some(preview)))
 }
 
 fn parse_mentions(value: &str) -> Vec<String> {
@@ -4888,6 +5554,7 @@ fn map_message(row: &rusqlite::Row<'_>) -> Result<DirectMessage> {
         file_name: row.get(8)?, file_size: row.get(9)?, file_sha256: row.get(10)?,
         file_status: row.get(11)?, file_transferred: row.get(12)?, file_error: row.get(13)?,
         recalled_at: row.get(14)?,
+        reply_to: row.get(15)?, reply_sender: row.get(16)?, reply_preview: row.get(17)?,
     })
 }
 
@@ -5665,6 +6332,294 @@ mod tests {
     }
 
     #[test]
+    fn group_admin_tier_controls_membership_actions() {
+        let store = memory_store();
+        let owner = "b".repeat(64);
+        let alice = "a".repeat(64);
+        let bob = "c".repeat(64);
+        let carol = "d".repeat(64);
+        for peer in [&owner, &alice, &bob, &carol] {
+            store.add_candidate(peer, "P").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        let group = store.create_group(&owner, "Team", &[alice.clone(), bob.clone()], 1).unwrap();
+
+        // Only the owner appoints administrators, and never themselves.
+        assert!(!store.set_group_admin(&group.id, &alice, &bob, true, 2).unwrap());
+        assert!(store.set_group_admin(&group.id, &owner, &alice, true, 3).unwrap());
+        assert_eq!(store.get_member_role(&group.id, &alice).unwrap().as_deref(), Some("admin"));
+        assert_eq!(store.get_member_role(&group.id, &bob).unwrap().as_deref(), Some("member"));
+        assert!(!store.set_group_admin(&group.id, &owner, &owner, true, 4).unwrap());
+
+        // An administrator may invite a verified contact and remove an ordinary member.
+        assert!(store.add_group_member(&group.id, &alice, &carol, 5).unwrap());
+        assert!(store.remove_group_member(&group.id, &alice, &bob, 6).unwrap());
+        // ...but never the owner, another administrator, or the role itself.
+        assert!(!store.remove_group_member(&group.id, &alice, &owner, 7).unwrap());
+        assert!(store.set_group_admin(&group.id, &owner, &carol, true, 8).unwrap());
+        assert!(!store.remove_group_member(&group.id, &alice, &carol, 9).unwrap());
+        assert!(!store.set_group_admin(&group.id, &alice, &carol, false, 10).unwrap());
+
+        // Revoking restores ordinary membership, which loses the invite right.
+        assert!(store.set_group_admin(&group.id, &owner, &alice, false, 11).unwrap());
+        assert!(!store.add_group_member(&group.id, &alice, &bob, 12).unwrap());
+        assert_eq!(store.get_member_role(&group.id, &alice).unwrap().as_deref(), Some("member"));
+    }
+
+    #[test]
+    fn v30_history_sync_dedupes_and_banner_stays_dismissed() {
+        let store = memory_store();
+        let owner = "b".repeat(64);
+        let other = "c".repeat(64);
+        for peer in [&owner, &other] {
+            store.add_candidate(peer, "P").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        let group = store.create_group(&owner, "Team", &[other.clone()], 1).unwrap();
+        let item = |id: &str, body: &str| crate::protocol::HistoryItem {
+            id: id.into(), sender: owner.clone(), sender_name: "陈默".into(),
+            body: body.into(), created_at: 100, logical: 5,
+        };
+        let batch = vec![item("sync-a", "周五三点评审"), item("sync-b", "材料已上传")];
+
+        assert_eq!(store.receive_history_sync(&other, &owner, &group.id, &owner, "陈默", 200,
+            &batch, false, 210).unwrap(), IncomingResult::Inserted);
+        let rows = store.list_group_messages(&group.id, 20, None).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.synced_from.as_deref() == Some(owner.as_str())));
+        // Original logical/created_at survive the copy.
+        assert!(rows.iter().all(|row| row.logical == 5 && row.created_at == 100));
+
+        // Repeating the handover inserts nothing, even with a fresh banner time.
+        assert_eq!(store.receive_history_sync(&other, &owner, &group.id, &owner, "陈默", 300,
+            &batch, false, 310).unwrap(), IncomingResult::Duplicate);
+        assert_eq!(store.list_group_messages(&group.id, 20, None).unwrap().len(), 2);
+
+        let banner = store.group_sync_banner(&group.id).unwrap().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&banner).unwrap();
+        assert_eq!(value["from_name"], "陈默");
+        assert_eq!(value["first"], 100);
+        assert_eq!(value["last"], 100);
+        assert_eq!(value["count"], 2);
+
+        // Dismissal is permanent: a later handover may add rows but no banner.
+        assert!(store.dismiss_group_sync_banner(&group.id).unwrap());
+        let later = vec![item("sync-c", "新消息")];
+        assert_eq!(store.receive_history_sync(&other, &owner, &group.id, &owner, "陈默", 400,
+            &later, true, 410).unwrap(), IncomingResult::Inserted);
+        assert_eq!(store.list_group_messages(&group.id, 20, None).unwrap().len(), 3);
+        assert!(store.group_sync_banner(&group.id).unwrap().is_none());
+
+        // A forged sender cannot pass its own fingerprint off as the inviter.
+        let forged = store.receive_history_sync(&other, &owner, &group.id, &other, "冒充", 500,
+            &later, false, 510).unwrap_err();
+        assert_eq!(forged.to_string(), rusqlite::Error::InvalidQuery.to_string());
+    }
+
+    #[test]
+    fn v30_trim_history_for_wire_keeps_valid_utf8_and_flags_loss() {
+        let item = |id: &str, body: String| crate::protocol::HistoryItem {
+            id: id.into(), sender: "c".repeat(64), sender_name: "林小满".into(),
+            body, created_at: 10, logical: 1,
+        };
+        let overlong = format!("{}{}", "a".repeat(32768), "结尾");
+        let (kept, truncated) = crate::protocol::trim_history_for_wire(vec![
+            item("one", overlong), item("two", "短消息".into()),
+        ]);
+        assert!(truncated);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].body.len(), 32768);
+        assert!(kept[0].body.is_char_boundary(32768));
+        assert!(!kept[0].body.contains("结尾"));
+
+        // Twenty small messages fit; one more than the byte budget does not.
+        let crowd: Vec<crate::protocol::HistoryItem> = (0..20)
+            .map(|i| item(&format!("m{i}"), "x".repeat(4000))).collect();
+        let (kept, truncated) = crate::protocol::trim_history_for_wire(crowd);
+        assert!(truncated);
+        assert!(kept.len() < 20);
+        assert!(kept.len() > 0);
+    }
+
+    #[test]
+    fn v29_pinned_conversations_sort_first() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let old_peer = "b".repeat(64);
+        let new_peer = "c".repeat(64);
+        for peer in [&old_peer, &new_peer] {
+            store.add_candidate(peer, "P").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        store.queue_direct(&me, &old_peer, "older", 10).unwrap();
+        store.queue_direct(&me, &new_peer, "newer", 20).unwrap();
+
+        // Recency alone puts the newer conversation first.
+        let list = store.list_conversations(&me).unwrap();
+        assert_eq!(list[0].id, new_peer);
+        assert!(!list.iter().any(|item| item.pinned));
+
+        // Pinning the older conversation moves it above the newer one.
+        assert!(store.set_direct_pinned(&old_peer, true).unwrap());
+        let list = store.list_conversations(&me).unwrap();
+        assert_eq!(list[0].id, old_peer);
+        assert!(list[0].pinned);
+        assert!(!list[1].pinned);
+
+        // Unpinning restores pure recency ordering.
+        assert!(store.set_direct_pinned(&old_peer, false).unwrap());
+        let list = store.list_conversations(&me).unwrap();
+        assert_eq!(list[0].id, new_peer);
+        assert!(!list.iter().any(|item| item.pinned));
+
+        // The self conversation row appears on first open; create it the way the
+        // app does, then pin it through its own table.
+        store.connection.execute(
+            "INSERT INTO conversations(id, kind, hidden) VALUES ('self', 'self', 0) ON CONFLICT(id) DO NOTHING", []).unwrap();
+        assert!(store.set_self_pinned(true).unwrap());
+        let pinned: i64 = store.connection.query_row(
+            "SELECT pinned FROM conversations WHERE id = 'self'", [], |row| row.get(0)).unwrap();
+        assert_eq!(pinned, 1);
+    }
+
+    #[test]
+    fn group_batch_invite_is_atomic_and_role_aware() {
+        let store = memory_store();
+        let owner = "b".repeat(64);
+        let admin = "a".repeat(64);
+        let carol = "c".repeat(64);
+        let dan = "d".repeat(64);
+        let erin = "e".repeat(64);
+        for peer in [&owner, &admin, &carol, &dan] {
+            store.add_candidate(peer, "P").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        let group = store.create_group(&owner, "Team", &[admin.clone()], 1).unwrap();
+        assert!(store.set_group_admin(&group.id, &owner, &admin, true, 2).unwrap());
+
+        // An administrator may invite a whole batch; the roster reaches everyone.
+        assert!(store.add_group_members(&group.id, &admin, &[carol.clone(), dan.clone()], 3).unwrap());
+        let active = |store: &Store| store.list_group_members(&group.id).unwrap().iter().filter(|m| m.active).count();
+        assert_eq!(active(&store), 4);
+        assert!(store.get_member_role(&group.id, &carol).unwrap().as_deref() == Some("member"));
+
+        // One unverified member rejects the whole batch: erin is unknown, so carol
+        // is not pulled in even though she is verified.
+        assert!(!store.add_group_members(&group.id, &admin, &[erin.clone(), carol.clone()], 4).unwrap());
+        assert_eq!(active(&store), 4);
+
+        // Re-inviting an active member rejects the batch instead of silently skipping.
+        assert!(!store.add_group_members(&group.id, &owner, &[carol.clone(), dan.clone()], 5).unwrap());
+
+        // An ordinary member may not invite at all, not even a valid contact.
+        assert!(!store.add_group_members(&group.id, &carol, &[erin.clone()], 6).unwrap());
+        assert_eq!(active(&store), 4);
+    }
+
+    #[test]
+    fn group_batch_invite_respects_the_member_cap() {
+        let store = memory_store();
+        let owner = "b".repeat(64);
+        let crowd: Vec<String> = (0..255u32).map(|i| format!("{i:064x}")).collect();
+        for member in &crowd {
+            store.add_candidate(member, "P").unwrap();
+            store.confirm_candidate(member).unwrap();
+        }
+        let group = store.create_group(&owner, "Big", &crowd, 1).unwrap();
+        let extra = format!("{:064x}", 255u32);
+        store.add_candidate(&extra, "Extra").unwrap();
+        store.confirm_candidate(&extra).unwrap();
+        // 256 members already: one more would exceed the protocol cap.
+        assert!(!store.add_group_members(&group.id, &owner, &[extra], 2).unwrap());
+        assert_eq!(store.list_group_members(&group.id).unwrap().iter().filter(|m| m.active).count(), 256);
+    }
+
+    #[test]
+    fn only_the_owner_may_publish_a_role_change() {
+        let store = memory_store();
+        let owner = "b".repeat(64);
+        let me = "a".repeat(64);
+        for peer in [&owner, &me] {
+            store.add_candidate(peer, "P").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        let group = store.create_group(&owner, "Team", &[me.clone()], 1).unwrap();
+        let promote = serde_json::json!({ "member": me, "role": "admin" }).to_string();
+
+        // A member echoing the notice to itself is not the owner, so nothing changes.
+        let forged = store.receive_group_control(&me, &me, "role", &group.id, &promote, 2).unwrap();
+        assert_eq!(forged, IncomingResult::Unverified);
+        assert_eq!(store.get_member_role(&group.id, &me).unwrap().as_deref(), Some("member"));
+
+        let applied = store.receive_group_control(&me, &owner, "role", &group.id, &promote, 3).unwrap();
+        assert_eq!(applied, IncomingResult::Inserted);
+        assert_eq!(store.get_member_role(&group.id, &me).unwrap().as_deref(), Some("admin"));
+
+        // The owner cannot be demoted through a notice, and unknown roles are refused.
+        let demote = serde_json::json!({ "member": owner, "role": "member" }).to_string();
+        assert!(store.receive_group_control(&me, &owner, "role", &group.id, &demote, 4).is_err());
+        let bogus = serde_json::json!({ "member": me, "role": "superuser" }).to_string();
+        assert!(store.receive_group_control(&me, &owner, "role", &group.id, &bogus, 5).is_err());
+    }
+
+    #[test]
+    fn v28_database_accepts_admin_roles_without_losing_members() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("storage-tests");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("admin-v28-{}-{}.sqlite", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let (group_id, owner, member);
+        {
+            let store = Store::open(&path).unwrap();
+            owner = "b".repeat(64);
+            member = "a".repeat(64);
+            store.add_candidate(&member, "Alice").unwrap();
+            store.confirm_candidate(&member).unwrap();
+            group_id = store.create_group(&owner, "Team", &[member.clone()], 1).unwrap().id;
+            store.set_contact_address(&member, "127.0.0.1:7011").unwrap();
+            // Rewind to the pre-admin schema, with the unread/muted columns the
+            // migration must carry over; a CHECK cannot be altered in place.
+            store.connection.execute_batch(
+                "CREATE TABLE group_members_v27 (
+                    group_id TEXT NOT NULL REFERENCES groups(id),
+                    member TEXT NOT NULL CHECK(length(member) = 64),
+                    role TEXT NOT NULL CHECK(role IN ('owner', 'member')),
+                    joined_at INTEGER NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+                    hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0, 1)),
+                    unread INTEGER NOT NULL DEFAULT 0 CHECK(unread >= 0),
+                    muted INTEGER NOT NULL DEFAULT 0 CHECK(muted IN (0, 1)),
+                    PRIMARY KEY(group_id, member)
+                );
+                INSERT INTO group_members_v27
+                    SELECT group_id, member, role, joined_at, active, hidden, unread, muted FROM group_members;
+                DROP TABLE group_members;
+                ALTER TABLE group_members_v27 RENAME TO group_members;
+                UPDATE group_members SET unread = 3 WHERE member = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+                PRAGMA user_version = 27;",
+            ).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let version: i64 = store.connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(store.list_group_members(&group_id).unwrap().iter().filter(|m| m.active).count(), 2);
+        assert_eq!(store.get_member_role(&group_id, &member).unwrap().as_deref(), Some("member"));
+        assert!(store.set_group_admin(&group_id, &owner, &member, true, 2).unwrap());
+        assert_eq!(store.get_member_role(&group_id, &member).unwrap().as_deref(), Some("admin"));
+        // The rebuilt control table accepts the new kind.
+        let kinds: Vec<String> = {
+            let mut statement = store.connection.prepare(
+                "SELECT kind FROM group_control WHERE status = 'pending' ORDER BY created_at",
+            ).unwrap();
+            statement.query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<_>>>().unwrap()
+        };
+        assert!(kinds.iter().any(|kind| kind == "role"), "queued controls: {:?}", kinds);
+        drop(store);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn group_message_fans_out_and_acks_per_member() {
         let store = memory_store();
         let me = "a".repeat(64);
@@ -5764,6 +6719,8 @@ mod tests {
         assert!(store.attach_image_batch(&second.id, &batch, "看这两张", 2).unwrap());
         // A retransmit rewrites the same row instead of failing.
         assert!(store.attach_image_batch(&first.id, &batch, "改个说明", 3).unwrap());
+        assert_eq!(store.image_batch_of(&first.id).unwrap(), Some((batch.clone(), "改个说明".to_owned())));
+        assert_eq!(store.image_batch_of(&second.id).unwrap(), Some((batch.clone(), "看这两张".to_owned())));
         let content = crate::protocol::MixedContent { parts: vec![
             crate::protocol::MixedContentPart::Text { text: "开头".into() },
             crate::protocol::MixedContentPart::Image { message_id: first.id.clone() },
@@ -5778,6 +6735,7 @@ mod tests {
         let listed = store.list_image_batches("direct", &peer).unwrap();
         assert_eq!(listed.len(), 2);
         assert!(listed.iter().all(|row| row.batch_id == batch));
+        assert!(listed.iter().all(|row| row.anchor_id == first.id));
         assert!(listed.iter().all(|row| row.mixed_content.as_ref() == Some(&content)));
         // Unknown messages, bad ids and over-long captions are rejected.
         assert!(!store.attach_image_batch("missing", &batch, "", 1).unwrap());
@@ -5787,6 +6745,70 @@ mod tests {
         store.connection.execute("UPDATE image_batches SET mixed_content = '{}' WHERE message_id = ?1", [&first.id]).unwrap();
         assert!(store.image_mixed_content_of(&first.id).is_err());
         assert!(store.list_image_batches("self", &peer).is_err());
+    }
+
+    #[test]
+    fn direct_and_group_image_quotes_persist_captions_and_reject_other_files() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+
+        let direct_image = store.queue_direct_file(&me, &peer, "photo.png", 3, &"c".repeat(64), Path::new("photo.png"), 1).unwrap();
+        let batch = store.new_batch_id().unwrap();
+        store.attach_image_batch(&direct_image.id, &batch, "直聊图片说明", 2).unwrap();
+        let direct_reply = store.queue_direct_file_with_reply(&me, &peer, "reply.jpg", 4, &"d".repeat(64), Path::new("reply.jpg"), 3, Some(&direct_image.id)).unwrap();
+        assert_eq!(direct_reply.reply_to.as_deref(), Some(direct_image.id.as_str()));
+        // Self-authored quotes must not carry the local "我"; with no nickname set the
+        // sender is omitted so the peer falls back to a neutral label instead of
+        // rendering "我" as if it were their own message.
+        assert_eq!(direct_reply.reply_sender, None);
+        assert_eq!(direct_reply.reply_preview.as_deref(), Some("直聊图片说明"));
+        let listed_direct = store.list_direct(&peer, 10, None).unwrap();
+        let persisted_direct = listed_direct.iter().find(|message| message.id == direct_reply.id).unwrap();
+        assert_eq!(persisted_direct.reply_preview.as_deref(), Some("直聊图片说明"));
+
+        let document = store.queue_direct_file(&me, &peer, "notes.pdf", 5, &"e".repeat(64), Path::new("notes.pdf"), 4).unwrap();
+        assert!(store.queue_direct_with_reply(&me, &peer, "not allowed", 5, Some(&document.id)).is_err());
+
+        let incoming_reply = (Some("quoted-text"), Some("Alice"), Some("原消息"));
+        assert!(matches!(store.receive_file_offer_with_reply(&peer, "incomingimage01", "incoming.png", 6,
+            &"4".repeat(64), 11, 100, incoming_reply.0, incoming_reply.1, incoming_reply.2, 12).unwrap(),
+            FileOfferDecision::Ready { .. }));
+        assert!(matches!(store.receive_file_offer_with_reply(&peer, "incomingimage01", "incoming.png", 6,
+            &"4".repeat(64), 11, 100, incoming_reply.0, incoming_reply.1, incoming_reply.2, 13).unwrap(),
+            FileOfferDecision::Ready { .. }));
+        assert!(matches!(store.receive_file_offer_with_reply(&peer, "incomingimage01", "incoming.png", 6,
+            &"4".repeat(64), 11, 100, incoming_reply.0, incoming_reply.1, Some("被篡改"), 14).unwrap(),
+            FileOfferDecision::Conflict));
+
+        let (group_id, group_peer, group_other) = group_with_two_members(&store, &me);
+        let group_image = store.queue_group_file(&me, &group_id, "group.png", 3, &"f".repeat(64), Path::new("group.png"), 6).unwrap();
+        let group_batch = store.new_batch_id().unwrap();
+        store.attach_image_batch(&group_image.id, &group_batch, "群聊图片说明", 7).unwrap();
+        let group_batches = store.list_image_batches("group", &group_id).unwrap();
+        assert!(group_batches.iter().filter(|row| row.batch_id == group_batch).all(|row| row.anchor_id == group_image.id));
+        let group_reply = store.queue_group_file_with_reply(&me, &group_id, "reply.png", 4, &"1".repeat(64), Path::new("reply.png"), 8, Some(&group_image.id)).unwrap();
+        assert_eq!(group_reply.reply_to.as_deref(), Some(group_image.id.as_str()));
+        assert_eq!(group_reply.reply_preview.as_deref(), Some("群聊图片说明"));
+        let listed_group = store.list_group_messages(&group_id, 10, None).unwrap();
+        let persisted_group = listed_group.iter().find(|message| message.id == group_reply.id).unwrap();
+        assert_eq!(persisted_group.reply_preview.as_deref(), Some("群聊图片说明"));
+
+        let group_document = store.queue_group_file(&me, &group_id, "notes.pdf", 5, &"2".repeat(64), Path::new("notes.pdf"), 9).unwrap();
+        assert!(store.queue_group_file_with_reply(&me, &group_id, "reply.png", 4, &"3".repeat(64), Path::new("reply.png"), 10, Some(&group_document.id)).is_err());
+
+        let members = vec![me.clone(), group_peer.clone(), group_other];
+        assert!(matches!(store.receive_group_file_with_reply(&me, &group_peer, &group_id, "Team", &me,
+            &members, "groupincoming01", "incoming.png", 6, &"5".repeat(64), 11, 100,
+            incoming_reply.0, incoming_reply.1, incoming_reply.2, 12).unwrap(), GroupFileDecision::Ready { .. }));
+        assert!(matches!(store.receive_group_file_with_reply(&me, &group_peer, &group_id, "Team", &me,
+            &members, "groupincoming01", "incoming.png", 6, &"5".repeat(64), 11, 100,
+            incoming_reply.0, incoming_reply.1, incoming_reply.2, 13).unwrap(), GroupFileDecision::Ready { .. }));
+        assert!(matches!(store.receive_group_file_with_reply(&me, &group_peer, &group_id, "Team", &me,
+            &members, "groupincoming01", "incoming.png", 6, &"5".repeat(64), 11, 100,
+            incoming_reply.0, incoming_reply.1, Some("被篡改"), 14).unwrap(), GroupFileDecision::Conflict));
     }
 
     #[test]
@@ -6391,6 +7413,43 @@ mod tests {
     }
 
     #[test]
+    fn v26_database_adds_direct_reply_columns_without_losing_messages() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("storage-tests");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("reply-v26-{}-{}.sqlite", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        {
+            let store = Store::open(&path).unwrap();
+            let me = "a".repeat(64);
+            let peer = "b".repeat(64);
+            store.add_candidate(&peer, "Bob").unwrap();
+            store.confirm_candidate(&peer).unwrap();
+            let existing = store.queue_direct(&me, &peer, "preserve me", 10).unwrap();
+            store.connection.execute_batch(
+                "ALTER TABLE direct_messages DROP COLUMN reply_to;
+                 ALTER TABLE direct_messages DROP COLUMN reply_sender;
+                 ALTER TABLE direct_messages DROP COLUMN reply_preview;
+                 PRAGMA user_version = 26;",
+            ).unwrap();
+            assert_eq!(existing.body, "preserve me");
+        }
+        let store = Store::open(&path).unwrap();
+        let version: i64 = store.connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let columns: Vec<String> = {
+            let mut statement = store.connection.prepare("PRAGMA table_info(direct_messages)").unwrap();
+            statement.query_map([], |row| row.get(1)).unwrap().collect::<Result<Vec<_>>>().unwrap()
+        };
+        assert!(columns.iter().any(|column| column == "reply_to"));
+        assert!(columns.iter().any(|column| column == "reply_sender"));
+        assert!(columns.iter().any(|column| column == "reply_preview"));
+        assert_eq!(store.list_direct(&"b".repeat(64), 10, None).unwrap().len(), 1);
+        drop(store);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn v12_database_gains_offer_destination_columns() {
         use std::{fs, time::{SystemTime, UNIX_EPOCH}};
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("storage-tests");
@@ -6615,6 +7674,167 @@ mod tests {
         store.fail_group_file_transfer("inflight-group", "late error", 4).unwrap();
         let transfer = store.group_file_transfer("inflight-group").unwrap().unwrap();
         assert_eq!((transfer.status.as_str(), transfer.error.as_deref()), ("failed", Some("recalled")));
+    }
+
+    #[test]
+    fn recall_of_inflight_file_ignores_the_two_minute_window() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        let path = std::env::temp_dir().join(format!("qbird-recall-window-{}-{}.txt", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&path, b"hello file").unwrap();
+        let hash = crate::files::sha256_file(&path).unwrap();
+        let late = RECALL_WINDOW_SECONDS + 10_000;
+
+        let inflight = store.queue_direct_file(&me, &peer, "report.txt", 10, &hash, &path, 1).unwrap();
+        assert_eq!(store.recall_direct(&me, &inflight.id, late).unwrap(), RecallResult::Recalled { delivered: false });
+        assert_eq!(store.file_transfer(&inflight.id).unwrap().unwrap().error.as_deref(), Some("recalled"));
+
+        let text = store.queue_direct(&me, &peer, "old text", 1).unwrap();
+        assert_eq!(store.recall_direct(&me, &text.id, late).unwrap(), RecallResult::TooLate);
+
+        let completed = store.queue_direct_file(&me, &peer, "done.txt", 10, &hash, &path, 1).unwrap();
+        assert!(store.complete_file_transfer(&completed.id, 2).unwrap());
+        assert_eq!(store.recall_direct(&me, &completed.id, late).unwrap(), RecallResult::TooLate);
+
+        let group = store.create_group(&me, "Team", &[peer.clone()], 3).unwrap();
+        let group_file = store.queue_group_file(&me, &group.id, "report.txt", 10, &hash, &path, 1).unwrap();
+        assert_eq!(store.recall_group(&me, &group.id, &group_file.id, late).unwrap(),
+            RecallResult::Recalled { delivered: false });
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn recalled_inflight_file_removes_the_partial_download() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let (group_id, peer, other) = group_with_two_members(&store, &me);
+
+        store.receive_direct(&peer, "inflight-direct", "file", 1, 1).unwrap();
+        store.connection.execute("UPDATE direct_messages SET kind = 'file' WHERE id = 'inflight-direct'", []).unwrap();
+        store.connection.execute(
+            "INSERT INTO file_transfers(message_id, peer, direction, total, status, updated_at) VALUES ('inflight-direct', ?1, 'incoming', 10, 'transferring', 1)",
+            [&peer]).unwrap();
+        let direct_dir = store.incoming_dir_for("inflight-direct", RecvKind::Direct).unwrap();
+        std::fs::create_dir_all(&direct_dir).unwrap();
+        let direct_partial = crate::files::incoming_partial(&direct_dir, "inflight-direct");
+        std::fs::write(&direct_partial, b"half a file").unwrap();
+        assert_eq!(store.receive_recall_direct(&me, &peer, "inflight-direct", 200).unwrap(), IncomingResult::Inserted);
+        assert!(!direct_partial.exists(), "cancelled direct download left an orphan .part");
+
+        let roster = vec![me.clone(), peer.clone(), other];
+        store.receive_group(&me, &peer, &group_id, "Team", &me, &roster, "inflight-group", "file", 1, 2, None, None, None, &[], 1).unwrap();
+        store.connection.execute("UPDATE group_messages SET kind = 'file' WHERE id = 'inflight-group'", []).unwrap();
+        store.connection.execute(
+            "INSERT INTO group_file_transfers(message_id, group_id, peer, direction, total, status, updated_at) VALUES ('inflight-group', ?1, ?2, 'incoming', 10, 'transferring', 1)",
+            params![group_id, peer]).unwrap();
+        let group_dir = store.incoming_dir_for("inflight-group", RecvKind::Group).unwrap();
+        std::fs::create_dir_all(&group_dir).unwrap();
+        let group_partial = crate::files::incoming_partial(&group_dir, "inflight-group");
+        std::fs::write(&group_partial, b"half a file").unwrap();
+        let payload = serde_json::json!({ "message_id": "inflight-group" }).to_string();
+        assert_eq!(store.receive_group_control(&me, &peer, "recall", &group_id, &payload, 200).unwrap(), IncomingResult::Inserted);
+        assert!(!group_partial.exists(), "cancelled group download left an orphan .part");
+    }
+
+    #[test]
+    fn shared_groups_are_active_only_and_require_a_verified_peer() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        let stranger = "c".repeat(64);
+        for contact in [&peer, &stranger] {
+            store.add_candidate(contact, "P").unwrap();
+            store.confirm_candidate(contact).unwrap();
+        }
+        let shared = store.create_group(&me, "Shared", &[peer.clone()], 1).unwrap();
+        let dissolved = store.create_group(&me, "Dissolved", &[peer.clone()], 1).unwrap();
+        let solo = store.create_group(&me, "Solo", &[stranger.clone()], 1).unwrap();
+        store.dissolve_group(&dissolved.id, &me, 2).unwrap();
+
+        let groups = store.shared_groups(&me, &peer).unwrap();
+        assert_eq!(groups, vec![(shared.id.clone(), "Shared".to_owned())]);
+        assert_eq!(store.shared_groups(&me, &stranger).unwrap(), vec![(solo.id.clone(), "Solo".to_owned())]);
+        assert!(store.shared_groups(&me, &"d".repeat(64)).unwrap().is_empty(), "unverified peers see nothing");
+        assert!(store.shared_groups("short", &peer).is_err());
+    }
+
+    #[test]
+    fn clearing_direct_history_is_peer_isolated_and_cleans_transfers() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        let other = "c".repeat(64);
+        for contact in [&peer, &other] {
+            store.add_candidate(contact, "P").unwrap();
+            store.confirm_candidate(contact).unwrap();
+        }
+        store.queue_direct(&me, &peer, "private to Bob", 1).unwrap();
+        store.queue_direct(&me, &other, "private to Carol", 2).unwrap();
+        let path = std::env::temp_dir().join(format!("qbird-clear-{}-{}.txt", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&path, b"hello").unwrap();
+        let hash = crate::files::sha256_file(&path).unwrap();
+        let file = store.queue_direct_file(&me, &peer, "clear.txt", 5, &hash, &path, 1).unwrap();
+        assert_eq!(store.file_transfer(&file.id).unwrap().unwrap().peer, peer);
+
+        assert_eq!(store.clear_direct_history(&peer).unwrap(), 2);
+        assert!(store.list_direct(&peer, 20, None).unwrap().is_empty());
+        assert!(store.file_transfer(&file.id).unwrap().is_none(), "related transfer rows must go too");
+        assert_eq!(store.list_direct(&other, 20, None).unwrap().len(), 1, "the other peer is untouched");
+        assert_eq!(store.clear_direct_history(&peer).unwrap(), 0, "clearing twice is a no-op");
+
+        // An unknown or unverified peer cannot delete anything and leaves data intact.
+        assert_eq!(store.clear_direct_history(&"d".repeat(64)).unwrap(), 0);
+        assert_eq!(store.clear_direct_history("short").unwrap_err(), rusqlite::Error::InvalidQuery);
+        assert_eq!(store.list_direct(&other, 20, None).unwrap().len(), 1);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn pausing_a_transfer_holds_it_out_of_the_retry_queue() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        store.set_contact_address(&peer, "127.0.0.1:7101").unwrap();
+        let path = std::env::temp_dir().join(format!("qbird-pause-{}-{}.txt", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&path, b"hello").unwrap();
+        let hash = crate::files::sha256_file(&path).unwrap();
+        let direct = store.queue_direct_file(&me, &peer, "pause.txt", 5, &hash, &path, 1).unwrap();
+        store.update_file_progress(&direct.id, 2, 2).unwrap();
+        assert!(store.next_pending_delivery(None).unwrap().is_some());
+
+        store.hold_file_transfer(&direct.id, 3).unwrap();
+        let held = store.file_transfer(&direct.id).unwrap().unwrap();
+        assert_eq!(held.status, "paused");
+        assert_eq!(held.transferred, 2, "pausing must keep the bytes for resume");
+        assert!(store.next_pending_delivery(None).unwrap().is_none(), "retry worker must skip a paused transfer");
+
+        store.resume_file_transfer(&direct.id, 4).unwrap();
+        assert_eq!(store.file_transfer(&direct.id).unwrap().unwrap().status, "pending");
+        assert!(store.next_pending_delivery(None).unwrap().is_some());
+
+        let (group_id, _, _) = group_with_two_members(&store, &me);
+        let group_file = store.queue_group_file(&me, &group_id, "pause.txt", 5, &hash, &path, 1).unwrap();
+        store.connection.execute(
+            "UPDATE group_file_transfers SET status = 'transferring' WHERE message_id = ?1", [&group_file.id]).unwrap();
+        store.hold_file_transfer(&group_file.id, 5).unwrap();
+        let status: String = store.connection.query_row(
+            "SELECT status FROM group_file_transfers WHERE message_id = ?1", [&group_file.id], |row| row.get(0)).unwrap();
+        assert_eq!(status, "paused", "group transfers need the same CHECK exemption");
+        store.resume_file_transfer(&group_file.id, 6).unwrap();
+        let status: String = store.connection.query_row(
+            "SELECT status FROM group_file_transfers WHERE message_id = ?1", [&group_file.id], |row| row.get(0)).unwrap();
+        assert_eq!(status, "pending");
+
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

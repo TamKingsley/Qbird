@@ -19,7 +19,8 @@ function localDayBoundary(value: string, nextDay: boolean): number | null {
   const date = new Date(0);
   date.setFullYear(year, month - 1, day);
   date.setHours(0, 0, 0, 0);
-  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day)
+    return null;
   if (nextDay) date.setDate(date.getDate() + 1);
   return Math.floor(date.getTime() / 1000) - (nextDay ? 1 : 0);
 }
@@ -27,7 +28,28 @@ function localDayBoundary(value: string, nextDay: boolean): number | null {
 export function historyDateRange(from: string, to: string): HistoryDateRange {
   const since = from ? localDayBoundary(from, false) : null;
   const until = to ? localDayBoundary(to, true) : null;
-  const invalid = (!!from && since === null) || (!!to && until === null)
-    || (since !== null && until !== null && since > until);
+  const invalid =
+    (!!from && since === null) ||
+    (!!to && until === null) ||
+    (since !== null && until !== null && since > until);
   return { since: invalid ? null : since, until: invalid ? null : until, invalid };
+}
+
+/// Formats a local calendar day the way an `<input type="date">` expects it.
+/// The records window opens on today, so this also seeds the default filter.
+export function todayValue(now: Date = new Date()): string {
+  const pad = (n: number) => `${n}`.padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+export type ConversationHandle =
+  { kind: "self" | "direct" | "group"; target: string } | { kind: null; target: "" };
+
+/// Normalises the conversation handle from the window URL. The storage layer
+/// keys the self conversation off the literal "self" target and rejects an
+/// empty id, so self must never carry the `id` parameter. Invalid kinds are
+/// reported as null so the caller can fail instead of firing a broken IPC.
+export function normalizeConversation(kind: string | null, id: string | null): ConversationHandle {
+  if (kind !== "self" && kind !== "direct" && kind !== "group") return { kind: null, target: "" };
+  return { kind, target: kind === "self" ? "self" : (id ?? "") };
 }

@@ -21,20 +21,18 @@ Qbird 不内置 docx、pptx、pdf、xlsx 等查看器。这些格式由**本地�
   "name": "DOCX 预览",
   "version": "1.0.0",
   "api": 1,
-  "preview": [
-    { "extensions": ["docx"], "entry": "preview.html" }
-  ]
+  "preview": [{ "extensions": ["docx"], "entry": "preview.html" }]
 }
 ```
 
-| 字段 | 规则 |
-|---|---|
-| `id` | 2–64 个字符，小写字母/数字/`.`/`-`/`_`，以字母或数字开头；全局唯一 |
-| `name` | 1–64 个可见字符 |
-| `version` | 1–32 个字符，字母、数字、`.`、`-`、`+` |
-| `api` | 必须为 `1` |
-| `preview` | 1–8 条规则；每条 1–8 个扩展名（小写字母/数字，1–16 字符），扩展名不可重复 |
-| `entry` | 相对路径，必须以 `.html`/`.htm` 结尾，不得包含 `..`、绝对路径或空片段；文件须存在且不超过 8 MiB |
+| 字段      | 规则                                                                                            |
+| --------- | ----------------------------------------------------------------------------------------------- |
+| `id`      | 2–64 个字符，小写字母/数字/`.`/`-`/`_`，以字母或数字开头；全局唯一                              |
+| `name`    | 1–64 个可见字符                                                                                 |
+| `version` | 1–32 个字符，字母、数字、`.`、`-`、`+`                                                          |
+| `api`     | 必须为 `1`                                                                                      |
+| `preview` | 1–8 条规则；每条 1–8 个扩展名（小写字母/数字，1–16 字符），扩展名不可重复                       |
+| `entry`   | 相对路径，必须以 `.html`/`.htm` 结尾，不得包含 `..`、绝对路径或空片段；文件须存在且不超过 8 MiB |
 
 插件目录限制：最多 200 个文件、合计 16 MiB、层级不超过 4 层、不允许符号链接。
 
@@ -63,17 +61,19 @@ parent.postMessage({ type: "qbird:error", message: "无法解析该文档" }, "*
 
 ```html
 <!doctype html>
-<html><body>
-<div id="out"></div>
-<script>
-window.addEventListener("message", (event) => {
-  const data = event.data;
-  if (!data || data.type !== "qbird:preview") return;
-  const bytes = new Uint8Array(data.bytes);
-  document.getElementById("out").textContent = data.name + " · " + bytes.length + " 字节";
-});
-</script>
-</body></html>
+<html>
+  <body>
+    <div id="out"></div>
+    <script>
+      window.addEventListener("message", (event) => {
+        const data = event.data;
+        if (!data || data.type !== "qbird:preview") return;
+        const bytes = new Uint8Array(data.bytes);
+        document.getElementById("out").textContent = data.name + " · " + bytes.length + " 字节";
+      });
+    </script>
+  </body>
+</html>
 ```
 
 ## 4. 安全边界

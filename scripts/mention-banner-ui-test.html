@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>@me banner acceptance</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <style>
+      body {
+        margin: 16px;
+        background: #faf6f0;
+      }
+      #app {
+        height: 620px;
+        border: 1px solid #ddd;
+        border-radius: 10px;
+        overflow: hidden;
+      }
+      #result {
+        font: 600 13px/1.6 system-ui;
+        margin: 10px 0;
+      }
+      #steps {
+        font:
+          12px/1.7 ui-monospace,
+          monospace;
+        color: #6d5d4b;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <p id="result">Running…</p>
+    <div id="app"><div id="chat"></div></div>
+    <p id="steps"></p>
+    <script type="module">
+      const self = "a".repeat(64),
+        alice = "b".repeat(64),
+        bob = "c".repeat(64),
+        groupId = "d".repeat(32);
+      const now = Math.floor(Date.now() / 1000);
+      const png = Array.from(
+        Uint8Array.from(
+          atob(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII=",
+          ),
+          (c) => c.charCodeAt(0),
+        ),
+      );
+      const g = (id, sender, delta, mentions = []) => ({
+        id,
+        group_id: groupId,
+        sender,
+        sender_name: sender === self ? "Me" : sender === alice ? "Alice" : "Bob",
+        body: mentions.includes(self) ? `${id} @Me — please review this` : id,
+        created_at: now + delta,
+        logical: delta + 1000,
+        pending: 0,
+        reply_to: null,
+        reply_sender: null,
+        reply_preview: null,
+        mentions,
+        kind: "text",
+        file_name: null,
+        file_size: null,
+        file_sha256: null,
+        file_status: null,
+        file_transferred: null,
+        file_error: null,
+        recalled_at: null,
+      });
+      const messages = [
+        g("m1", alice, -300),
+        g("m2", bob, -220),
+        g("m3", alice, -180, [self]),
+        g("m4", bob, -120),
+        g("m5", alice, -60, [self]),
+        g("m6", bob, -30, [self]),
+      ];
+      window.__calls = [];
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (command, args) => {
+          window.__calls.push(command);
+          switch (command) {
+            case "identity_fingerprint":
+              return self;
+            case "v1_open_group":
+              return true;
+            case "v1_list_group":
+              return structuredClone(messages);
+            case "v1_list_group_members":
+              return [self, alice, bob].map((member) => ({
+                group_id: groupId,
+                member,
+                display_name: member,
+                role: "member",
+                joined_at: now,
+                active: true,
+              }));
+            case "v1_list_contacts":
+            case "v1_image_batches":
+            case "v1_file_offer_requests":
+            case "v1_group_file_offer_requests":
+              return [];
+            case "v1_avatar":
+            case "v1_peer_avatar":
+              return png;
+            case "v1_fetch_peer_avatar":
+              return false;
+            case "v1_group_avatar":
+            case "v1_group_notice":
+            case "v1_contact_address":
+              return null;
+            default:
+              return true;
+          }
+        },
+      };
+
+      window.isTauri = true; // @tauri-apps/api isTauri() checks this flag, not __TAURI_INTERNALS__
+      localStorage.removeItem("qbird.group-mentions.viewed"); // repeatable acceptance run
+      const result = document.querySelector("#result"),
+        steps = document.querySelector("#steps");
+      const lines = [];
+      const assert = (ok, message) => {
+        if (!ok) throw Error(message);
+        lines.push("PASS " + message);
+        steps.textContent = lines.join("\n");
+      };
+      const tick = () => new Promise((resolve) => setTimeout(resolve, 60));
+      const banner = () => document.querySelector("#group-mention-banner");
+      const count = () => banner()?.querySelector(".mention-banner-count")?.textContent ?? "";
+      try {
+        const { GroupChat } = await import("/src/group_chat.ts");
+        await import("/src/mention_banner.ts"); // self-starting, observes #app
+        const root = document.querySelector("#chat");
+        const group = new GroupChat(
+          root,
+          () => group.render(),
+          () => "Me",
+        );
+        window.__group = group;
+        root.innerHTML = group.view();
+        await group.open(groupId, "Project Group");
+        await tick();
+
+        assert(!!banner(), "banner is injected into the group chat");
+        assert(!banner().hidden, "banner is visible with unread @me mentions");
+        assert(count() === "3", "banner counts three unread mentions");
+        assert(
+          banner().querySelector(".mention-banner-text").textContent.includes("最早"),
+          "label points to the earliest mention",
+        );
+
+        if (new URLSearchParams(location.search).has("demo")) {
+          result.textContent = "DEMO — banner visible with 3 unread @me mentions";
+        } else {
+          banner().click();
+          await tick();
+          assert(count() === "2", "first activation consumes the earliest mention");
+          assert(
+            !!root.querySelector('[data-id="m3"].jump-target'),
+            "first activation scrolls to m3",
+          );
+
+          banner().click();
+          await tick();
+          assert(
+            count() === "" && !banner().hidden,
+            "second activation leaves one unread mention (no count badge)",
+          );
+          assert(
+            !!root.querySelector('[data-id="m5"].jump-target'),
+            "second activation scrolls to m5",
+          );
+
+          banner().click();
+          await tick();
+          assert(banner().hidden, "banner clears after every mention is viewed");
+          assert(
+            !!root.querySelector('[data-id="m6"].jump-target'),
+            "third activation scrolls to m6",
+          );
+          assert(
+            root.querySelectorAll(".mention-badge").length === 3,
+            "original @me badges remain on the messages",
+          );
+          result.textContent = "PASS — banner appears, advances three times, then clears";
+        }
+      } catch (error) {
+        result.textContent = "FAIL: " + error.message;
+        console.error(error);
+      }
+    </script>
+  </body>
+</html>

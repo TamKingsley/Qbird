@@ -130,8 +130,10 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
             return Err(invalid("unverified chat peer").into());
         }
         match incoming {
-            Payload::Text { id, body, created_at, logical } => {
-                let result = store.lock().map_err(|_| invalid("store unavailable"))?.receive_direct(&peer, &id, &body, created_at, logical)?;
+            Payload::Text { id, body, created_at, logical, reply_to, reply_sender, reply_preview } => {
+                let result = store.lock().map_err(|_| invalid("store unavailable"))?
+                    .receive_direct_with_reply(&peer, &id, &body, created_at, logical,
+                        reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref())?;
                 if !matches!(result, crate::storage::IncomingResult::Inserted | crate::storage::IncomingResult::Duplicate) {
                     return Err(invalid("message rejected").into());
                 }
@@ -142,9 +144,9 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 gate.outbound(&ack)?;
                 protocol::write_frame(&mut stream, &ack)?;
             }
-            Payload::FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, mixed_content } => {
+            Payload::FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content } => {
                 receive_file(&mut stream, &mut gate, store, &peer,
-                    FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, mixed_content })?;
+                    FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content })?;
             }
             Payload::GroupText { id, group_id, name, owner, members, body, created_at, logical, reply_to, reply_sender, reply_preview, mentions } => {
                 let result = store.lock().map_err(|_| invalid("store unavailable"))?
@@ -159,9 +161,10 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 }
                 acknowledge(&mut stream, &mut gate, &id)?;
             }
-            Payload::GroupFileOffer { id, group_id, name, owner, members, file_name, size, sha256, created_at, logical, batch_id, caption, mixed_content } => {
+            Payload::GroupFileOffer { id, group_id, name, owner, members, file_name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content } => {
                 receive_group_file(&mut stream, &mut gate, store, &self_id, &peer, GroupFilePayload {
-                    id, group_id, name, owner, members, file_name, size, sha256, created_at, logical, batch_id, caption, mixed_content,
+                    id, group_id, name, owner, members, file_name, size, sha256, created_at, logical, batch_id, caption,
+                    reply_to, reply_sender, reply_preview, mixed_content,
                 })?;
             }
             Payload::GroupUpdate { id, group_id, name, owner, members } => {
@@ -213,6 +216,27 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                     .receive_group_control(&self_id, &peer, "notice", &group_id, &payload, unix_now())?;
                 if !matches!(result, IncomingResult::Inserted | IncomingResult::Duplicate | IncomingResult::NotMember) {
                     return Err(invalid("group notice rejected").into());
+                }
+                acknowledge(&mut stream, &mut gate, &id)?;
+            }
+            Payload::GroupRole { id, group_id, member, role } => {
+                let payload = serde_json::json!({ "member": member, "role": role }).to_string();
+                let result = store.lock().map_err(|_| invalid("store unavailable"))?
+                    .receive_group_control(&self_id, &peer, "role", &group_id, &payload, unix_now())?;
+                if !matches!(result, IncomingResult::Inserted | IncomingResult::Duplicate | IncomingResult::NotMember) {
+                    return Err(invalid("group role rejected").into());
+                }
+                acknowledge(&mut stream, &mut gate, &id)?;
+            }
+            Payload::GroupHistorySync { id, group_id, from, from_name, synced_at, messages, truncated } => {
+                let payload = serde_json::json!({
+                    "from": from, "from_name": from_name, "synced_at": synced_at,
+                    "messages": messages, "truncated": truncated,
+                }).to_string();
+                let result = store.lock().map_err(|_| invalid("store unavailable"))?
+                    .receive_group_control(&self_id, &peer, "history", &group_id, &payload, unix_now())?;
+                if !matches!(result, IncomingResult::Inserted | IncomingResult::Duplicate | IncomingResult::NotMember) {
+                    return Err(invalid("history handover rejected").into());
                 }
                 acknowledge(&mut stream, &mut gate, &id)?;
             }
@@ -318,6 +342,9 @@ struct FileOffer {
     logical: i64,
     batch_id: Option<String>,
     caption: Option<String>,
+    reply_to: Option<String>,
+    reply_sender: Option<String>,
+    reply_preview: Option<String>,
     mixed_content: Option<crate::protocol::MixedContent>,
 }
 
@@ -342,7 +369,7 @@ fn reject(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate: &mut
 }
 
 fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate: &mut ReadyGate, store: &Mutex<Store>, peer: &str, offer: FileOffer) -> ChatResult<()> {
-    let FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, mixed_content } = offer;
+    let FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content } = offer;
     let mixed_image = mixed_content.is_some();
     if mixed_image && !crate::files::is_image(&name) {
         let _ = reject(stream, gate, &id, "invalid");
@@ -369,8 +396,17 @@ fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate
             }
         }
     }
+    let paused = {
+        let store = store.lock().map_err(|_| invalid("store unavailable"))?;
+        store.file_transfer(&id)?.is_some_and(|transfer| transfer.status == "paused")
+    };
+    if paused {
+        let _ = reject(stream, gate, &id, "defer");
+        return Err(invalid("transfer paused").into());
+    }
     let decision = store.lock().map_err(|_| invalid("store unavailable"))?
-        .receive_file_offer(peer, &id, &name, size, &sha256, created_at, logical, unix_now())?;
+        .receive_file_offer_with_reply(peer, &id, &name, size, &sha256, created_at, logical,
+            reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref(), unix_now())?;
     attach_batch(store, &id, batch_id.as_deref(), caption.as_deref(), mixed_content.as_ref())?;
     let (offset, target, partial) = match decision {
         FileOfferDecision::Untrusted => { let _ = reject(stream, gate, &id, "untrusted"); return Err(invalid("untrusted file offer").into()); }
@@ -412,6 +448,12 @@ fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate
     let mut reported = offset;
     loop {
         stream.sock.touch_chunk();
+        {
+            let store = store.lock().map_err(|_| invalid("store unavailable"))?;
+            if store.file_transfer(&id)?.is_some_and(|transfer| transfer.status == "paused") {
+                return Err(invalid("transfer paused").into());
+            }
+        }
         let read = read_chunk(&mut *stream, &mut buffer)?;
         if read == 0 { break; }
         if let Some(handle) = file.as_mut() {
@@ -466,6 +508,9 @@ struct GroupFilePayload {
     members: Vec<String>,
     batch_id: Option<String>,
     caption: Option<String>,
+    reply_to: Option<String>,
+    reply_sender: Option<String>,
+    reply_preview: Option<String>,
     mixed_content: Option<crate::protocol::MixedContent>,
     file_name: String,
     size: u64,
@@ -478,7 +523,7 @@ struct GroupFilePayload {
 /// validates membership through `receive_group_file`.
 fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate: &mut ReadyGate,
     store: &Mutex<Store>, self_id: &str, peer: &str, offer: GroupFilePayload) -> ChatResult<()> {
-    let GroupFilePayload { id, group_id, name, owner, members, file_name, size, sha256, created_at, logical, batch_id, caption, mixed_content } = offer;
+    let GroupFilePayload { id, group_id, name, owner, members, file_name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content } = offer;
     let mixed_image = mixed_content.is_some();
     if mixed_image && !crate::files::is_image(&file_name) {
         let _ = reject(stream, gate, &id, "invalid");
@@ -506,8 +551,17 @@ fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>
             }
         }
     }
+    let paused = {
+        let store = store.lock().map_err(|_| invalid("store unavailable"))?;
+        store.group_file_transfer(&id)?.is_some_and(|transfer| transfer.status == "paused")
+    };
+    if paused {
+        let _ = reject(stream, gate, &id, "defer");
+        return Err(invalid("transfer paused").into());
+    }
     let decision = store.lock().map_err(|_| invalid("store unavailable"))?
-        .receive_group_file(self_id, peer, &group_id, &name, &owner, &members, &id, &file_name, size, &sha256, created_at, logical, unix_now())?;
+        .receive_group_file_with_reply(self_id, peer, &group_id, &name, &owner, &members, &id, &file_name, size, &sha256,
+            created_at, logical, reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref(), unix_now())?;
     attach_batch(store, &id, batch_id.as_deref(), caption.as_deref(), mixed_content.as_ref())?;
     let (offset, target, partial) = match decision {
         GroupFileDecision::NotMember => { let _ = reject(stream, gate, &id, "untrusted"); return Err(invalid("not a group member").into()); }
@@ -546,6 +600,12 @@ fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>
     let mut reported = offset;
     loop {
         stream.sock.touch_chunk();
+        {
+            let store = store.lock().map_err(|_| invalid("store unavailable"))?;
+            if store.group_file_transfer(&id)?.is_some_and(|transfer| transfer.status == "paused") {
+                return Err(invalid("transfer paused").into());
+            }
+        }
         let read = read_chunk(&mut *stream, &mut buffer)?;
         if read == 0 { break; }
         if let Some(handle) = file.as_mut() { handle.write_all(&buffer[..read])?; }
@@ -619,6 +679,7 @@ fn send_group_file(identity: &Identity, store: &Mutex<Store>, member: &str, addr
             size, sha256: sha256.clone(), created_at: dispatch.created_at, logical: dispatch.logical,
             mixed_content: store.lock().map_err(|_| invalid("store unavailable"))?.image_mixed_content_of(&message_id)?,
             batch_id, caption,
+            reply_to: dispatch.reply_to.clone(), reply_sender: dispatch.reply_sender.clone(), reply_preview: dispatch.reply_preview.clone(),
         };
         gate.outbound(&offer)?;
         {
@@ -655,6 +716,9 @@ fn send_group_file(identity: &Identity, store: &Mutex<Store>, member: &str, addr
             {
                 let current = store.lock().map_err(|_| invalid("store unavailable"))?;
                 if !current.group_delivery_pending(member, &message_id)? { return Err(invalid("group delivery cancelled").into()); }
+                if current.group_file_transfer(&message_id)?.is_some_and(|transfer| transfer.status == "paused") {
+                    return Err(invalid("transfer paused").into());
+                }
                 write_chunk(&mut stream, &buffer[..read])?;
             }
             sent += read as u64;
@@ -681,7 +745,8 @@ fn send_group_file(identity: &Identity, store: &Mutex<Store>, member: &str, addr
         Ok(()) => Ok(()),
         Err(error) => {
             if let Ok(store) = store.lock() {
-                if store.group_file_transfer(&message_id).ok().flatten().is_some_and(|transfer| transfer.status != "failed") {
+                if store.group_file_transfer(&message_id).ok().flatten()
+                    .is_some_and(|transfer| transfer.status != "failed" && transfer.status != "paused") {
                     let _ = store.pause_group_file_transfer(&message_id, "连接中断，等待重试", unix_now());
                 }
             }
@@ -753,6 +818,31 @@ pub fn send_control_one(identity: &Identity, store: &Mutex<Store>, target: &str,
             let notice = value.get("notice").and_then(|v| v.as_str())
                 .ok_or_else(|| invalid("invalid control payload"))?.to_owned();
             Payload::GroupNotice { id: task.id.clone(), group_id: task.group_id.clone(), notice }
+        }
+        "role" => {
+            let value: serde_json::Value = serde_json::from_str(&task.payload)?;
+            let member = value.get("member").and_then(|v| v.as_str())
+                .ok_or_else(|| invalid("invalid control payload"))?.to_owned();
+            let role = value.get("role").and_then(|v| v.as_str())
+                .ok_or_else(|| invalid("invalid control payload"))?.to_owned();
+            Payload::GroupRole { id: task.id.clone(), group_id: task.group_id.clone(), member, role }
+        }
+        "history" => {
+            let value: serde_json::Value = serde_json::from_str(&task.payload)?;
+            let from = value.get("from").and_then(|v| v.as_str())
+                .ok_or_else(|| invalid("invalid control payload"))?.to_owned();
+            let from_name = value.get("from_name").and_then(|v| v.as_str())
+                .ok_or_else(|| invalid("invalid control payload"))?.to_owned();
+            let synced_at = value.get("synced_at").and_then(|v| v.as_i64())
+                .ok_or_else(|| invalid("invalid control payload"))?;
+            let truncated = value.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false);
+            let messages: Vec<crate::protocol::HistoryItem> = serde_json::from_value(
+                value.get("messages").cloned().ok_or_else(|| invalid("invalid control payload"))?)
+                .map_err(|_| invalid("invalid history payload"))?;
+            Payload::GroupHistorySync {
+                id: task.id.clone(), group_id: task.group_id.clone(), from, from_name,
+                synced_at, messages, truncated,
+            }
         }
         "recall" => {
             let value: serde_json::Value = serde_json::from_str(&task.payload)?;
@@ -939,7 +1029,10 @@ fn connect(identity: &Identity, peer: &str, address: SocketAddr) -> ChatResult<(
 
 fn send_text(identity: &Identity, store: &Mutex<Store>, peer: &str, address: SocketAddr, message: &DirectMessage) -> ChatResult<()> {
     let (mut stream, mut gate) = connect(identity, peer, address)?;
-    let text = Payload::Text { id: message.id.clone(), body: message.body.clone(), created_at: message.created_at, logical: message.logical };
+    let text = Payload::Text {
+        id: message.id.clone(), body: message.body.clone(), created_at: message.created_at, logical: message.logical,
+        reply_to: message.reply_to.clone(), reply_sender: message.reply_sender.clone(), reply_preview: message.reply_preview.clone(),
+    };
     gate.outbound(&text)?;
     {
         let current = store.lock().map_err(|_| invalid("store unavailable"))?;
@@ -990,6 +1083,7 @@ fn send_file(identity: &Identity, store: &Mutex<Store>, peer: &str, address: Soc
             size, sha256: sha256.clone(), created_at: message.created_at, logical: message.logical,
             mixed_content: store.lock().map_err(|_| invalid("store unavailable"))?.image_mixed_content_of(&message.id)?,
             batch_id, caption,
+            reply_to: message.reply_to.clone(), reply_sender: message.reply_sender.clone(), reply_preview: message.reply_preview.clone(),
         };
         gate.outbound(&offer)?;
         {
@@ -1026,6 +1120,9 @@ fn send_file(identity: &Identity, store: &Mutex<Store>, peer: &str, address: Soc
             {
                 let current = store.lock().map_err(|_| invalid("store unavailable"))?;
                 if current.pending_direct_by_id(peer, &message.id)?.is_none() { return Err(invalid("delivery cancelled").into()); }
+                if current.file_transfer(&message.id)?.is_some_and(|transfer| transfer.status == "paused") {
+                    return Err(invalid("transfer paused").into());
+                }
                 write_chunk(&mut stream, &buffer[..read])?;
             }
             sent += read as u64;
@@ -1053,7 +1150,8 @@ fn send_file(identity: &Identity, store: &Mutex<Store>, peer: &str, address: Soc
         Err(error) => {
             // Only transient transport failures stay retryable; permanent ones were already recorded.
             if let Ok(store) = store.lock() {
-                if store.file_transfer(&message.id).ok().flatten().is_some_and(|transfer| transfer.status != "failed") {
+                if store.file_transfer(&message.id).ok().flatten()
+                    .is_some_and(|transfer| transfer.status != "failed" && transfer.status != "paused") {
                     let _ = store.pause_file_transfer(&message.id, "连接中断，等待重试", unix_now());
                 }
             }

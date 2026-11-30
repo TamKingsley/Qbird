@@ -13,7 +13,8 @@ pub const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub const MIN_EDGE: u32 = 64;
 pub const MAX_EDGE: u32 = 1024;
 
-const FILE_NAME: &str = "avatar.png";
+/// Also used by the user archive, which copies this file between machines.
+pub const FILE_NAME: &str = "avatar.png";
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
 pub fn avatar_path(dir: &Path) -> PathBuf {

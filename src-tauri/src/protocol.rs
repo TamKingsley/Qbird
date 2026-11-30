@@ -30,13 +30,21 @@ pub struct MixedContent {
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum Payload {
     Ready {},
-    Text { id: String, body: String, created_at: i64, logical: i64 },
+    Text {
+        id: String, body: String, created_at: i64, logical: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_sender: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_preview: Option<String>,
+    },
     Ack { id: String },
     /// Metadata only; the bytes follow as raw chunk frames after an accepted offer.
     /// `batch_id`/`caption` group several images into one bubble with optional text.
     FileOffer {
         id: String, name: String, size: u64, sha256: String, created_at: i64, logical: i64,
         batch_id: Option<String>, caption: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_sender: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_preview: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mixed_content: Option<MixedContent>,
     },
@@ -49,9 +57,9 @@ pub enum Payload {
     GroupText {
         id: String, group_id: String, name: String, owner: String, members: Vec<String>,
         body: String, created_at: i64, logical: i64,
-        #[serde(default)] reply_to: Option<String>,
-        #[serde(default)] reply_sender: Option<String>,
-        #[serde(default)] reply_preview: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_sender: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_preview: Option<String>,
         #[serde(default)] mentions: Vec<String>,
     },
     /// A group file message. Bytes follow the same accept / raw chunk / complete
@@ -60,6 +68,9 @@ pub enum Payload {
         id: String, group_id: String, name: String, owner: String, members: Vec<String>,
         file_name: String, size: u64, sha256: String, created_at: i64, logical: i64,
         batch_id: Option<String>, caption: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_sender: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] reply_preview: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mixed_content: Option<MixedContent>,
     },
@@ -69,6 +80,15 @@ pub enum Payload {
     GroupDissolve { id: String, group_id: String },
     /// The owner's group announcement; receivers accept it only from the current owner.
     GroupNotice { id: String, group_id: String, notice: String },
+    /// The owner appointed or revoked an administrator. Sent only by the owner,
+    /// so the roster snapshot does not have to carry per-member roles.
+    GroupRole { id: String, group_id: String, member: String, role: String },
+    /// Recent messages handed to new members by the inviter. Any active member
+    /// may send it; the receiver applies it as history, never as live mail.
+    GroupHistorySync {
+        id: String, group_id: String, from: String, from_name: String,
+        synced_at: i64, messages: Vec<HistoryItem>, truncated: bool,
+    },
     /// Invite or member-list update; carries the same owner-controlled snapshot.
     GroupUpdate { id: String, group_id: String, name: String, owner: String, members: Vec<String> },
     /// The owner removed the receiver from the group.
@@ -122,11 +142,54 @@ struct Frame {
 
 fn invalid(reason: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, reason) }
 
+/// Trim an inviter's selected history to the wire budget. Over-long bodies are
+/// cut on a UTF-8 boundary rather than dropped; `truncated` is surfaced in the
+/// recipient's banner so the handover is never silently partial.
+pub fn trim_history_for_wire(mut items: Vec<HistoryItem>) -> (Vec<HistoryItem>, bool) {
+    let mut kept = Vec::new();
+    let mut bytes = 0usize;
+    let mut truncated = false;
+    for mut item in items.drain(..) {
+        if item.body.len() > MAX_BODY {
+            let mut cut = MAX_BODY;
+            while !item.body.is_char_boundary(cut) { cut -= 1; }
+            item.body.truncate(cut);
+            truncated = true;
+        }
+        let size = serde_json::to_vec(&item).map(|data| data.len()).unwrap_or(MAX_BODY);
+        if bytes + size > MAX_HISTORY_WIRE {
+            truncated = true;
+            break;
+        }
+        bytes += size;
+        kept.push(item);
+    }
+    (kept, truncated)
+}
+
 fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub const MAX_GROUP_MEMBERS: usize = 256;
+/// A history handover carries at most the newest twenty messages, and a
+/// deliberately smaller wire budget than a frame so the trimmed copy still fits
+/// inside the control outbox (65 KiB) and a single MAX_FRAME write.
+pub const MAX_HISTORY_ITEMS: usize = 20;
+pub const MAX_HISTORY_WIRE: usize = 60_000;
+
+/// One stored message as handed over by the inviter. `sender` is a fingerprint;
+/// `sender_name` is only a display hint and is never used for authorization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryItem {
+    pub id: String,
+    pub sender: String,
+    pub sender_name: String,
+    pub body: String,
+    pub created_at: i64,
+    pub logical: i64,
+}
 
 fn valid_group_id(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -157,6 +220,27 @@ pub const MAX_SEARCH_RESULTS: usize = 64;
 
 /// A batch id is a 32-character hex token; captions are bounded text.
 pub const MAX_BATCH_CAPTION: usize = 8000;
+const MAX_REPLY_PREVIEW: usize = 320;
+
+fn valid_message_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn valid_quote(reply_to: Option<&str>, sender: Option<&str>, preview: Option<&str>) -> bool {
+    reply_to.is_none_or(valid_message_id)
+        && sender.is_none_or(|value| !value.is_empty() && value.chars().count() <= 128 && !value.chars().any(char::is_control))
+        && preview.is_none_or(|value| value.chars().count() <= MAX_REPLY_PREVIEW
+            && !value.chars().any(char::is_control))
+        && reply_to.is_some() == preview.is_some()
+        // Mirrors storage::valid_reply_metadata: a sender without a quote target is
+        // malformed and must be rejected here too, or the receiver drops the frame.
+        && (reply_to.is_some() || sender.is_none())
+}
+
+fn is_image_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| matches!(extension.to_ascii_lowercase().as_str(),
+        "avif" | "bmp" | "gif" | "heic" | "heif" | "jpeg" | "jpg" | "png" | "tif" | "tiff" | "webp"))
+}
 
 fn valid_batch(batch_id: Option<&str>, caption: Option<&str>) -> bool {
     let batch_ok = match batch_id {
@@ -211,11 +295,15 @@ fn validate(payload: &Payload) -> io::Result<()> {
     let valid_id = |id: &str| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     match payload {
         Payload::Ready {} => Ok(()),
-        Payload::Text { id, body, logical, .. } if valid_id(id) && !body.is_empty() && body.len() <= MAX_BODY && *logical > 0 => Ok(()),
+        Payload::Text { id, body, logical, reply_to, reply_sender, reply_preview, .. }
+            if valid_id(id) && !body.is_empty() && body.len() <= MAX_BODY && *logical > 0
+                && valid_quote(reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref()) => Ok(()),
         Payload::Ack { id } if valid_id(id) => Ok(()),
-        Payload::FileOffer { id, name, size, sha256, logical, batch_id, caption, mixed_content, .. }
+        Payload::FileOffer { id, name, size, sha256, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content, .. }
             if valid_id(id) && valid_file_name(name) && *size > 0 && *size <= MAX_FILE_BYTES && valid_sha256(sha256)
                 && *logical > 0 && valid_batch(batch_id.as_deref(), caption.as_deref())
+                && valid_quote(reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref())
+                && (reply_to.is_none() || is_image_name(name))
                 && valid_mixed_offer(id, batch_id.as_deref(), caption.as_deref(), mixed_content.as_ref()) => Ok(()),
         Payload::FileAccept { id, offset } if valid_id(id) && *offset <= MAX_FILE_BYTES => Ok(()),
         Payload::FileReject { id, reason } if valid_id(id) && valid_reject_reason(reason) => Ok(()),
@@ -229,11 +317,13 @@ fn validate(payload: &Payload) -> io::Result<()> {
                 && (reply_to.is_some() == reply_preview.is_some())
                 && mentions.len() <= MAX_GROUP_MEMBERS
                 && mentions.iter().all(|member| members.contains(member)) => Ok(()),
-        Payload::GroupFileOffer { id, group_id, name, owner, members, file_name, size, sha256, logical, batch_id, caption, mixed_content, .. }
+        Payload::GroupFileOffer { id, group_id, name, owner, members, file_name, size, sha256, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content, .. }
             if valid_id(id) && valid_group_id(group_id) && !name.is_empty() && name.len() <= 128
                 && valid_members(owner, members) && valid_file_name(file_name)
                 && *size > 0 && *size <= MAX_FILE_BYTES && valid_sha256(sha256) && *logical > 0
                 && valid_batch(batch_id.as_deref(), caption.as_deref())
+                && valid_quote(reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref())
+                && (reply_to.is_none() || is_image_name(file_name))
                 && valid_mixed_offer(id, batch_id.as_deref(), caption.as_deref(), mixed_content.as_ref()) => Ok(()),
         Payload::GroupTransfer { id, group_id, name, owner, members }
             if valid_id(id) && valid_group_id(group_id) && !name.is_empty() && name.len() <= 128
@@ -242,6 +332,20 @@ fn validate(payload: &Payload) -> io::Result<()> {
         Payload::GroupNotice { id, group_id, notice }
             if valid_id(id) && valid_group_id(group_id) && notice.chars().count() <= 2048
                 && !notice.chars().any(|c| c.is_control() && c != '\n' && c != '\t') => Ok(()),
+        Payload::GroupRole { id, group_id, member, role }
+            if valid_id(id) && valid_group_id(group_id) && member.len() == 64
+                && member.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && matches!(role.as_str(), "admin" | "member") => Ok(()),
+        Payload::GroupHistorySync { id, group_id, from, from_name, synced_at, messages, .. }
+            if valid_id(id) && valid_group_id(group_id) && crate::storage::valid_fingerprint_public(from)
+                && valid_group_name(from_name) && *synced_at > 0
+                && !messages.is_empty() && messages.len() <= MAX_HISTORY_ITEMS
+                && messages.iter().all(|item| {
+                    valid_id(&item.id) && crate::storage::valid_fingerprint_public(&item.sender)
+                        && valid_group_name(&item.sender_name) && !item.body.is_empty()
+                        && item.body.len() <= MAX_BODY && item.created_at > 0 && item.logical > 0
+                })
+                && serde_json::to_vec(payload).is_ok_and(|bytes| bytes.len() <= MAX_HISTORY_WIRE) => Ok(()),
         Payload::GroupUpdate { id, group_id, name, owner, members }
             if valid_id(id) && valid_group_id(group_id) && !name.is_empty() && name.len() <= 128
                 && valid_members(owner, members) => Ok(()),
@@ -338,6 +442,44 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn history_sync_frames_roundtrip_and_reject_bad_payloads() {
+        let item = HistoryItem {
+            id: "history-1".into(), sender: "c".repeat(64), sender_name: "林小满".into(),
+            body: "周五三点评审".into(), created_at: 100, logical: 7,
+        };
+        let payload = Payload::GroupHistorySync {
+            id: "sync-1".into(), group_id: "a".repeat(32), from: "b".repeat(64),
+            from_name: "陈默".into(), synced_at: 200, messages: vec![item], truncated: true,
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &payload).unwrap();
+        assert_eq!(read_frame(Cursor::new(&bytes)).unwrap(), payload);
+
+        // deny_unknown_fields applies to the variant as well as the frame.
+        let bad = String::from_utf8(bytes[4..].to_vec()).unwrap().replace("\"truncated\":true", "\"truncated\":true,\"extra\":1");
+        let mut framed = (bad.len() as u32).to_be_bytes().to_vec();
+        framed.extend_from_slice(bad.as_bytes());
+        assert!(read_frame(Cursor::new(framed)).is_err());
+
+        // The cap is twenty entries: twenty-one never reaches the wire.
+        let mut many = payload.clone();
+        if let Payload::GroupHistorySync { messages, .. } = &mut many {
+            while messages.len() <= MAX_HISTORY_ITEMS { messages.push(messages[0].clone()); }
+        }
+        assert!(write_frame(Vec::new(), &many).is_err());
+
+        let mut bad_item = payload.clone();
+        if let Payload::GroupHistorySync { messages, .. } = &mut bad_item {
+            messages[0].body = "x".repeat(MAX_BODY + 1);
+        }
+        assert!(write_frame(Vec::new(), &bad_item).is_err());
+
+        let mut bad_from = payload.clone();
+        if let Payload::GroupHistorySync { from, .. } = &mut bad_from { from.push('!'); }
+        assert!(write_frame(Vec::new(), &bad_from).is_err());
+    }
+
+    #[test]
     fn recall_placeholder_frames_roundtrip_and_reject_invalid_order() {
         for payload in [
             Payload::RecallDirectPlaceholder { id: "r1".into(), message_id: "m1".into(), created_at: 42, logical: 3 },
@@ -353,7 +495,8 @@ mod tests {
 
     #[test]
     fn frames_roundtrip_and_enforce_length_version_and_fields() {
-        let text = Payload::Text { id: "message-123".into(), body: "你好\nworld".into(), created_at: 42, logical: 1 };
+        let text = Payload::Text { id: "message-123".into(), body: "你好\nworld".into(), created_at: 42, logical: 1,
+            reply_to: None, reply_sender: None, reply_preview: None };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &text).unwrap();
         assert_eq!(read_frame(Cursor::new(&bytes)).unwrap(), text);
@@ -368,8 +511,10 @@ mod tests {
         let mut extra = (raw.len() as u32).to_be_bytes().to_vec();
         extra.extend_from_slice(raw);
         assert!(read_frame(Cursor::new(extra)).is_err());
-        assert!(write_frame(Vec::new(), &Payload::Text { id: "1".into(), body: "x".repeat(MAX_BODY + 1), created_at: 1, logical: 1 }).is_err());
-        assert!(write_frame(Vec::new(), &Payload::Text { id: "1".into(), body: "hello".into(), created_at: 1, logical: 0 }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::Text { id: "1".into(), body: "x".repeat(MAX_BODY + 1), created_at: 1, logical: 1,
+            reply_to: None, reply_sender: None, reply_preview: None }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::Text { id: "1".into(), body: "hello".into(), created_at: 1, logical: 0,
+            reply_to: None, reply_sender: None, reply_preview: None }).is_err());
         assert!(write_frame(Vec::new(), &Payload::Ack { id: "bad id".into() }).is_err());
     }
 
@@ -377,18 +522,19 @@ mod tests {
     fn file_frames_enforce_metadata_bounds() {
         let offer = Payload::FileOffer {
             id: "m1".into(), name: "报告.pdf".into(), size: 1024, sha256: "a".repeat(64), created_at: 1, logical: 1,
-            batch_id: Some("b".repeat(32)), caption: Some("看图".into()), mixed_content: None,
+            batch_id: Some("b".repeat(32)), caption: Some("看图".into()), reply_to: None, reply_sender: None, reply_preview: None,
+            mixed_content: None,
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &offer).unwrap();
         assert_eq!(read_frame(Cursor::new(&bytes)).unwrap(), offer);
         let invalid_offers = [
-            Payload::FileOffer { id: "m1".into(), name: "../etc".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, mixed_content: None },
-            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 0, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, mixed_content: None },
-            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: MAX_FILE_BYTES + 1, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, mixed_content: None },
-            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 1, sha256: "g".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, mixed_content: None },
-            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 0, batch_id: None, caption: None, mixed_content: None },
-            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: Some("short".into()), caption: None, mixed_content: None },
+            Payload::FileOffer { id: "m1".into(), name: "../etc".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None },
+            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 0, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None },
+            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: MAX_FILE_BYTES + 1, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None },
+            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 1, sha256: "g".repeat(64), created_at: 1, logical: 1, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None },
+            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 0, batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None },
+            Payload::FileOffer { id: "m1".into(), name: "a".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 1, batch_id: Some("short".into()), caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None },
         ];
         for payload in invalid_offers { assert!(write_frame(Vec::new(), &payload).is_err()); }
         assert!(write_frame(Vec::new(), &Payload::FileAccept { id: "m1".into(), offset: MAX_FILE_BYTES + 1 }).is_err());
@@ -407,7 +553,7 @@ mod tests {
         ] };
         let offer = Payload::FileOffer {
             id: "image-1".into(), name: "a.png".into(), size: 1, sha256: "a".repeat(64), created_at: 1, logical: 1,
-            batch_id: Some("b".repeat(32)), caption: Some("beforebetweenafter".into()), mixed_content: Some(manifest.clone()),
+            batch_id: Some("b".repeat(32)), caption: Some("beforebetweenafter".into()), reply_to: None, reply_sender: None, reply_preview: None, mixed_content: Some(manifest.clone()),
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &offer).unwrap();
@@ -449,7 +595,8 @@ mod tests {
     #[test]
     fn both_ready_messages_are_required_before_application_data() {
         let mut gate = ReadyGate::default();
-        let text = Payload::Text { id: "m1".into(), body: "hello".into(), created_at: 1, logical: 1 };
+        let text = Payload::Text { id: "m1".into(), body: "hello".into(), created_at: 1, logical: 1,
+            reply_to: None, reply_sender: None, reply_preview: None };
         assert!(gate.outbound(&text).is_err());
         assert!(gate.inbound(&text).is_err());
         gate.outbound(&Payload::Ready {}).unwrap();
@@ -466,7 +613,7 @@ mod tests {
             id: "m1".into(), group_id: "a".repeat(32), name: "team".into(),
             owner: "b".repeat(64), members: vec!["b".repeat(64)],
             file_name: "a.txt".into(), size: 5, sha256: "c".repeat(64), created_at: 1, logical: 1,
-            batch_id: None, caption: None, mixed_content: None,
+            batch_id: None, caption: None, reply_to: None, reply_sender: None, reply_preview: None, mixed_content: None,
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &offer).unwrap();
@@ -584,5 +731,30 @@ mod tests {
         assert_eq!(read_frame(Cursor::new(&bytes)).unwrap(), transfer);
         assert!(write_frame(Vec::new(), &Payload::GroupDissolve { id: "d1".into(), group_id: "short".into() }).is_err());
         assert!(write_frame(Vec::new(), &Payload::GroupDissolve { id: "d1".into(), group_id: "1".repeat(32) }).is_ok());
+    }
+
+    #[test]
+    fn quote_metadata_is_bounded_and_backward_compatible() {
+        // No quote: the reply fields must stay out of the frame, so a peer that
+        // predates quoting (deny_unknown_fields) can still read ordinary text.
+        let plain = Payload::Text { id: "m1".into(), body: "hi".into(), created_at: 1, logical: 1,
+            reply_to: None, reply_sender: None, reply_preview: None };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &plain).unwrap();
+        let wire = String::from_utf8_lossy(&bytes);
+        assert!(!wire.contains("reply_to"), "unused quote fields leaked into the frame");
+
+        // A quote with both an id and a preview is accepted.
+        let quoted = Payload::Text { id: "m2".into(), body: "re".into(), created_at: 1, logical: 2,
+            reply_to: Some("m1".into()), reply_sender: Some("Alice".into()),
+            reply_preview: Some("hi".into()) };
+        assert!(write_frame(Vec::new(), &quoted).is_ok());
+
+        // Oversized previews and a sender without a target are rejected.
+        assert!(write_frame(Vec::new(), &Payload::Text { id: "m3".into(), body: "re".into(), created_at: 1, logical: 3,
+            reply_to: Some("m1".into()), reply_sender: None,
+            reply_preview: Some("p".repeat(MAX_REPLY_PREVIEW + 1)) }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::Text { id: "m4".into(), body: "re".into(), created_at: 1, logical: 4,
+            reply_to: None, reply_sender: Some("Alice".into()), reply_preview: None }).is_err());
     }
 }
