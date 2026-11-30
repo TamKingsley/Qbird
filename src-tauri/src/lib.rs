@@ -406,6 +406,7 @@ pub fn run() {
             app_state::v1_set_group_notice,
             app_state::v1_dissolve_group,
             app_state::v1_search_direct,
+            app_state::v1_clear_direct_history,
             app_state::v1_search_group,
             app_state::v1_search_all,
             app_state::v1_search_chat_history,

@@ -497,14 +497,14 @@ async function refreshConversations(): Promise<void> {
       button.dataset.action = conversation.id === 'self' ? 'open-self' : 'open-direct';
       if (conversation.muted) button.classList.add('muted');
       if (conversation.pinned) button.classList.add('pinned');
-      if (contact) { button.dataset.peer = contact.fingerprint; button.dataset.name = contact.display_name; }
-      const name = document.createElement('strong'); name.textContent = contact?.display_name ?? t('自己');
+      const contactName = contact?.remark || contact?.display_name || t('自己');
+      if (contact) { button.dataset.peer = contact.fingerprint; button.dataset.name = contactName; }
+      const name = document.createElement('strong'); name.textContent = contactName;
       const preview = document.createElement('span'); preview.textContent = conversation.last_body;
       button.append(name, preview);
       if (conversation.muted) preview.prepend(muteMark());
       appendUnread(button, conversation.unread, conversation.muted);
-      const label = contact?.display_name ?? t('自己');
-      button.addEventListener('contextmenu', (event) => conversationMenu(event, conversation, label));
+      button.addEventListener('contextmenu', (event) => conversationMenu(event, conversation, contactName));
       list.append(button);
     }
   } catch { if (list.isConnected) list.textContent = t('无法读取会话'); }
@@ -3828,6 +3828,11 @@ app.addEventListener('click', (event) => {
   if (action?.dataset.action === 'direct-reply' && action.dataset.id) { direct.quote(action.dataset.id); return; }
   if (action?.dataset.action === 'direct-cancel-reply') { direct.cancelQuote(); return; }
   if (action?.dataset.action === 'direct-jump' && action.dataset.id) { void direct.jumpTo(action.dataset.id); return; }
+  if (action?.dataset.action === 'toggle-direct-info') { direct.toggleInfo(); return; }
+  if (action?.dataset.action === 'direct-find') { direct.toggleFind(); return; }
+  if (action?.dataset.action === 'direct-search-run') { void direct.runSearch(); return; }
+  if (action?.dataset.action === 'direct-clear-history') { void direct.clearHistory(); return; }
+  if (action?.dataset.action === 'open-contact-card') { workspace.notify(t('名片即将推出')); return; }
   if (action?.dataset.action === 'direct-unstage') { direct.unstage(Number(action.dataset.index ?? '-1')); return; }
   if (action?.dataset.action === 'accept-contact' && action.dataset.peer) { void acceptContact(action.dataset.peer); return; }
   if (action?.dataset.action === 'decline-contact' && action.dataset.peer) { void declineContact(action.dataset.peer); return; }
