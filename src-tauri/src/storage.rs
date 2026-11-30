@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 28;
+const SCHEMA_VERSION: i64 = 29;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -206,6 +206,8 @@ pub struct Conversation {
     pub unread: u32,
     /// Local "do not disturb" flag; the UI shows a dot instead of a count.
     pub muted: bool,
+    /// Local "keep at the top" flag; ordering is pinned-first, then recency.
+    pub pinned: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -1168,6 +1170,22 @@ impl Store {
             )?;
             transaction.commit()?;
         }
+        if version < 29 {
+            let transaction = connection.transaction()?;
+            // Pinned conversations sort above the rest; per-device local state,
+            // so a plain ADD COLUMN with a code default is enough.
+            for statement in [
+                "ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1))",
+                "ALTER TABLE direct_conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1))",
+                "ALTER TABLE group_members ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1))",
+            ] {
+                if let Err(error) = transaction.execute_batch(statement) {
+                    if !error.to_string().contains("duplicate column name") { return Err(error); }
+                }
+            }
+            transaction.execute_batch("PRAGMA user_version = 29;")?;
+            transaction.commit()?;
+        }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
     }
 
@@ -1296,6 +1314,24 @@ impl Store {
 
     /// Toggles "do not disturb" for one direct conversation. Muting never stops the
     /// unread counter; it only asks the list to show a dot instead of a number.
+    /// Pinned-first ordering is a local preference; every conversation kind
+    /// stores its own flag, mirroring the muted trio.
+    pub fn set_self_pinned(&self, pinned: bool) -> Result<bool> {
+        Ok(self.connection.execute("UPDATE conversations SET pinned = ?1 WHERE id = 'self'", [i64::from(pinned)])? == 1)
+    }
+
+    pub fn set_direct_pinned(&self, peer: &str, pinned: bool) -> Result<bool> {
+        if !valid_fingerprint(peer) { return Err(rusqlite::Error::InvalidQuery); }
+        Ok(self.connection.execute("UPDATE direct_conversations SET pinned = ?1 WHERE peer = ?2", params![i64::from(pinned), peer])? == 1)
+    }
+
+    pub fn set_group_pinned(&self, group_id: &str, member: &str, pinned: bool) -> Result<bool> {
+        if !valid_group_id(group_id) || !valid_fingerprint(member) { return Err(rusqlite::Error::InvalidQuery); }
+        Ok(self.connection.execute(
+            "UPDATE group_members SET pinned = ?1 WHERE group_id = ?2 AND member = ?3",
+            params![i64::from(pinned), group_id, member])? == 1)
+    }
+
     pub fn set_direct_muted(&self, peer: &str, muted: bool) -> Result<bool> {
         if !valid_fingerprint(peer) { return Err(rusqlite::Error::InvalidQuery); }
         Ok(self.connection.execute(
@@ -2260,31 +2296,31 @@ impl Store {
     pub fn list_conversations(&self, self_id: &str) -> Result<Vec<Conversation>> {
         if !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
         let mut statement = self.connection.prepare(
-            "SELECT c.id AS id, c.hidden AS hidden, CASE WHEN m.recalled_at IS NULL THEN m.body ELSE '你撤回了一条消息' END AS body, m.logical AS logical, 'self' AS kind, 0 AS unread, c.muted AS muted FROM conversations c
+            "SELECT c.id AS id, c.hidden AS hidden, CASE WHEN m.recalled_at IS NULL THEN m.body ELSE '你撤回了一条消息' END AS body, m.logical AS logical, 'self' AS kind, 0 AS unread, c.muted AS muted, c.pinned AS pinned FROM conversations c
              JOIN local_messages m ON m.id = (
                SELECT id FROM local_messages WHERE conversation_id = c.id
                ORDER BY logical DESC, sender DESC, id DESC LIMIT 1
              ) WHERE c.hidden = 0
              UNION ALL
-             SELECT c.peer AS id, c.hidden AS hidden, m.body AS body, m.logical AS logical, 'direct' AS kind, c.unread AS unread, c.muted AS muted FROM direct_conversations c
+             SELECT c.peer AS id, c.hidden AS hidden, m.body AS body, m.logical AS logical, 'direct' AS kind, c.unread AS unread, c.muted AS muted, c.pinned AS pinned FROM direct_conversations c
              JOIN direct_messages m ON m.id = (
                SELECT id FROM direct_messages WHERE peer = c.peer
                ORDER BY logical DESC, sender DESC, id DESC LIMIT 1
              ) WHERE c.hidden = 0
              UNION ALL
              SELECT g.id AS id, gm.hidden AS hidden, COALESCE(m.body, '') AS body,
-                    COALESCE(m.logical, 0) AS logical, 'group' AS kind, gm.unread AS unread, gm.muted AS muted
+                    COALESCE(m.logical, 0) AS logical, 'group' AS kind, gm.unread AS unread, gm.muted AS muted, gm.pinned AS pinned
              FROM groups g JOIN group_members gm ON gm.group_id = g.id
              LEFT JOIN group_messages m ON m.id = (
                SELECT id FROM group_messages WHERE group_id = g.id
                ORDER BY logical DESC, sender DESC, id DESC LIMIT 1
              )
              WHERE gm.member = ?1 AND gm.active = 1 AND gm.hidden = 0
-             ORDER BY logical DESC, id"
+             ORDER BY pinned DESC, logical DESC, id"
         )?;
         let rows = statement.query_map([self_id], |row| Ok(Conversation {
             id: row.get(0)?, hidden: row.get(1)?, last_body: row.get(2)?, last_logical: row.get(3)?, kind: row.get(4)?,
-            unread: row.get(5)?, muted: row.get(6)?,
+            unread: row.get(5)?, muted: row.get(6)?, pinned: row.get(7)?,
         }))?;
         rows.collect()
     }
@@ -6051,6 +6087,47 @@ mod tests {
     }
 
     #[test]
+    fn v29_pinned_conversations_sort_first() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let old_peer = "b".repeat(64);
+        let new_peer = "c".repeat(64);
+        for peer in [&old_peer, &new_peer] {
+            store.add_candidate(peer, "P").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        store.queue_direct(&me, &old_peer, "older", 10).unwrap();
+        store.queue_direct(&me, &new_peer, "newer", 20).unwrap();
+
+        // Recency alone puts the newer conversation first.
+        let list = store.list_conversations(&me).unwrap();
+        assert_eq!(list[0].id, new_peer);
+        assert!(!list.iter().any(|item| item.pinned));
+
+        // Pinning the older conversation moves it above the newer one.
+        assert!(store.set_direct_pinned(&old_peer, true).unwrap());
+        let list = store.list_conversations(&me).unwrap();
+        assert_eq!(list[0].id, old_peer);
+        assert!(list[0].pinned);
+        assert!(!list[1].pinned);
+
+        // Unpinning restores pure recency ordering.
+        assert!(store.set_direct_pinned(&old_peer, false).unwrap());
+        let list = store.list_conversations(&me).unwrap();
+        assert_eq!(list[0].id, new_peer);
+        assert!(!list.iter().any(|item| item.pinned));
+
+        // The self conversation row appears on first open; create it the way the
+        // app does, then pin it through its own table.
+        store.connection.execute(
+            "INSERT INTO conversations(id, kind, hidden) VALUES ('self', 'self', 0) ON CONFLICT(id) DO NOTHING", []).unwrap();
+        assert!(store.set_self_pinned(true).unwrap());
+        let pinned: i64 = store.connection.query_row(
+            "SELECT pinned FROM conversations WHERE id = 'self'", [], |row| row.get(0)).unwrap();
+        assert_eq!(pinned, 1);
+    }
+
+    #[test]
     fn group_batch_invite_is_atomic_and_role_aware() {
         let store = memory_store();
         let owner = "b".repeat(64);
@@ -6170,7 +6247,7 @@ mod tests {
         }
         let store = Store::open(&path).unwrap();
         let version: i64 = store.connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
-        assert_eq!(version, 28);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(store.list_group_members(&group_id).unwrap().iter().filter(|m| m.active).count(), 2);
         assert_eq!(store.get_member_role(&group_id, &member).unwrap().as_deref(), Some("member"));
         assert!(store.set_group_admin(&group_id, &owner, &member, true, 2).unwrap());

@@ -161,7 +161,7 @@ let qbirdId = '';
 let contactNotice = '';
 /// Browser-only visual check of the first-run flow (`?demo=1`); desktop builds ignore it.
 const demoMode = !isTauri() && new URLSearchParams(location.search).get('demo') === '1';
-type Conversation = { id: string; last_body: string; last_logical: number; kind: string; unread: number; muted: boolean };
+type Conversation = { id: string; last_body: string; last_logical: number; kind: string; unread: number; muted: boolean; pinned: boolean };
 type Group = { id: string; name: string; owner: string; member_count: number; hidden: boolean; is_owner: boolean; last_body: string; last_logical: number };
 let groups: Group[] = [];
 /// Fixtures so the message list can be reviewed in a browser without the desktop shell.
@@ -173,9 +173,9 @@ const demoGroupList: Group[] = [
   { id: 'd'.repeat(32), name: t('项目组'), owner: 'a'.repeat(64), member_count: 4, hidden: false, is_owner: false, last_body: t('周隐：明天十点评审'), last_logical: 30 },
 ];
 const demoConversationList: Conversation[] = [
-  { id: 'self', last_body: t('记一下：周三交周报'), last_logical: 40, kind: 'self', unread: 0, muted: true },
-  { id: 'a'.repeat(64), last_body: t('晚点把接口文档发你'), last_logical: 35, kind: 'direct', unread: 3, muted: false },
-  { id: 'd'.repeat(32), last_body: t('周隐：明天十点评审'), last_logical: 30, kind: 'group', unread: 12, muted: true },
+  { id: 'self', last_body: t('记一下：周三交周报'), last_logical: 40, kind: 'self', unread: 0, muted: true, pinned: false },
+  { id: 'a'.repeat(64), last_body: t('晚点把接口文档发你'), last_logical: 35, kind: 'direct', unread: 3, muted: false, pinned: false },
+  { id: 'd'.repeat(32), last_body: t('周隐：明天十点评审'), last_logical: 30, kind: 'group', unread: 12, muted: true, pinned: false },
 ];
 type LocalMessage = { id: string; sender: string; body: string; logical: number; created_at: number; recalled_at: number | null };
 let selfOpen = false;
@@ -353,6 +353,10 @@ function conversationMenu(event: MouseEvent, conversation: Conversation, label: 
     label: conversation.muted ? t('开启消息提醒') : t('消息免打扰'),
     run: () => { void setConversationMuted(conversation); },
   });
+  items.push({
+    label: conversation.pinned ? t('取消置顶') : t('置顶会话'),
+    run: () => { void setConversationPinned(conversation); },
+  });
   if (conversation.kind !== 'self') {
     items.push({ label: t('查看聊天记录'), run: () => { void openRecordsWindow(conversation.kind as 'direct' | 'group', conversation.id); } });
   }
@@ -364,6 +368,14 @@ async function setConversationMuted(conversation: Conversation): Promise<void> {
   if (!isTauri()) return;
   try {
     await invoke('v1_set_conversation_muted', { kind: conversation.kind, id: conversation.id, muted: !conversation.muted });
+    await refreshConversations();
+  } catch (error) { workspace.notify(displayError(error)); }
+}
+
+async function setConversationPinned(conversation: Conversation): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke('v1_set_conversation_pinned', { kind: conversation.kind, id: conversation.id, pinned: !conversation.pinned });
     await refreshConversations();
   } catch (error) { workspace.notify(displayError(error)); }
 }
@@ -469,6 +481,7 @@ async function refreshConversations(): Promise<void> {
         const name = document.createElement('strong'); name.textContent = group.name;
         const preview = document.createElement('span'); preview.textContent = conversation.last_body || `${group.member_count} 位成员`;
         if (conversation.muted) button.classList.add('muted');
+        if (conversation.pinned) button.classList.add('pinned');
         button.append(name, preview);
         if (conversation.muted) preview.prepend(muteMark());
         appendUnread(button, conversation.unread, conversation.muted);
@@ -482,6 +495,7 @@ async function refreshConversations(): Promise<void> {
       button.className = `conversation-row${conversation.id === 'self' ? (selfOpen ? ' selected' : '') : (direct.peer === conversation.id ? ' selected' : '')}`;
       button.dataset.action = conversation.id === 'self' ? 'open-self' : 'open-direct';
       if (conversation.muted) button.classList.add('muted');
+      if (conversation.pinned) button.classList.add('pinned');
       if (contact) { button.dataset.peer = contact.fingerprint; button.dataset.name = contact.display_name; }
       const name = document.createElement('strong'); name.textContent = contact?.display_name ?? t('自己');
       const preview = document.createElement('span'); preview.textContent = conversation.last_body;
@@ -3026,6 +3040,12 @@ async function saveContactPrivacy(): Promise<void> {
 async function handleIncomingNotice(payload: { kind: 'direct' | 'group'; id: string; preview: string }): Promise<void> {
   if (noticeSettings.mode === 'off') return;
   if (document.hasFocus()) return;
+  // A muted conversation still counts unread badges; it just never raises a
+  // popup, the taskbar or the tray. Reading the fresh list keeps the gate
+  // honest even when the in-memory snapshot is stale.
+  const list = await invoke<Conversation[]>('v1_list_conversations').catch(() => undefined);
+  const conversation = list?.find((item) => item.kind === payload.kind && item.id === payload.id);
+  if (conversation?.muted) return;
   let name = payload.kind === 'group' ? t('群消息') : t('新的消息');
   if (payload.kind === 'direct') {
     const contact = contactsCache.find((item) => item.fingerprint === payload.id);
