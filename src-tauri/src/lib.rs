@@ -375,6 +375,8 @@ pub fn run() {
             app_state::v1_remove_contact,
             app_state::v1_export_chat_archives,
             app_state::v1_set_chat_display,
+            app_state::v1_ui_pref,
+            app_state::v1_set_ui_pref,
             app_state::v1_migration_notice,
             app_state::v1_open_logs_dir,
             app_state::v1_create_group,
