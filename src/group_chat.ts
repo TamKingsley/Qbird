@@ -12,6 +12,7 @@ import { clampSideWidth, parseSidePanel, serializeSidePanel, SIDE_PANEL_DEFAULT_
 import { loadUntilFound } from './search_navigation';
 import { groupedMessage, invalidatePeerAvatars, messageAvatar } from './message_avatar';
 import { confirmGroupExit, groupExitCommand } from './group_exit';
+import { SpeedTracker, formatSpeed, remainingSeconds } from './file_speed';
 
 type TextPreview = { name: string; kind: string; text: string };
 
@@ -40,6 +41,7 @@ type Staged = { path: string; name: string; image: boolean; preview: string | nu
 export class GroupChat {
   groupId = '';
   readOnly = false;
+  private speeds = new SpeedTracker();
   private name = '';
   private owner = '';
   private isOwner = false;
@@ -271,6 +273,10 @@ export class GroupChat {
         || item.file_status !== this.messages[i]?.file_status
         || item.file_transferred !== this.messages[i]?.file_transferred);
       this.messages = next;
+      for (const message of next) {
+        const active = message.kind === 'file' && message.file_status === 'transferring';
+        this.speeds.sample(message.id, message.file_transferred ?? 0, active);
+      }
       await this.loadBatches();
       if (older || initial) this.hasOlder = batch.length === 200;
       if (changed || older || initial) this.paint(initial ? 'bottom' : older ? 'preserve' : 'auto');
@@ -482,14 +488,17 @@ export class GroupChat {
     return `${bytes} B`;
   }
 
-  private fileStatusText(message: GroupMessage): string {
+  private fileStatusText(message: GroupMessage, speed = 0): string {
     const total = message.file_size ?? 0;
     const done = message.file_transferred ?? 0;
     if (message.file_status === 'completed') return t('已完成');
     if (message.file_status === 'failed') return message.file_error ?? t('传输失败');
     if (message.file_status === 'transferring') {
       const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-      return `${t('传输中')}${percent}%`;
+      const bits = speed > 0 ? ` · ${formatSpeed(speed)}` : '';
+      const eta = remainingSeconds(done, total, speed);
+      const etaText = eta >= 60 ? ` · ${t('剩余 {minutes} 分钟', { minutes: Math.ceil(eta / 60) })}` : eta > 0 ? ` · ${t('剩余 {seconds} 秒', { seconds: Math.ceil(eta) })}` : '';
+      return `${t('传输中')}${percent}%${bits}${etaText}`;
     }
     return t('等待传输');
   }
@@ -1313,9 +1322,18 @@ export class GroupChat {
           this.loadThumbnail(message.id);
         }
         const name = document.createElement('div'); name.className = 'file-name'; name.textContent = message.file_name ?? message.body;
+        const head = document.createElement('div'); head.className = 'file-head';
+        if (message.file_status === 'transferring') {
+          const total = message.file_size ?? 0;
+          const percent = total > 0 ? Math.min(100, Math.round(((message.file_transferred ?? 0) / total) * 100)) : 0;
+          const ring = document.createElement('div'); ring.className = 'file-ring'; ring.style.setProperty('--p', String(percent));
+          const label = document.createElement('span'); label.textContent = `${percent}%`; ring.append(label);
+          head.append(ring);
+        }
+        head.append(name);
         const meta = document.createElement('small'); meta.className = 'file-meta';
-        meta.textContent = `${this.formatSize(message.file_size ?? 0)} · ${this.fileStatusText(message)}`;
-        card.append(name, meta);
+        meta.textContent = `${this.formatSize(message.file_size ?? 0)} · ${this.fileStatusText(message, this.speeds.speedOf(message.id))}`;
+        card.append(head, meta);
         if (message.file_status === 'completed') {
           const preview = document.createElement('button');
           preview.className = 'linkish'; preview.textContent = t('预览');
