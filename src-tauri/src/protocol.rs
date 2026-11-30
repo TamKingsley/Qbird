@@ -62,6 +62,12 @@ pub enum Payload {
     /// The owner appointed or revoked an administrator. Sent only by the owner,
     /// so the roster snapshot does not have to carry per-member roles.
     GroupRole { id: String, group_id: String, member: String, role: String },
+    /// Recent messages handed to new members by the inviter. Any active member
+    /// may send it; the receiver applies it as history, never as live mail.
+    GroupHistorySync {
+        id: String, group_id: String, from: String, from_name: String,
+        synced_at: i64, messages: Vec<HistoryItem>, truncated: bool,
+    },
     /// Invite or member-list update; carries the same owner-controlled snapshot.
     GroupUpdate { id: String, group_id: String, name: String, owner: String, members: Vec<String> },
     /// The owner removed the receiver from the group.
@@ -115,11 +121,54 @@ struct Frame {
 
 fn invalid(reason: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, reason) }
 
+/// Trim an inviter's selected history to the wire budget. Over-long bodies are
+/// cut on a UTF-8 boundary rather than dropped; `truncated` is surfaced in the
+/// recipient's banner so the handover is never silently partial.
+pub fn trim_history_for_wire(mut items: Vec<HistoryItem>) -> (Vec<HistoryItem>, bool) {
+    let mut kept = Vec::new();
+    let mut bytes = 0usize;
+    let mut truncated = false;
+    for mut item in items.drain(..) {
+        if item.body.len() > MAX_BODY {
+            let mut cut = MAX_BODY;
+            while !item.body.is_char_boundary(cut) { cut -= 1; }
+            item.body.truncate(cut);
+            truncated = true;
+        }
+        let size = serde_json::to_vec(&item).map(|data| data.len()).unwrap_or(MAX_BODY);
+        if bytes + size > MAX_HISTORY_WIRE {
+            truncated = true;
+            break;
+        }
+        bytes += size;
+        kept.push(item);
+    }
+    (kept, truncated)
+}
+
 fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub const MAX_GROUP_MEMBERS: usize = 256;
+/// A history handover carries at most the newest twenty messages, and a
+/// deliberately smaller wire budget than a frame so the trimmed copy still fits
+/// inside the control outbox (65 KiB) and a single MAX_FRAME write.
+pub const MAX_HISTORY_ITEMS: usize = 20;
+pub const MAX_HISTORY_WIRE: usize = 60_000;
+
+/// One stored message as handed over by the inviter. `sender` is a fingerprint;
+/// `sender_name` is only a display hint and is never used for authorization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryItem {
+    pub id: String,
+    pub sender: String,
+    pub sender_name: String,
+    pub body: String,
+    pub created_at: i64,
+    pub logical: i64,
+}
 
 fn valid_group_id(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -232,6 +281,16 @@ fn validate(payload: &Payload) -> io::Result<()> {
             if valid_id(id) && valid_group_id(group_id) && member.len() == 64
                 && member.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 && matches!(role.as_str(), "admin" | "member") => Ok(()),
+        Payload::GroupHistorySync { id, group_id, from, from_name, synced_at, messages, .. }
+            if valid_id(id) && valid_group_id(group_id) && crate::storage::valid_fingerprint_public(from)
+                && valid_group_name(from_name) && *synced_at > 0
+                && !messages.is_empty() && messages.len() <= MAX_HISTORY_ITEMS
+                && messages.iter().all(|item| {
+                    valid_id(&item.id) && crate::storage::valid_fingerprint_public(&item.sender)
+                        && valid_group_name(&item.sender_name) && !item.body.is_empty()
+                        && item.body.len() <= MAX_BODY && item.created_at > 0 && item.logical > 0
+                })
+                && serde_json::to_vec(payload).is_ok_and(|bytes| bytes.len() <= MAX_HISTORY_WIRE) => Ok(()),
         Payload::GroupUpdate { id, group_id, name, owner, members }
             if valid_id(id) && valid_group_id(group_id) && !name.is_empty() && name.len() <= 128
                 && valid_members(owner, members) => Ok(()),
@@ -326,6 +385,44 @@ impl ReadyGate {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn history_sync_frames_roundtrip_and_reject_bad_payloads() {
+        let item = HistoryItem {
+            id: "history-1".into(), sender: "c".repeat(64), sender_name: "林小满".into(),
+            body: "周五三点评审".into(), created_at: 100, logical: 7,
+        };
+        let payload = Payload::GroupHistorySync {
+            id: "sync-1".into(), group_id: "a".repeat(32), from: "b".repeat(64),
+            from_name: "陈默".into(), synced_at: 200, messages: vec![item], truncated: true,
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &payload).unwrap();
+        assert_eq!(read_frame(Cursor::new(&bytes)).unwrap(), payload);
+
+        // deny_unknown_fields applies to the variant as well as the frame.
+        let bad = String::from_utf8(bytes[4..].to_vec()).unwrap().replace("\"truncated\":true", "\"truncated\":true,\"extra\":1");
+        let mut framed = (bad.len() as u32).to_be_bytes().to_vec();
+        framed.extend_from_slice(bad.as_bytes());
+        assert!(read_frame(Cursor::new(framed)).is_err());
+
+        // The cap is twenty entries: twenty-one never reaches the wire.
+        let mut many = payload.clone();
+        if let Payload::GroupHistorySync { messages, .. } = &mut many {
+            while messages.len() <= MAX_HISTORY_ITEMS { messages.push(messages[0].clone()); }
+        }
+        assert!(write_frame(Vec::new(), &many).is_err());
+
+        let mut bad_item = payload.clone();
+        if let Payload::GroupHistorySync { messages, .. } = &mut bad_item {
+            messages[0].body = "x".repeat(MAX_BODY + 1);
+        }
+        assert!(write_frame(Vec::new(), &bad_item).is_err());
+
+        let mut bad_from = payload.clone();
+        if let Payload::GroupHistorySync { from, .. } = &mut bad_from { from.push('!'); }
+        assert!(write_frame(Vec::new(), &bad_from).is_err());
+    }
 
     #[test]
     fn recall_placeholder_frames_roundtrip_and_reject_invalid_order() {
