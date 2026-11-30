@@ -183,8 +183,24 @@ fn migrate_legacy_data(legacy: &Path, target: &Path) {
     }
 }
 
+/// A second launch must never become a second instance: it would add another main
+/// window, another tray icon, and another listener that competes for the same data
+/// directory. The plugin keeps a named lock (`<identifier>-sim`) for the running
+/// process, and a later launch forwards its arguments to the first instance and
+/// exits before any window, tray or listener exists.
+fn single_instance_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        crate::log_info!("检测到 Qbird 已在运行，唤起已有窗口并退出新进程");
+        show_main_window(app);
+    })
+}
+
 pub fn run() {
     tauri::Builder::default()
+        // Registered before every other plugin and before `setup`: the guard has to
+        // abort a duplicate launch while the data directory and the tray are still
+        // untouched.
+        .plugin(single_instance_plugin())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let default_dir = app.path().app_data_dir()?;
