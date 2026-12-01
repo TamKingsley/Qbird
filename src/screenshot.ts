@@ -1,8 +1,9 @@
 // Screen capture with a drag-to-select overlay. The capture itself happens in Rust;
 // this module only crops the chosen rectangle on a canvas and saves it as a temp PNG.
 import { invoke } from "@tauri-apps/api/core";
+import { captureScale, rectToPhysical } from "./capture_geometry";
 
-type Capture = { data_url: string; width: number; height: number };
+type Capture = { data_url: string; width: number; height: number; dpi_scale: number };
 
 /// Returns the temp path of the cropped PNG, or null when the user cancels.
 export async function captureRegion(): Promise<string | null> {
@@ -67,28 +68,22 @@ function selectRegion(capture: Capture): Promise<Uint8Array | null> {
         box.hidden = true;
         return;
       }
-      const scaleX = capture.width / window.innerWidth;
-      const scaleY = capture.height / window.innerHeight;
+      const scale = captureScale(
+        capture,
+        { width: window.innerWidth, height: window.innerHeight },
+        capture.dpi_scale,
+      );
+      const src = rectToPhysical(current, scale);
       const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(current.w * scaleX));
-      canvas.height = Math.max(1, Math.round(current.h * scaleY));
+      canvas.width = Math.max(1, Math.round(src.w));
+      canvas.height = Math.max(1, Math.round(src.h));
       const context = canvas.getContext("2d");
       if (!context) {
         cleanup();
         resolve(null);
         return;
       }
-      context.drawImage(
-        image,
-        current.x * scaleX,
-        current.y * scaleY,
-        current.w * scaleX,
-        current.h * scaleY,
-        0,
-        0,
-        canvas.width,
-        canvas.height,
-      );
+      context.drawImage(image, src.x, src.y, src.w, src.h, 0, 0, canvas.width, canvas.height);
       const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
       cleanup();
       if (!blob) {

@@ -3,9 +3,10 @@
 // fullscreen window. A region can be drawn, moved and resized before it is cropped
 // and handed back to the chat as a staged attachment (never sent directly).
 import { invoke } from "@tauri-apps/api/core";
+import { captureScale, physicalSize, rectToPhysical, type Scale } from "./capture_geometry";
 import "./capture.css";
 
-type Capture = { data_url: string; width: number; height: number };
+type Capture = { data_url: string; width: number; height: number; dpi_scale: number };
 type Rect = { x: number; y: number; w: number; h: number };
 type Mode = "idle" | "draw" | "move" | "resize";
 
@@ -51,6 +52,14 @@ let handleDir = "";
 const clamp = (value: number, min: number, max: number): number =>
   Math.min(Math.max(value, min), max);
 
+function currentScale(): Scale {
+  return captureScale(
+    shot ?? { width: window.innerWidth, height: window.innerHeight },
+    { width: window.innerWidth, height: window.innerHeight },
+    shot?.dpi_scale ?? 0,
+  );
+}
+
 function paint(): void {
   if (rect.w < 1 || rect.h < 1) {
     selection.classList.remove("visible");
@@ -62,9 +71,7 @@ function paint(): void {
   selection.style.width = `${rect.w}px`;
   selection.style.height = `${rect.h}px`;
   if (sizeLabel && shot) {
-    const sx = shot.width / window.innerWidth,
-      sy = shot.height / window.innerHeight;
-    sizeLabel.textContent = `${Math.round(rect.w * sx)} × ${Math.round(rect.h * sy)}`;
+    sizeLabel.textContent = physicalSize(rect, currentScale());
   }
 }
 
@@ -145,24 +152,13 @@ async function finish(confirm: boolean): Promise<void> {
     return;
   }
   try {
-    const scaleX = shot.width / window.innerWidth,
-      scaleY = shot.height / window.innerHeight;
+    const src = rectToPhysical(rect, currentScale());
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(rect.w * scaleX));
-    canvas.height = Math.max(1, Math.round(rect.h * scaleY));
+    canvas.width = Math.max(1, Math.round(src.w));
+    canvas.height = Math.max(1, Math.round(src.h));
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Could not crop the screenshot");
-    context.drawImage(
-      image,
-      rect.x * scaleX,
-      rect.y * scaleY,
-      rect.w * scaleX,
-      rect.h * scaleY,
-      0,
-      0,
-      canvas.width,
-      canvas.height,
-    );
+    context.drawImage(image, src.x, src.y, src.w, src.h, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
     if (!blob) throw new Error("Could not crop the screenshot");
     const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));

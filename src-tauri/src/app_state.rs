@@ -1317,6 +1317,7 @@ pub struct ScreenCaptureResult {
     pub data_url: String,
     pub width: u32,
     pub height: u32,
+    pub dpi_scale: f64,
 }
 
 /// Captures the primary screen; the UI crops a region and sends it back as an image.
@@ -1325,6 +1326,7 @@ pub async fn v1_capture_screen() -> Result<ScreenCaptureResult, String> {
     tauri::async_runtime::spawn_blocking(|| {
         crate::capture::capture().map(|capture| ScreenCaptureResult {
             data_url: capture.data_url, width: capture.width, height: capture.height,
+            dpi_scale: capture.dpi_scale,
         })
     }).await.map_err(|_| "截图任务异常".to_owned())?
 }
@@ -1404,6 +1406,7 @@ pub struct CaptureImage {
     pub data_url: String,
     pub width: u32,
     pub height: u32,
+    pub dpi_scale: f64,
 }
 
 /// Screen image for the overlay window; only valid while a capture is in progress.
@@ -1411,7 +1414,10 @@ pub struct CaptureImage {
 pub fn v1_capture_current(state: tauri::State<'_, AppState>) -> Result<CaptureImage, String> {
     let slot = state.capture.lock().map_err(|_| "截图状态不可用".to_owned())?;
     let shot = slot.as_ref().ok_or_else(|| "没有待处理的截图".to_owned())?;
-    Ok(CaptureImage { data_url: shot.data_url.clone(), width: shot.width, height: shot.height })
+    Ok(CaptureImage {
+        data_url: shot.data_url.clone(), width: shot.width, height: shot.height,
+        dpi_scale: shot.dpi_scale,
+    })
 }
 
 /// Closes the overlay, restores the main window and hands the cropped temp file

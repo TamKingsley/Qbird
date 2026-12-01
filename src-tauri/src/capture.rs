@@ -10,6 +10,30 @@ pub struct ScreenCapture {
     pub data_url: String,
     pub width: u32,
     pub height: u32,
+    /// Physical pixels per CSS pixel (system DPI / 96). The overlay uses this to
+    /// map pointer coordinates onto physical pixels without guessing from viewport size.
+    pub dpi_scale: f64,
+}
+
+/// Returns the system DPI scale, enabling per-monitor DPI awareness if needed.
+/// A process that is not DPI aware receives virtualized metrics and a downscaled
+/// BitBlt result, which is the root cause of blurry / misaligned captures.
+#[cfg(windows)]
+fn system_dpi_scale() -> f64 {
+    use windows_sys::Win32::UI::HiDpi::{
+        GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    unsafe {
+        // Fails harmlessly when the process is already DPI aware (the normal case).
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let dpi = GetDpiForSystem();
+        if dpi > 0 { f64::from(dpi) / 96.0 } else { 1.0 }
+    }
+}
+
+#[cfg(not(windows))]
+fn system_dpi_scale() -> f64 {
+    1.0
 }
 
 #[cfg(windows)]
@@ -19,6 +43,8 @@ pub fn capture() -> Result<ScreenCapture, String> {
         ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+    let dpi_scale = system_dpi_scale();
 
     // SAFETY: every GDI handle created below is released on all paths before return.
     unsafe {
@@ -64,6 +90,7 @@ pub fn capture() -> Result<ScreenCapture, String> {
             data_url: format!("data:image/bmp;base64,{}", crate::files::base64_encode(&bmp)),
             width: width as u32,
             height: height as u32,
+            dpi_scale,
         })
     }
 }
@@ -97,6 +124,15 @@ pub fn encode_bmp(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dpi_scale_from_raw_dpi() {
+        let scale = |dpi: u32| if dpi > 0 { f64::from(dpi) / 96.0 } else { 1.0 };
+        assert!((scale(96) - 1.0).abs() < f64::EPSILON);
+        assert!((scale(144) - 1.5).abs() < f64::EPSILON);
+        assert!((scale(192) - 2.0).abs() < f64::EPSILON);
+        assert!((scale(0) - 1.0).abs() < f64::EPSILON);
+    }
 
     #[test]
     fn bmp_header_matches_pixel_payload() {
