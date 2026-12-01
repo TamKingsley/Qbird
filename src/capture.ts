@@ -19,6 +19,7 @@ import {
   type ToolDescriptor,
 } from "./capture_tools";
 import "./capture_tool_shapes";
+import "./capture_tool_pen";
 import "./capture.css";
 
 type Capture = { data_url: string; width: number; height: number; dpi_scale: number };
