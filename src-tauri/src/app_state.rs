@@ -1559,6 +1559,28 @@ pub fn v1_remove_sticker(state: tauri::State<'_, AppState>, name: String) -> Res
     crate::stickers::remove(&state.data_dir, &name)
 }
 
+/// Opens the sticker folder in the system file manager for manual management.
+#[tauri::command]
+pub fn v1_reveal_stickers_dir(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let dir = crate::stickers::stickers_dir(&state.data_dir);
+    fs::create_dir_all(&dir).map_err(|_| "无法打开表情目录".to_owned())?;
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|_| "无法打开表情目录".to_owned())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|_| "无法打开表情目录".to_owned())?;
+    }
+    Ok(())
+}
+
 /// Composer preferences shared by direct, group and self chats.
 #[derive(serde::Serialize)]
 pub struct ComposerSettings {

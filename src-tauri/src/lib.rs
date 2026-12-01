@@ -316,6 +316,7 @@ pub fn run() {
             app_state::v1_sticker_bytes,
             app_state::v1_sticker_path,
             app_state::v1_remove_sticker,
+            app_state::v1_reveal_stickers_dir,
             app_state::v1_set_composer_settings,
             app_state::v1_export_chat_archive,
             app_state::v1_import_chat_archive,

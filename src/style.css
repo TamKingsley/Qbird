@@ -1889,6 +1889,36 @@ body.ws-open .shell {
   font-size: 12px;
   color: var(--text-3);
 }
+.ws-stickers {
+  margin: 10px 0;
+  min-height: 40px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.ws-sticker-count {
+  margin: 0 0 8px;
+}
+.ws-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.ws-sticker {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.ws-sticker img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
 .emoji-toggle {
   margin-top: 0;
   padding: 6px 12px;

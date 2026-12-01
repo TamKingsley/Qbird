@@ -335,6 +335,11 @@ const dict: Record<string, Entry> = {
   'ws.emoji': { zh: '表情', tw: '表情', en: 'Emoji & stickers' },
   'ws.emojiDesc': { zh: '常用表情和本地表情收藏在聊天输入区的“表情”按钮中管理；收藏的表情按图片文件发送给已确认联系人。', tw: '常用表情和本機表情收藏在聊天輸入區的「表情」按鈕中管理；收藏的表情按圖片檔案傳送給已確認聯絡人。', en: 'Frequent and locally saved stickers are managed from the Stickers button in the composer; saved stickers are sent as image files to confirmed contacts.' },
   'ws.emojiHint': { zh: '本地收藏最多 64 个，单个不超过 512 KiB，支持 PNG、JPEG、GIF 与 WebP。', tw: '本機收藏最多 64 個，單個不超過 512 KiB，支援 PNG、JPEG、GIF 與 WebP。', en: 'Up to 64 local stickers, 512 KiB each; PNG, JPEG, GIF and WebP supported.' },
+  '正在加载表情收藏…': { zh: '正在加载表情收藏…', tw: '正在載入表情收藏…', en: 'Loading sticker collection…' },
+  '刷新表情收藏': { zh: '刷新表情收藏', tw: '重新整理表情收藏', en: 'Refresh stickers' },
+  '打开表情目录': { zh: '打开表情目录', tw: '開啟表情目錄', en: 'Open sticker folder' },
+  '还没有收藏的表情。': { zh: '还没有收藏的表情。', tw: '還沒有收藏的表情。', en: 'No saved stickers yet.' },
+  '共 {count} 个表情': { zh: '共 {count} 个表情', tw: '共 {count} 個表情', en: '{count} stickers' },
 
   // settings · experimental tab
   'exp.title': { zh: '实验功能', tw: '實驗功能', en: 'Experimental' },
