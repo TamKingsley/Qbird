@@ -733,27 +733,27 @@ button:focus-visible {
   font-size: 11px;
   margin: 3px 3px 0;
 }
-.direct-address {
-  padding: 12px;
-  margin-bottom: 18px;
-  background: var(--surface-sunken);
-  border: 1px solid var(--line);
-  border-radius: 10px;
+.direct-info-address {
+  padding: 10px 0 0;
 }
-.direct-address label,
-.direct-address small {
+.direct-info-address small {
   display: block;
   color: var(--text-3);
   font-size: 11px;
   line-height: 1.6;
 }
-.direct-address .probe-row {
+.direct-info-address .probe-row {
   margin: 6px 0;
 }
-.direct-address .outline {
-  font-size: 12px;
+.direct-info-address .probe-row input {
+  min-width: 0;
+  flex: 1;
 }
-.direct-address p {
+.direct-info-address .probe-row .outline {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.direct-info-address p {
   margin: 3px 0 0;
   font-size: 11px;
   color: #8e634d;

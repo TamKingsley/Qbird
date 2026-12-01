@@ -4971,7 +4971,7 @@ app.addEventListener("input", (event) => {
     return;
   }
   if (!(target instanceof HTMLInputElement)) return;
-  if (target.id === 'direct-address') { direct.addressDraft(target.value); return; }
+  if (target.id === 'direct-info-address') { direct.addressDraft(target.value); return; }
   if (target.id === 'probe-port') probePort = target.value;
   if (target.id === 'scan-cidr') scanCidr = target.value;
   if (target.id === 'scan-block') scanBlacklistDraft = target.value;
@@ -5193,6 +5193,7 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'direct-find') { direct.toggleFind(); return; }
   if (action?.dataset.action === 'direct-search-run') { void direct.runSearch(); return; }
   if (action?.dataset.action === 'direct-clear-history') { void direct.clearHistory(); return; }
+  if (action?.dataset.action === 'save-direct-address') { void direct.saveAddress(); return; }
   if (action?.dataset.action === 'open-contact-card') {
     const peer = direct.peer;
     if (!peer) return;
