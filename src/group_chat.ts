@@ -236,22 +236,10 @@ export class GroupChat {
   }
 
   view(): string {
-    const sideLabel = this.sideOpen ? t('收起群信息') : t('展开群信息');
     return `<section class="self-chat has-info" aria-label="${t('群聊')}">
       <div class="chat-main">
       <header class="chat-header"><div class="chat-identity"><span class="chat-avatar" id="group-avatar">${t('群')}</span><div><strong id="group-name"></strong><small id="group-subtitle">${t('群聊')}</small></div></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="group" aria-label="${t('会话菜单')}" title="${t('会话菜单')}">⋯</button></div></header>
       <div class="group-notice-editor" id="group-notice-editor" hidden><label for="group-notice-input">${t('群公告')}</label><textarea id="group-notice-input" rows="4" maxlength="2048" placeholder="${t('写下群公告，所有成员都会看到')}"></textarea><p id="group-notice-status" role="status"></p><div class="notice-actions"><button class="outline" data-action="group-notice-save">${t('保存')}</button><button class="outline danger" data-action="group-notice-clear">${t('清除公告')}</button><button class="outline" data-action="group-notice-close">${t('关闭')}</button></div></div>
-      <div class="group-search" id="group-search" hidden>
-        <div class="search-row">
-          <input id="group-search-query" type="search" maxlength="200" placeholder="${t("搜索聊天记录")}" aria-label="${t("搜索聊天记录")}">
-          <select id="group-search-category" aria-label="${t("搜索类别")}"><option value="all">${t("全部")}</option><option value="text">${t("文字")}</option><option value="file">${t("文件")}</option><option value="image">${t("图片")}</option></select>
-          <select id="group-search-member" aria-label="${t("按成员筛选")}"><option value="">${t("全部成员")}</option></select>
-          <button class="outline" data-action="group-search-run">${t("搜索")}</button>
-          <button class="outline" data-action="group-search-close">${t("关闭")}</button>
-        </div>
-        <p id="group-search-status" role="status"></p>
-        <ul id="group-search-results" class="search-results"></ul>
-      </div>
       <div class="chat-history" id="group-history" aria-label="${t('群聊记录')}"><div class="group-sync-banner" id="group-sync-banner" hidden></div><button class="load-older" data-action="group-older" hidden>${t('加载更早消息')}</button><div id="group-offers" class="direct-offers" hidden></div><div id="group-messages"></div></div>
       <p class="readonly-note" id="group-readonly-note" ${this.readOnly ? '' : 'hidden'}>${this.dissolved ? t('这个群已解散（无效群），只能查看历史记录；记录会一直保留，除非主动删除。') : t('你已退出这个群，只能查看历史记录；记录会一直保留，除非主动删除。')}</p>
       <div class="chat-compose" ${this.readOnly ? 'hidden' : ''}>
@@ -266,7 +254,6 @@ export class GroupChat {
       </div>
       </div>
       <aside class="chat-side${this.sideOpen ? '' : ' collapsed'}" id="group-side" style="--side-width:${this.sideWidth}px" aria-label="${t('群信息')}">
-        <button class="side-handle" data-action="toggle-group-side" aria-label="${sideLabel}" title="${sideLabel}">${this.sideOpen ? '‹' : '›'}</button>
         <div class="side-resizer" aria-hidden="true"></div>
         <div class="side-body">
           <section class="side-card">
@@ -1033,13 +1020,7 @@ export class GroupChat {
     if (!side) return;
     side.classList.toggle('collapsed', !this.sideOpen);
     side.style.setProperty('--side-width', `${this.sideWidth}px`);
-    const handle = side.querySelector<HTMLButtonElement>('.side-handle');
-    if (handle) {
-      const label = this.sideOpen ? t('收起群信息') : t('展开群信息');
-      handle.textContent = this.sideOpen ? '‹' : '›';
-      handle.setAttribute('aria-label', label);
-      handle.title = label;
-    }
+    side.setAttribute('aria-label', this.sideOpen ? t('收起群信息') : t('展开群信息'));
     this.paintNotice();
   }
 
