@@ -197,6 +197,27 @@ canvas.annotation-layer {
 .toolbar input[type="range"] {
   width: 72px;
 }
+.toolbar input[type="number"] {
+  width: 52px;
+}
+.toolbar select {
+  border: 1px solid #6c5a4b;
+  border-radius: 6px;
+  background: #282019;
+  color: #f4ece3;
+  padding: 4px 6px;
+  font: 12px system-ui, sans-serif;
+}
+input.text-tool-input {
+  position: fixed;
+  z-index: 20;
+  border: 1px solid #7a5b3f;
+  border-radius: 4px;
+  background: rgba(32, 26, 21, 0.9);
+  padding: 2px 5px;
+  outline: none;
+  min-width: 120px;
+}
 .toolbar button.primary {
   background: #a35d42;
   border-color: #a35d42;

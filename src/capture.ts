@@ -20,6 +20,7 @@ import {
 } from "./capture_tools";
 import "./capture_tool_shapes";
 import "./capture_tool_pen";
+import "./capture_tool_text";
 import "./capture.css";
 
 type Capture = { data_url: string; width: number; height: number; dpi_scale: number };
@@ -372,6 +373,11 @@ toolbar.addEventListener("click", (event) => {
   else if (act === "redo") redo();
 });
 window.addEventListener("keydown", (event) => {
+  if (event.shiftKey && event.key === "4") {
+    event.preventDefault();
+    if (getTool("number")) setTool("number");
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
     event.preventDefault();
     if (event.shiftKey) redo();
