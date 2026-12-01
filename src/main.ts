@@ -699,6 +699,7 @@ function openChatMenu(button: HTMLElement, event: MouseEvent): void {
     // longer embed a second, competing search surface.
     { label: t('查找聊天内容'), run: () => { void openRecordsWindow(kind); } },
     ...(kind === 'group' ? [
+      { label: groupChat.sideMode === 'brief' ? t('详细信息') : t('简要信息'), run: () => { groupChat.toggleSideMode(); } },
       { label: t('群设置'), run: () => { groupChat.openSettings(); } },
       { label: t('群公告'), run: () => { groupChat.toggleNoticeEditor(); } },
       { label: groupChat.sideVisible ? t('隐藏群信息') : t('显示群信息'), run: () => { groupChat.toggleSide(); } },
@@ -5454,6 +5455,7 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action?.dataset.action === 'add-group-members') { void groupChat.addMembers(); return; }
+  if (action?.dataset.action === 'choose-group-avatar') { void chooseGroupAvatar(); return; }
   if (action?.dataset.action === 'dismiss-sync-banner') { void groupChat.dismissSyncBanner(); return; }
   if (action?.dataset.action === 'group-settings-search') { void openRecordsWindow('group', groupChat.groupId); return; }
   if (action?.dataset.action === 'group-settings-clear') { void groupChat.clearHistory(); return; }

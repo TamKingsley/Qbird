@@ -91,6 +91,8 @@ export class GroupChat {
   private sideOpen = true;
   private sideWidth = SIDE_PANEL_DEFAULT_WIDTH;
   private sidePrefsLoaded = false;
+  /// Brief = notice + members for a quick glance; detail = full management.
+  private sideModeValue: 'brief' | 'detail' = 'brief';
   private noticeExpanded = false;
   private noticeOverflows = false;
   private memberFilter = '';
@@ -236,6 +238,39 @@ export class GroupChat {
   }
 
   view(): string {
+    const detail = this.sideMode === 'detail';
+    const settingsCard = detail ? `<section class="side-card group-settings" id="group-settings">
+            <div class="side-section-head"><span>${t('群设置')}</span></div>
+            <div class="settings-block">
+              <div class="side-section-head"><span>${t('群成员')}</span></div>
+              <div class="setting-actions"><button class="outline" data-action="add-group-members">${t('邀请成员')}</button></div>
+            </div>
+            <div class="settings-block">
+              <div class="side-section-head"><span>${t('群资料')}</span></div>
+              <p class="setting-line"><span>${t('群名称')}</span><strong id="group-setting-name"></strong></p>
+              <p class="setting-line"><span>${t('群公告')}</span><button class="linkish" data-action="group-notice-edit">${t('编辑')}</button></p>
+              <p class="setting-line"><span>${t('群头像')}</span><button class="linkish" data-action="choose-group-avatar">${t('更换')}</button></p>
+              <label class="setting-line" for="group-alias"><span>${t('我的群昵称')}<small>${t('仅本机')}</small></span><input id="group-alias" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
+              <label class="setting-line" for="group-remark"><span>${t('群备注')}<small>${t('仅本机')}</small></span><input id="group-remark" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
+            </div>
+            <div class="settings-block">
+              <div class="side-section-head"><span>${t('偏好')}</span></div>
+              <p><label><input id="group-setting-muted" type="checkbox"> ${t('消息免打扰')}</label></p>
+              <p><label><input id="group-setting-pinned" type="checkbox"> ${t('置顶会话')}</label></p>
+              <p><label><input id="group-setting-names" type="checkbox"> ${t('显示成员昵称')}</label></p>
+            </div>
+            <div class="settings-block">
+              <div class="side-section-head"><span>${t('操作')}</span></div>
+              <div class="setting-actions">
+                <button class="outline" data-action="group-settings-search">${t('搜索聊天记录')}</button>
+                <button class="outline" data-action="group-settings-clear">${t('清空聊天记录')}</button>
+                <button class="outline danger" data-action="group-settings-exit">${this.isOwner ? t('解散群聊') : t('退出群聊')}</button>
+                <button class="outline" disabled>${t('群二维码')}</button>
+                <button class="outline" disabled>${t('保存到通讯录')}</button>
+              </div>
+              <small class="setting-hint">${t('即将推出')}</small>
+            </div>
+          </section>` : '';
     return `<section class="self-chat has-info" aria-label="${t('群聊')}">
       <div class="chat-main">
       <header class="chat-header"><div class="chat-identity"><span class="chat-avatar" id="group-avatar">${t('群')}</span><div><strong id="group-name"></strong><small id="group-subtitle">${t('群聊')}</small></div></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="group" aria-label="${t('会话菜单')}" title="${t('会话菜单')}">⋯</button></div></header>
@@ -266,33 +301,7 @@ export class GroupChat {
             <input class="side-search" id="group-member-filter" type="search" maxlength="64" placeholder="${t('搜索成员')}" aria-label="${t('搜索成员')}" value="${escapeHtml(this.memberFilter)}">
             <div class="group-members" id="group-members"></div>
           </section>
-          <section class="side-card group-settings" id="group-settings">
-            <div class="side-section-head"><span>${t('群设置')}</span></div>
-            <div class="settings-block">
-              <div class="side-section-head"><span>${t('群资料')}</span></div>
-              <p class="setting-line"><span>${t('群名称')}</span><strong id="group-setting-name"></strong></p>
-              <p class="setting-line"><span>${t('群公告')}</span><button class="linkish" data-action="group-notice-edit">${t('编辑')}</button></p>
-              <label class="setting-line" for="group-alias"><span>${t('我的群昵称')}<small>${t('仅本机')}</small></span><input id="group-alias" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
-              <label class="setting-line" for="group-remark"><span>${t('群备注')}<small>${t('仅本机')}</small></span><input id="group-remark" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
-            </div>
-            <div class="settings-block">
-              <div class="side-section-head"><span>${t('偏好')}</span></div>
-              <p><label><input id="group-setting-muted" type="checkbox"> ${t('消息免打扰')}</label></p>
-              <p><label><input id="group-setting-pinned" type="checkbox"> ${t('置顶会话')}</label></p>
-              <p><label><input id="group-setting-names" type="checkbox"> ${t('显示成员昵称')}</label></p>
-            </div>
-            <div class="settings-block">
-              <div class="side-section-head"><span>${t('操作')}</span></div>
-              <div class="setting-actions">
-                <button class="outline" data-action="group-settings-search">${t('搜索聊天记录')}</button>
-                <button class="outline" data-action="group-settings-clear">${t('清空聊天记录')}</button>
-                <button class="outline danger" data-action="group-settings-exit">${this.isOwner ? t('解散群聊') : t('退出群聊')}</button>
-                <button class="outline" disabled>${t('群二维码')}</button>
-                <button class="outline" disabled>${t('保存到通讯录')}</button>
-              </div>
-              <small class="setting-hint">${t('即将推出')}</small>
-            </div>
-          </section>
+          ${settingsCard}
         </div>
       </aside>
     </section>`;
@@ -999,6 +1008,20 @@ export class GroupChat {
     void writeUiPref(GROUP_SIDE_PREF, serializeSidePanel({ open: this.sideOpen, width: this.sideWidth }));
   }
 
+  get sideMode(): 'brief' | 'detail' { return this.sideModeValue; }
+
+  toggleSideMode(): void {
+    this.setSideMode(this.sideMode === 'brief' ? 'detail' : 'brief');
+  }
+
+  private setSideMode(mode: 'brief' | 'detail'): void {
+    this.sideModeValue = mode;
+    if (!this.sideOpen) this.toggleSide();
+    else this.applySide();
+    this.onChange();
+    void writeUiPref(GROUP_SIDE_MODE_PREF, mode);
+  }
+
   toggleNoticeExpanded(): void {
     this.noticeExpanded = !this.noticeExpanded;
     this.paintNotice();
@@ -1030,6 +1053,7 @@ export class GroupChat {
     const prefs = parseSidePanel(await readUiPref(GROUP_SIDE_PREF));
     this.sideOpen = prefs.open;
     this.sideWidth = prefs.width;
+    this.sideModeValue = (await readUiPref(GROUP_SIDE_MODE_PREF)) === 'detail' ? 'detail' : 'brief';
     this.showGroupNames = await readShowGroupNames();
     this.applySide();
     this.paintSettings();
@@ -1100,6 +1124,7 @@ export class GroupChat {
 
   /// The ⋯ entry opens the full sidebar and scrolls to the settings card.
   openSettings(): void {
+    if (this.sideMode !== 'detail') this.setSideMode('detail');
     if (!this.sideOpen) this.toggleSide();
     this.root.querySelector<HTMLElement>('#group-settings')?.scrollIntoView({ block: 'nearest' });
     this.paintSettings();
@@ -2235,6 +2260,8 @@ function verifiedOrEmpty(contactCount: number): string {
 const MAX_GROUP_MEMBERS = 256;
 /// Settings key holding `{ open, width }` for the group sidebar.
 const GROUP_SIDE_PREF = 'ui_group_side';
+/// Brief (default) or detail mode; persists across conversations and restarts.
+const GROUP_SIDE_MODE_PREF = 'ui_group_side_mode';
 
 /// Copies into a fresh ArrayBuffer so Blob accepts it under strict DOM typings.
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
