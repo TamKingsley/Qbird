@@ -23,6 +23,8 @@ import "./capture_tool_pen";
 import "./capture_tool_text";
 import "./capture_tool_mosaic";
 import { pixelateRegion, type MosaicData } from "./capture_mosaic_geometry";
+import { erasedIndices, visibleOps } from "./capture_erase_geometry";
+import "./capture_tool_eraser";
 import "./capture.css";
 
 type Capture = { data_url: string; width: number; height: number; dpi_scale: number };
@@ -123,7 +125,8 @@ function renderAnnotations(): void {
   if (!shot) return;
   const scale = currentScale();
   ctx.setTransform(scale.x, 0, 0, scale.y, 0, 0);
-  for (const op of ops) {
+  for (const index of visibleOps(ops)) {
+    const op = ops[index];
     if (op.tool === "mosaic") continue; // applied destructively in finish()
     getTool(op.tool)?.render?.(ctx, op, scale);
   }
@@ -334,7 +337,8 @@ async function finish(confirm: boolean): Promise<void> {
     // Redact mosaic regions directly on the copied pixels so the original is
     // not recoverable from the exported file.
     const scale = currentScale();
-    for (const op of ops) {
+    for (const index of visibleOps(ops)) {
+      const op = ops[index];
       if (op.tool !== "mosaic") continue;
       const data = op.data as MosaicData;
       pixelateRegion(
@@ -394,6 +398,40 @@ toolbar.addEventListener("click", (event) => {
   else if (act === "undo") undo();
   else if (act === "redo") redo();
 });
+let erasePoints: { x: number; y: number }[] = [];
+let eraseRadius = 18;
+toolbar.addEventListener("eraser-stroke", (event) => {
+  const detail = (event as CustomEvent<{
+    x: number;
+    y: number;
+    radius: number;
+    phase: "start" | "move" | "end";
+  }>).detail;
+  if (detail.phase === "start") {
+    erasePoints = [];
+    eraseRadius = detail.radius;
+  }
+  erasePoints.push({ x: detail.x, y: detail.y });
+  if (detail.phase !== "end") return;
+  const indexSet = new Set<number>();
+  for (const point of erasePoints) {
+    for (const index of erasedIndices(ops, point, eraseRadius)) indexSet.add(index);
+  }
+  if (indexSet.size) {
+    commit({
+      tool: "eraser",
+      data: {
+        x: erasePoints[0].x,
+        y: erasePoints[0].y,
+        radius: eraseRadius,
+        indices: [...indexSet],
+        points: erasePoints,
+      },
+    });
+  }
+  erasePoints = [];
+});
+
 toolbar.addEventListener("mosaic-auto", (event) => {
   const detail = (event as CustomEvent<{
     regions: { x: number; y: number; w: number; h: number }[];
