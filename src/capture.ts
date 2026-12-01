@@ -21,6 +21,8 @@ import {
 import "./capture_tool_shapes";
 import "./capture_tool_pen";
 import "./capture_tool_text";
+import "./capture_tool_mosaic";
+import { pixelateRegion, type MosaicData } from "./capture_mosaic_geometry";
 import "./capture.css";
 
 type Capture = { data_url: string; width: number; height: number; dpi_scale: number };
@@ -122,6 +124,7 @@ function renderAnnotations(): void {
   const scale = currentScale();
   ctx.setTransform(scale.x, 0, 0, scale.y, 0, 0);
   for (const op of ops) {
+    if (op.tool === "mosaic") continue; // applied destructively in finish()
     getTool(op.tool)?.render?.(ctx, op, scale);
   }
   if (draft) getTool(draft.tool)?.render?.(ctx, draft, scale);
@@ -328,6 +331,25 @@ async function finish(confirm: boolean): Promise<void> {
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Could not crop the screenshot");
     context.drawImage(image, src.x, src.y, src.w, src.h, 0, 0, canvas.width, canvas.height);
+    // Redact mosaic regions directly on the copied pixels so the original is
+    // not recoverable from the exported file.
+    const scale = currentScale();
+    for (const op of ops) {
+      if (op.tool !== "mosaic") continue;
+      const data = op.data as MosaicData;
+      pixelateRegion(
+        canvas,
+        context,
+        {
+          x: (data.x - rect.x) * scale.x,
+          y: (data.y - rect.y) * scale.y,
+          w: data.w * scale.x,
+          h: data.h * scale.y,
+          block: data.block,
+        },
+        1,
+      );
+    }
     // Composite the annotation canvas on top of the crop, aligned in physical pixels.
     context.drawImage(
       annotation,
@@ -372,7 +394,40 @@ toolbar.addEventListener("click", (event) => {
   else if (act === "undo") undo();
   else if (act === "redo") redo();
 });
+toolbar.addEventListener("mosaic-auto", (event) => {
+  const detail = (event as CustomEvent<{
+    regions: { x: number; y: number; w: number; h: number }[];
+    block: number;
+    width: number;
+    height: number;
+  }>).detail;
+  const scale = detail.width / Math.max(1, window.innerWidth);
+  for (const region of detail.regions) {
+    commit({
+      tool: "mosaic",
+      data: {
+        x: region.x / scale,
+        y: region.y / scale,
+        w: region.w / scale,
+        h: region.h / scale,
+        block: detail.block,
+        automatic: true,
+      },
+    });
+  }
+});
 window.addEventListener("keydown", (event) => {
+  if (event.shiftKey && event.key === "7") {
+    event.preventDefault();
+    if (getTool("mosaic")) setTool("mosaic");
+    return;
+  }
+  if (event.shiftKey && event.key === "[") {
+    event.preventDefault();
+    const auto = toolbar.querySelector<HTMLButtonElement>("[data-mosaic-auto]");
+    auto?.click();
+    return;
+  }
   if (event.shiftKey && event.key === "4") {
     event.preventDefault();
     if (getTool("number")) setTool("number");
