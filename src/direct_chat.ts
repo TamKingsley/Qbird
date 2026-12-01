@@ -459,6 +459,12 @@ export class DirectChat {
     return message.kind === "file" && /\.(png|jpe?g|gif|webp|bmp)$/i.test(message.file_name ?? "");
   }
 
+  /// HEIC is accepted too: the sticker backend transcodes it on import. This
+  /// stays separate from isImageMessage so previews keep their existing scope.
+  private isStickerCandidate(message: DirectMessage): boolean {
+    return message.kind === "file" && /\.(png|jpe?g|gif|webp|bmp|heic|heif)$/i.test(message.file_name ?? "");
+  }
+
   async hide(): Promise<void> {
     if (!this.peer) return;
     const peer = this.peer,
@@ -967,6 +973,16 @@ export class DirectChat {
           this.openPreview(message);
         },
       },
+      ...(this.isStickerCandidate(message)
+        ? [
+            {
+              label: t("添加到表情"),
+              run: () => {
+                void this.addStickerFrom(message.id);
+              },
+            },
+          ]
+        : []),
       {
         label: t("复制文件名"),
         run: () => {
@@ -985,6 +1001,18 @@ export class DirectChat {
           ]
         : []),
     ]);
+  }
+
+  /// Adds a received/sent image to the local sticker collection; the backend
+  /// resolves the attachment path from the id and reports dedup/format errors.
+  async addStickerFrom(messageId: string): Promise<void> {
+    if (!isTauri()) return;
+    try {
+      await invoke("v1_add_sticker_from_message", { messageId });
+      workspace.notify(t("已加入我的表情。"));
+    } catch (error) {
+      workspace.notify(trError(error, t("无法添加到表情")));
+    }
   }
 
   async reveal(messageId: string): Promise<void> {

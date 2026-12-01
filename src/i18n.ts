@@ -526,6 +526,8 @@ const bySource: Record<string, Entry> = {
   '已关闭：对方添加你时不会自动加入联系人。': { zh: '已关闭：对方添加你时不会自动加入联系人。', tw: '已關閉：對方添加你時不會自動加入聯絡人。', en: 'Off: others adding you will not become contacts automatically.' },
   '已加入待发送：': { zh: '已加入待发送：', tw: '已加入待傳送：', en: 'Queued for sending: ' },
   '已加入我的表情。': { zh: '已加入我的表情。', tw: '已加入我的表情。', en: 'Added to my stickers.' },
+  '添加到表情': { zh: '添加到表情', tw: '新增到表情', en: 'Add to stickers' },
+  '无法添加到表情': { zh: '无法添加到表情', tw: '無法新增到表情', en: 'Could not add to stickers' },
   '已加入群聊。': { zh: '已加入群聊。', tw: '已加入群聊。', en: 'Joined the group.' },
   '已发送': { zh: '已发送', tw: '已傳送', en: 'Sent' },
   '已取消，头像未修改。': { zh: '已取消，头像未修改。', tw: '已取消，頭像未修改。', en: 'Cancelled; avatar unchanged.' },

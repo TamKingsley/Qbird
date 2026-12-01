@@ -759,6 +759,12 @@ export class GroupChat {
     return message.kind === "file" && /\.(png|jpe?g|gif|webp|bmp)$/i.test(message.file_name ?? "");
   }
 
+  /// HEIC is accepted too: the sticker backend transcodes it on import. This
+  /// stays separate from isImageMessage so previews keep their existing scope.
+  private isStickerCandidate(message: GroupMessage): boolean {
+    return message.kind === "file" && /\.(png|jpe?g|gif|webp|bmp|heic|heif)$/i.test(message.file_name ?? "");
+  }
+
   private async loadThumbnail(id: string): Promise<void> {
     if (this.thumbs.has(id) || this.thumbPending.has(id)) return;
     this.thumbPending.add(id);
@@ -1765,6 +1771,21 @@ export class GroupChat {
     return this.openSystemById(message.id);
   }
 
+  /// Adds a group image to stickers; group membership is re-checked on the
+  /// backend just like the other group attachment commands.
+  async addStickerFrom(messageId: string): Promise<void> {
+    if (!isTauri()) return;
+    try {
+      await invoke("v1_add_group_sticker_from_message", {
+        groupId: this.groupId,
+        messageId,
+      });
+      workspace.notify(t("已加入我的表情。"));
+    } catch (error) {
+      workspace.notify(trError(error, t("无法添加到表情")));
+    }
+  }
+
   async reveal(messageId: string): Promise<void> {
     try {
       await invoke("v1_reveal_group_attachment", { groupId: this.groupId, messageId });
@@ -1880,6 +1901,16 @@ export class GroupChat {
           this.openPreview(message);
         },
       },
+      ...(this.isStickerCandidate(message)
+        ? [
+            {
+              label: t("添加到表情"),
+              run: () => {
+                void this.addStickerFrom(message.id);
+              },
+            },
+          ]
+        : []),
       {
         label: t("复制文件名"),
         run: () => {
