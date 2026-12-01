@@ -30,6 +30,7 @@ const toolbar = document.createElement("div");
 toolbar.className = "toolbar";
 toolbar.innerHTML =
   '<span class="hint">Drag to select · Drag edges to resize · Enter to confirm · Esc to cancel</span>' +
+  '<button type="button" data-act="save">Save as…</button>' +
   '<button type="button" data-act="cancel">Cancel</button>' +
   '<button type="button" class="primary" data-act="confirm">Confirm and add to composer</button>';
 root.append(toolbar);
@@ -132,6 +133,55 @@ function onPointerUp(): void {
 }
 
 let finishing = false;
+let saving = false;
+
+async function cropPng(): Promise<number[] | null> {
+  if (!shot || rect.w < 1 || rect.h < 1) return null;
+  const scaleX = shot.width / window.innerWidth,
+    scaleY = shot.height / window.innerHeight;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(rect.w * scaleX));
+  canvas.height = Math.max(1, Math.round(rect.h * scaleY));
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.drawImage(
+    image,
+    rect.x * scaleX,
+    rect.y * scaleY,
+    rect.w * scaleX,
+    rect.h * scaleY,
+    0,
+    0,
+    canvas.width,
+    canvas.height,
+  );
+  const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
+  if (!blob) return null;
+  return Array.from(new Uint8Array(await blob.arrayBuffer()));
+}
+
+function suggestedName(): string {
+  const now = new Date();
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `screenshot-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.png`;
+}
+
+async function saveAs(): Promise<void> {
+  if (saving || !shot || rect.w < 1 || rect.h < 1) return;
+  saving = true;
+  try {
+    const bytes = await cropPng();
+    if (!bytes) return;
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const path = await save({ defaultPath: suggestedName(), filters: [{ name: "PNG", extensions: ["png"] }] });
+    if (!path) return;
+    await invoke("v1_save_capture_as", { bytes, path });
+  } catch {
+    // Leave the overlay open on failure so the user can retry.
+  } finally {
+    saving = false;
+  }
+}
 
 async function finish(confirm: boolean): Promise<void> {
   if (finishing) return;
@@ -145,27 +195,8 @@ async function finish(confirm: boolean): Promise<void> {
     return;
   }
   try {
-    const scaleX = shot.width / window.innerWidth,
-      scaleY = shot.height / window.innerHeight;
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(rect.w * scaleX));
-    canvas.height = Math.max(1, Math.round(rect.h * scaleY));
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("Could not crop the screenshot");
-    context.drawImage(
-      image,
-      rect.x * scaleX,
-      rect.y * scaleY,
-      rect.w * scaleX,
-      rect.h * scaleY,
-      0,
-      0,
-      canvas.width,
-      canvas.height,
-    );
-    const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
-    if (!blob) throw new Error("Could not crop the screenshot");
-    const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
+    const bytes = await cropPng();
+    if (!bytes) throw new Error("Could not crop the screenshot");
     const path = await invoke<string>("v1_save_temp_image", { bytes, extension: "png" });
     await invoke("v1_end_capture", { path });
   } catch {
@@ -183,6 +214,7 @@ toolbar.addEventListener("click", (event) => {
   const act = (event.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
   if (act === "confirm") void finish(true);
   else if (act === "cancel") void finish(false);
+  else if (act === "save") void saveAs();
 });
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
