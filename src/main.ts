@@ -695,10 +695,11 @@ async function hideConversation(conversation: Conversation, label: string): Prom
 function openChatMenu(button: HTMLElement, event: MouseEvent): void {
   const kind = button.dataset.kind as "self" | "direct" | "group";
   const items: ContextItem[] = [
-    { label: t('聊天记录'), run: () => { void openRecordsWindow(kind); } },
+    // Find content always opens the standalone records window; the sidebars no
+    // longer embed a second, competing search surface.
+    { label: t('查找聊天内容'), run: () => { void openRecordsWindow(kind); } },
     ...(kind === 'group' ? [
       { label: t('群设置'), run: () => { groupChat.openSettings(); } },
-      { label: t('搜索聊天记录'), run: () => { groupChat.toggleSearch(); } },
       { label: t('群公告'), run: () => { groupChat.toggleNoticeEditor(); } },
       { label: groupChat.sideVisible ? t('隐藏群信息') : t('显示群信息'), run: () => { groupChat.toggleSide(); } },
       ...(groupChat.isGroupOwner ? [
@@ -706,6 +707,12 @@ function openChatMenu(button: HTMLElement, event: MouseEvent): void {
         { label: t('移除群头像'), run: () => { void clearGroupAvatar(); } },
       ] : []),
       { label: groupChat.isGroupOwner ? t('解散群聊') : t('退出群聊'), danger: true, run: () => { void groupChat.leave(); } },
+    ] : kind === 'direct' ? [
+      { label: t('查看名片'), run: () => { app.querySelector<HTMLElement>('[data-action="open-contact-card"]')?.click(); } },
+      { label: t('消息免打扰'), run: () => { app.querySelector<HTMLElement>('#direct-info-muted')?.click(); } },
+      { label: t('置顶会话'), run: () => { app.querySelector<HTMLElement>('#direct-info-pinned')?.click(); } },
+      { label: direct.infoVisible ? t('隐藏联系人信息') : t('显示联系人信息'), run: () => { direct.toggleInfo(); } },
+      { label: t('清空聊天记录'), danger: true, run: () => { void direct.clearHistory(); } },
     ] : []),
     { label: t('不显示此会话'), danger: true, run: () => {
       if (kind === 'direct') void direct.hide();
@@ -4976,9 +4983,6 @@ app.addEventListener("input", (event) => {
   if (target.id === 'scan-cidr') scanCidr = target.value;
   if (target.id === 'scan-block') scanBlacklistDraft = target.value;
   if (target.id === 'probe-address') { manualAddress = target.value; remoteFingerprint = ''; observedAddress = ''; paintDiscovery(); }
-  if (target.id === 'group-search-query') { groupChat.searchDraft('query', target.value); return; }
-  if (target.id === 'group-search-member') { groupChat.searchDraft('member', target.value); return; }
-  if (target.id === 'group-search-category') { groupChat.searchDraft('category', target.value); return; }
   if (target.id === 'backup-password') { backupPassword = target.value; return; }
   if (target.id === 'ua-password') { uaPassword = target.value; return; }
   if (target.id === 'contact-search') { contactQuery = target.value; void refreshContacts(); return; }
@@ -5126,8 +5130,6 @@ app.addEventListener("change", (event) => {
     return;
   }
   if (!(target instanceof HTMLSelectElement)) return;
-  if (target.id === "group-search-member") groupChat.searchDraft("member", target.value);
-  if (target.id === "group-search-category") groupChat.searchDraft("category", target.value);
 });
 app.addEventListener("click", (event) => {
   const target = event.target;
@@ -5190,8 +5192,7 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'direct-cancel-reply') { direct.cancelQuote(); return; }
   if (action?.dataset.action === 'direct-jump' && action.dataset.id) { void direct.jumpTo(action.dataset.id); return; }
   if (action?.dataset.action === 'toggle-direct-info') { direct.toggleInfo(); return; }
-  if (action?.dataset.action === 'direct-find') { direct.toggleFind(); return; }
-  if (action?.dataset.action === 'direct-search-run') { void direct.runSearch(); return; }
+  if (action?.dataset.action === 'direct-find') { void openRecordsWindow('direct', direct.peer); return; }
   if (action?.dataset.action === 'direct-clear-history') { void direct.clearHistory(); return; }
   if (action?.dataset.action === 'open-contact-card') {
     const peer = direct.peer;
@@ -5454,7 +5455,7 @@ app.addEventListener("click", (event) => {
   }
   if (action?.dataset.action === 'add-group-members') { void groupChat.addMembers(); return; }
   if (action?.dataset.action === 'dismiss-sync-banner') { void groupChat.dismissSyncBanner(); return; }
-  if (action?.dataset.action === 'group-settings-search') { groupChat.toggleSearch(); return; }
+  if (action?.dataset.action === 'group-settings-search') { void openRecordsWindow('group', groupChat.groupId); return; }
   if (action?.dataset.action === 'group-settings-clear') { void groupChat.clearHistory(); return; }
   if (action?.dataset.action === 'group-settings-exit') { void groupChat.leave(); return; }
   if (action?.dataset.action === 'remove-group-member' && action.dataset.member) { void groupChat.removeMember(action.dataset.member); return; }
@@ -5503,8 +5504,6 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'select-outbound' && remoteFingerprint) { selectFingerprint(remoteFingerprint); return; }
   if (action?.dataset.action === 'select-inbound' && action.dataset.fingerprint) { selectFingerprint(action.dataset.fingerprint); return; }
   if (action?.dataset.action === 'confirm-contact') { void confirmContact(); return; }
-  if (action?.dataset.action === 'group-search-close') { groupChat.closeSearch(); return; }
-  if (action?.dataset.action === 'group-search-run') { void groupChat.runSearch(); return; }
   if (action?.dataset.action === 'group-reply' && action.dataset.id) { void groupChat.quote(action.dataset.id); return; }
   if (action?.dataset.action === 'group-cancel-reply') { groupChat.cancelQuote(); return; }
   if (action?.dataset.action === 'group-jump' && action.dataset.id) { void groupChat.jumpTo(action.dataset.id); return; }

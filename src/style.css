@@ -4121,11 +4121,8 @@ body.ws-open .shell {
 .self-chat.has-info { display: flex; align-items: stretch; }
 .chat-main { flex: 1; min-width: 320px; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 .chat-side { position: relative; flex: none; display: flex; flex-direction: column; width: var(--side-width, 280px); min-height: 0; background: var(--surface); border-left: 1px solid var(--line); box-shadow: -12px 0 30px rgba(80, 60, 40, .10); }
-.chat-side.collapsed { width: 16px; }
+.chat-side.collapsed { width: 0; border-left: 0; box-shadow: none; }
 .chat-side.collapsed .side-body, .chat-side.collapsed .side-resizer { display: none; }
-.side-handle { position: absolute; left: -1px; top: 50%; z-index: 2; display: grid; place-items: center; width: 16px; height: 48px; padding: 0; transform: translateY(-50%); border: 1px solid var(--line); border-left: 0; border-radius: 0 8px 8px 0; background: var(--surface-sunken); color: var(--text-3); font-size: 11px; line-height: 1; cursor: pointer; }
-.side-handle:hover { color: var(--accent); background: var(--accent-wash); }
-.chat-side.collapsed .side-handle { top: 0; bottom: 0; height: auto; transform: none; border-left: 1px solid var(--line); border-radius: 0; background: var(--surface-hover); color: var(--accent); font-size: 12px; }
 .side-resizer { position: absolute; left: -3px; top: 0; bottom: 0; z-index: 1; width: 6px; cursor: col-resize; }
 .side-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px 12px; overflow-y: auto; }
 .side-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-sunken); }

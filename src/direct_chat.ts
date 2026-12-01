@@ -143,7 +143,6 @@ export class DirectChat {
   }
 
   view(): string {
-    const sideLabel = this.infoOpen ? t("收起联系人信息") : t("展开联系人信息");
     return `<section class="self-chat has-info" aria-label="${t("单聊")}">
       <div class="chat-main">
       <header class="chat-header"><div><strong id="direct-name"></strong><span id="direct-presence" class="presence-dot" hidden></span><span id="direct-presence-text" class="presence-text"></span><small>${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
@@ -151,14 +150,12 @@ export class DirectChat {
       <div class="chat-compose"><div class="reply-bar" id="direct-reply-bar" hidden><span id="direct-reply-text"></span><button class="outline" data-action="direct-cancel-reply">${t("取消引用")}</button></div><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><div id="direct-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></div>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"))}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
       </div>
       <aside class="chat-side${this.infoOpen ? "" : " collapsed"}" id="direct-side" style="--side-width:${this.infoWidth}px" aria-label="${t("联系人信息")}">
-        <button class="side-handle" data-action="toggle-direct-info" aria-label="${sideLabel}" title="${sideLabel}">${this.infoOpen ? "‹" : "›"}</button>
         <div class="side-resizer" aria-hidden="true"></div>
         <div class="side-body">
           <section class="side-card">
             <div class="side-card-head"><span>${t("联系人")}</span><button class="linkish" data-action="open-contact-card">${t("查看名片")}</button></div>
             <div class="direct-info-identity"><span class="av av-44" id="direct-info-avatar"></span><div><strong id="direct-info-name"></strong><small id="direct-info-presence"></small></div></div>
             <button class="outline info-action" data-action="direct-find">${t("查找聊天内容")}</button>
-            <div id="direct-info-search" hidden><input class="side-search" id="direct-search-query" type="search" maxlength="200" placeholder="${t("搜索聊天记录")}" aria-label="${t("搜索聊天记录")}"><p id="direct-search-status" role="status"></p><ul id="direct-search-results" class="search-results"></ul></div>
           </section>
           <section class="side-card"><div class="side-section-head"><span>${t("偏好")}</span></div><div id="direct-info-prefs"></div></section>
           <section class="side-card"><div class="side-section-head"><span>${t("操作")}</span></div><div id="direct-info-actions"></div></section>
@@ -184,13 +181,7 @@ export class DirectChat {
     if (!side) return;
     side.classList.toggle("collapsed", !this.infoOpen);
     side.style.setProperty("--side-width", `${this.infoWidth}px`);
-    const handle = side.querySelector<HTMLElement>(".side-handle");
-    if (handle) {
-      const label = this.infoOpen ? t("收起联系人信息") : t("展开联系人信息");
-      handle.textContent = this.infoOpen ? "‹" : "›";
-      handle.setAttribute("aria-label", label);
-      handle.title = label;
-    }
+    side.setAttribute("aria-label", this.infoOpen ? t("收起联系人信息") : t("展开联系人信息"));
   }
 
   /// Drag the left edge; the width is clamped and saved once on release.
@@ -220,6 +211,8 @@ export class DirectChat {
     handle.addEventListener("pointerup", finish);
     handle.addEventListener("pointercancel", finish);
   }
+
+  get infoVisible(): boolean { return this.infoOpen; }
 
   toggleInfo(): void {
     this.infoOpen = !this.infoOpen;
