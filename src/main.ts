@@ -22,6 +22,7 @@ import { recallItems, showContextMenu, type ContextItem } from './context_menu';
 import { t, trError, getLang, setLang, syncLangToBackend, LANG_LABEL, type Lang } from './i18n';
 import { loadUntilFound } from './search_navigation';
 import { moreMenuHtml } from './more_menu';
+import { isComposerInput } from './emoji_panel';
 
 type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile";
 const root = document.querySelector<HTMLDivElement>("#app");
@@ -4955,6 +4956,15 @@ async function probePeer(address: string): Promise<void> {
     if (page === "discover") paintDiscovery();
   }
 }
+
+// Clicking back into a composer collapses its open sticker panel. A programmatic
+// focus() after picking an emoji must not collapse it, so use pointerdown, not focusin.
+app.addEventListener("pointerdown", (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || !isComposerInput(target.id)) return;
+  const panel = target.closest(".chat-compose")?.querySelector<HTMLElement>(".emoji-panel");
+  if (panel) panel.hidden = true;
+});
 
 app.addEventListener("input", (event) => {
   const target = event.target;
