@@ -5185,6 +5185,15 @@ app.addEventListener("click", (event) => {
     workspace.openUrl(action.dataset.url);
     return;
   }
+  if (action?.dataset.action === 'group-send') { void groupChat.send(); return; }
+  if (action?.dataset.action === 'group-image') { void groupChat.pick('image'); return; }
+  if (action?.dataset.action === 'direct-screenshot' || action?.dataset.action === 'group-screenshot') { void takeScreenshot(); return; }
+  if (action?.dataset.action === 'group-file') { void groupChat.pick('file'); return; }
+  if (action?.dataset.action === 'group-reveal-file' && action.dataset.id) {
+    void invoke('v1_reveal_group_attachment', { groupId: groupChat.groupId, messageId: action.dataset.id })
+      .catch((error) => { groupChat.notify(displayError(error)); });
+    return;
+  }
   if (action?.dataset.action === 'direct-send') { void direct.send(); return; }
   if (action?.dataset.action === 'direct-reply' && action.dataset.id) { direct.quote(action.dataset.id); return; }
   if (action?.dataset.action === 'direct-cancel-reply') { direct.cancelQuote(); return; }
