@@ -594,6 +594,16 @@ function muteMark(): HTMLElement {
   return mark;
 }
 
+function groupMark(): HTMLElement {
+  const mark = document.createElement("span");
+  mark.className = "group-mark";
+  mark.title = t("群聊会话");
+  mark.setAttribute("aria-label", t("群聊会话"));
+  mark.innerHTML =
+    '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M16 5.4a3 3 0 0 1 0 5.2M17 14.2a5.5 5.5 0 0 1 3.5 4.8"/></svg>';
+  return mark;
+}
+
 /// Right-click menu for one row of the message list; only local state changes here.
 function conversationMenu(event: MouseEvent, conversation: Conversation, label: string): void {
   event.preventDefault();
@@ -783,7 +793,9 @@ async function refreshConversations(): Promise<void> {
         const button = document.createElement('button');
         button.className = `conversation-row${groupChat.groupId === conversation.id ? ' selected' : ''}`;
         button.dataset.action = 'open-group'; button.dataset.group = group.id; button.dataset.name = group.name;
-        const name = document.createElement('strong'); name.textContent = group.name;
+        const name = document.createElement('strong');
+        name.classList.add('group-name');
+        name.append(groupMark(), document.createTextNode(group.name));
         const preview = document.createElement('span'); preview.textContent = conversation.last_body || `${group.member_count} 位成员`;
         if (conversation.muted) button.classList.add('muted');
         if (conversation.pinned) button.classList.add('pinned');
