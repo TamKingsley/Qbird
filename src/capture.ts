@@ -11,6 +11,14 @@ import {
   type Scale,
 } from "./capture_geometry";
 import { createEditorState, type EditOp, type ToolId } from "./capture_editor";
+import {
+  getTool,
+  registerTool,
+  TOOL_ORDER,
+  type ToolContext,
+  type ToolDescriptor,
+} from "./capture_tools";
+import "./capture_tool_shapes";
 import "./capture.css";
 
 type Capture = { data_url: string; width: number; height: number; dpi_scale: number };
@@ -76,42 +84,29 @@ function currentScale(): Scale {
 // Annotation tools live in their own modules and register a descriptor here.
 // `select` is built in: it owns the selection rectangle and never enters `ops`.
 
-export type ToolContext = {
-  canvas: HTMLCanvasElement;
-  ctx: CanvasRenderingContext2D;
-  scale: Scale;
-  selection: Rect;
-  commit: (op: EditOp) => void;
-};
+// Re-export so downstream modules can import from either path during migration.
+export { registerTool };
+export type { ToolContext, ToolDescriptor };
 
-export type ToolDescriptor = {
-  id: ToolId;
-  label: string;
-  icon: string;
-  onDown?: (event: PointerEvent, context: ToolContext) => void;
-  onMove?: (event: PointerEvent, context: ToolContext) => void;
-  onUp?: (event: PointerEvent, context: ToolContext) => void;
-  render?: (ctx: CanvasRenderingContext2D, op: EditOp, scale: Scale) => void;
-  properties?: (host: HTMLElement) => void;
-};
-
-const tools = new Map<ToolId, ToolDescriptor>();
-
-export function registerTool(tool: ToolDescriptor): void {
-  tools.set(tool.id, tool);
-}
+let draft: EditOp | null = null;
 
 function activeTool(): ToolDescriptor | undefined {
-  return tools.get(editor.tool);
+  return getTool(editor.tool);
 }
 
 function context2d(): CanvasRenderingContext2D | null {
   return annotation.getContext("2d");
 }
 
+function setDraft(op: EditOp | null): void {
+  draft = op;
+  renderAnnotations();
+}
+
 function commit(op: EditOp): void {
   ops.push(op);
   editor.history.push(op);
+  draft = null;
   renderAnnotations();
   renderToolbar();
 }
@@ -125,8 +120,9 @@ function renderAnnotations(): void {
   const scale = currentScale();
   ctx.setTransform(scale.x, 0, 0, scale.y, 0, 0);
   for (const op of ops) {
-    tools.get(op.tool)?.render?.(ctx, op, scale);
+    getTool(op.tool)?.render?.(ctx, op, scale);
   }
+  if (draft) getTool(draft.tool)?.render?.(ctx, draft, scale);
 }
 
 function undo(): void {
@@ -144,18 +140,7 @@ function redo(): void {
   renderToolbar();
 }
 
-const TOOL_ORDER: ToolId[] = [
-  "select",
-  "rect",
-  "ellipse",
-  "pen",
-  "arrow",
-  "text",
-  "number",
-  "mosaic",
-  "eraser",
-];
-const TOOL_LABELS: Record<ToolId, string> = {
+const FALLBACK_LABELS: Record<ToolId, string> = {
   select: "Select",
   rect: "Rectangle",
   ellipse: "Ellipse",
@@ -166,7 +151,7 @@ const TOOL_LABELS: Record<ToolId, string> = {
   mosaic: "Mosaic",
   eraser: "Eraser",
 };
-const TOOL_ICONS: Record<ToolId, string> = {
+const FALLBACK_ICONS: Record<ToolId, string> = {
   select: "↖",
   rect: "□",
   ellipse: "○",
@@ -180,11 +165,13 @@ const TOOL_ICONS: Record<ToolId, string> = {
 
 function renderToolbar(): void {
   const toolButtons = TOOL_ORDER.map((id) => {
-    const registered = id === "select" || tools.has(id);
+    const descriptor = getTool(id);
     const active = editor.tool === id;
+    const label = descriptor?.label ?? FALLBACK_LABELS[id];
+    const icon = descriptor?.icon ?? FALLBACK_ICONS[id];
     return `<button type="button" class="tool${active ? " active" : ""}" data-tool="${id}"` +
-      `${registered ? "" : " disabled"} title="${TOOL_LABELS[id]}" aria-label="${TOOL_LABELS[id]}">` +
-      `${TOOL_ICONS[id]}</button>`;
+      `${descriptor ? "" : " disabled"} title="${label}" aria-label="${label}">` +
+      `${icon}</button>`;
   }).join("");
   toolbar.innerHTML =
     `<div class="tool-group">${toolButtons}</div>` +
@@ -202,7 +189,7 @@ function renderToolbar(): void {
 }
 
 function setTool(id: ToolId): void {
-  if (id !== "select" && !tools.has(id)) return;
+  if (!getTool(id)) return;
   editor.tool = id;
   selection.classList.toggle("hidden-tool", id !== "select");
   renderToolbar();
@@ -236,8 +223,18 @@ function hit(event: PointerEvent): { type: Mode; dir: string } {
 function toolContext(): ToolContext | null {
   const ctx = context2d();
   if (!ctx) return null;
-  return { canvas: annotation, ctx, scale: currentScale(), selection: { ...rect }, commit };
+  return {
+    canvas: annotation,
+    ctx,
+    scale: currentScale(),
+    selection: { ...rect },
+    commit,
+    setDraft,
+    draft,
+  };
 }
+
+registerTool({ id: "select", label: "Select", icon: "↖" });
 
 function onPointerDown(event: PointerEvent): void {
   if ((event.target as HTMLElement).closest(".toolbar")) return;
