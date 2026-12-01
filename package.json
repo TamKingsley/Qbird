@@ -5,11 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "node scripts/check-version.mjs && node --experimental-strip-types --test scripts/capture-geometry.test.mjs scripts/records-window-state.test.mjs scripts/more-menu.test.mjs scripts/mention-banner-state.test.mjs scripts/group-exit.test.mjs scripts/side-panel.test.mjs scripts/group-admin.test.mjs scripts/group-sync.test.mjs scripts/file-speed.test.mjs scripts/group-prefs.test.mjs scripts/direct-info.test.mjs scripts/profile-card.test.mjs scripts/single-instance-guard.test.mjs scripts/mixed-content.test.mjs && tsc --noEmit && vite build",
+    "build": "node scripts/check-version.mjs && node --experimental-strip-types --test scripts/capture-geometry.test.mjs scripts/capture-editor.test.mjs scripts/records-window-state.test.mjs scripts/more-menu.test.mjs scripts/mention-banner-state.test.mjs scripts/group-exit.test.mjs scripts/side-panel.test.mjs scripts/group-admin.test.mjs scripts/group-sync.test.mjs scripts/file-speed.test.mjs scripts/group-prefs.test.mjs scripts/direct-info.test.mjs scripts/profile-card.test.mjs scripts/single-instance-guard.test.mjs scripts/mixed-content.test.mjs && tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test:records-window": "node --experimental-strip-types --test scripts/records-window-state.test.mjs",
     "tauri": "tauri",
-    "verify": "node scripts/check-version.mjs && node --experimental-strip-types --test scripts/capture-geometry.test.mjs scripts/records-window-state.test.mjs scripts/more-menu.test.mjs scripts/mention-banner-state.test.mjs scripts/group-exit.test.mjs scripts/side-panel.test.mjs scripts/group-admin.test.mjs scripts/group-sync.test.mjs scripts/file-speed.test.mjs scripts/group-prefs.test.mjs scripts/direct-info.test.mjs scripts/profile-card.test.mjs scripts/single-instance-guard.test.mjs scripts/mixed-content.test.mjs && tsc --noEmit",
+    "verify": "node scripts/check-version.mjs && node --experimental-strip-types --test scripts/capture-geometry.test.mjs scripts/capture-editor.test.mjs scripts/records-window-state.test.mjs scripts/more-menu.test.mjs scripts/mention-banner-state.test.mjs scripts/group-exit.test.mjs scripts/side-panel.test.mjs scripts/group-admin.test.mjs scripts/group-sync.test.mjs scripts/file-speed.test.mjs scripts/group-prefs.test.mjs scripts/direct-info.test.mjs scripts/profile-card.test.mjs scripts/single-instance-guard.test.mjs scripts/mixed-content.test.mjs && tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "prepare": "husky",

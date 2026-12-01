@@ -1,9 +1,16 @@
-// PixPin-style simplified region capture.
+// PixPin-style screenshot editor.
 // The Rust side hides the main window, grabs the screen and opens this frameless
-// fullscreen window. A region can be drawn, moved and resized before it is cropped
-// and handed back to the chat as a staged attachment (never sent directly).
+// fullscreen window. A region can be drawn, moved and resized; annotation tools
+// are registered here and render into a separate canvas layered over the shot.
+// The result is handed back to the chat as a staged attachment (never sent directly).
 import { invoke } from "@tauri-apps/api/core";
-import { captureScale, physicalSize, rectToPhysical, type Scale } from "./capture_geometry";
+import {
+  captureScale,
+  physicalSize,
+  rectToPhysical,
+  type Scale,
+} from "./capture_geometry";
+import { createEditorState, type EditOp, type ToolId } from "./capture_editor";
 import "./capture.css";
 
 type Capture = { data_url: string; width: number; height: number; dpi_scale: number };
@@ -18,6 +25,10 @@ image.className = "shot";
 image.alt = "Screen capture";
 root.append(image);
 
+const annotation = document.createElement("canvas");
+annotation.className = "annotation-layer";
+root.append(annotation);
+
 const selection = document.createElement("div");
 selection.className = "selection";
 selection.innerHTML =
@@ -29,10 +40,6 @@ root.append(selection);
 
 const toolbar = document.createElement("div");
 toolbar.className = "toolbar";
-toolbar.innerHTML =
-  '<span class="hint">Drag to select · Drag edges to resize · Enter to confirm · Esc to cancel</span>' +
-  '<button type="button" data-act="cancel">Cancel</button>' +
-  '<button type="button" class="primary" data-act="confirm">Confirm and add to composer</button>';
 root.append(toolbar);
 
 const loading = document.createElement("div");
@@ -48,6 +55,10 @@ let mode: Mode = "idle";
 let dragStart = { x: 0, y: 0 };
 let baseRect: Rect = { ...rect };
 let handleDir = "";
+let finishing = false;
+
+const editor = createEditorState();
+const ops: EditOp[] = [];
 
 const clamp = (value: number, min: number, max: number): number =>
   Math.min(Math.max(value, min), max);
@@ -59,6 +70,145 @@ function currentScale(): Scale {
     shot?.dpi_scale ?? 0,
   );
 }
+
+// --- Tool registry -------------------------------------------------------
+//
+// Annotation tools live in their own modules and register a descriptor here.
+// `select` is built in: it owns the selection rectangle and never enters `ops`.
+
+export type ToolContext = {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  scale: Scale;
+  selection: Rect;
+  commit: (op: EditOp) => void;
+};
+
+export type ToolDescriptor = {
+  id: ToolId;
+  label: string;
+  icon: string;
+  onDown?: (event: PointerEvent, context: ToolContext) => void;
+  onMove?: (event: PointerEvent, context: ToolContext) => void;
+  onUp?: (event: PointerEvent, context: ToolContext) => void;
+  render?: (ctx: CanvasRenderingContext2D, op: EditOp, scale: Scale) => void;
+  properties?: (host: HTMLElement) => void;
+};
+
+const tools = new Map<ToolId, ToolDescriptor>();
+
+export function registerTool(tool: ToolDescriptor): void {
+  tools.set(tool.id, tool);
+}
+
+function activeTool(): ToolDescriptor | undefined {
+  return tools.get(editor.tool);
+}
+
+function context2d(): CanvasRenderingContext2D | null {
+  return annotation.getContext("2d");
+}
+
+function commit(op: EditOp): void {
+  ops.push(op);
+  editor.history.push(op);
+  renderAnnotations();
+  renderToolbar();
+}
+
+function renderAnnotations(): void {
+  const ctx = context2d();
+  if (!ctx) return;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, annotation.width, annotation.height);
+  if (!shot) return;
+  const scale = currentScale();
+  ctx.setTransform(scale.x, 0, 0, scale.y, 0, 0);
+  for (const op of ops) {
+    tools.get(op.tool)?.render?.(ctx, op, scale);
+  }
+}
+
+function undo(): void {
+  if (!editor.history.undo()) return;
+  ops.pop();
+  renderAnnotations();
+  renderToolbar();
+}
+
+function redo(): void {
+  const op = editor.history.redo();
+  if (!op) return;
+  ops.push(op);
+  renderAnnotations();
+  renderToolbar();
+}
+
+const TOOL_ORDER: ToolId[] = [
+  "select",
+  "rect",
+  "ellipse",
+  "pen",
+  "arrow",
+  "text",
+  "number",
+  "mosaic",
+  "eraser",
+];
+const TOOL_LABELS: Record<ToolId, string> = {
+  select: "Select",
+  rect: "Rectangle",
+  ellipse: "Ellipse",
+  pen: "Pen",
+  arrow: "Arrow",
+  text: "Text",
+  number: "Number",
+  mosaic: "Mosaic",
+  eraser: "Eraser",
+};
+const TOOL_ICONS: Record<ToolId, string> = {
+  select: "↖",
+  rect: "□",
+  ellipse: "○",
+  pen: "✎",
+  arrow: "↗",
+  text: "T",
+  number: "①",
+  mosaic: "▦",
+  eraser: "⌫",
+};
+
+function renderToolbar(): void {
+  const toolButtons = TOOL_ORDER.map((id) => {
+    const registered = id === "select" || tools.has(id);
+    const active = editor.tool === id;
+    return `<button type="button" class="tool${active ? " active" : ""}" data-tool="${id}"` +
+      `${registered ? "" : " disabled"} title="${TOOL_LABELS[id]}" aria-label="${TOOL_LABELS[id]}">` +
+      `${TOOL_ICONS[id]}</button>`;
+  }).join("");
+  toolbar.innerHTML =
+    `<div class="tool-group">${toolButtons}</div>` +
+    '<div class="tool-group">' +
+    `<button type="button" data-act="undo" title="Undo (Ctrl+Z)"${editor.history.canUndo ? "" : " disabled"}>↶</button>` +
+    `<button type="button" data-act="redo" title="Redo (Ctrl+Shift+Z)"${editor.history.canRedo ? "" : " disabled"}>↷</button>` +
+    "</div>" +
+    '<div class="properties" data-properties></div>' +
+    '<span class="hint">Drag to select · Enter to confirm · Esc to cancel</span>' +
+    '<button type="button" data-act="cancel">Cancel</button>' +
+    '<button type="button" class="primary" data-act="confirm">Confirm and add to composer</button>';
+
+  const props = toolbar.querySelector<HTMLElement>("[data-properties]");
+  if (props) activeTool()?.properties?.(props);
+}
+
+function setTool(id: ToolId): void {
+  if (id !== "select" && !tools.has(id)) return;
+  editor.tool = id;
+  selection.classList.toggle("hidden-tool", id !== "select");
+  renderToolbar();
+}
+
+// --- Pointer routing -----------------------------------------------------
 
 function paint(): void {
   if (rect.w < 1 || rect.h < 1) {
@@ -83,9 +233,21 @@ function hit(event: PointerEvent): { type: Mode; dir: string } {
   return { type: "draw", dir: "" };
 }
 
+function toolContext(): ToolContext | null {
+  const ctx = context2d();
+  if (!ctx) return null;
+  return { canvas: annotation, ctx, scale: currentScale(), selection: { ...rect }, commit };
+}
+
 function onPointerDown(event: PointerEvent): void {
   if ((event.target as HTMLElement).closest(".toolbar")) return;
   if (event.button !== 0) return;
+  if (editor.tool !== "select") {
+    const ctx = toolContext();
+    activeTool()?.onDown?.(event, ctx as ToolContext);
+    (event.target as Element).setPointerCapture?.(event.pointerId);
+    return;
+  }
   const { type, dir } = hit(event);
   mode = type;
   handleDir = dir;
@@ -99,6 +261,11 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
+  if (editor.tool !== "select") {
+    const ctx = toolContext();
+    activeTool()?.onMove?.(event, ctx as ToolContext);
+    return;
+  }
   if (mode === "idle") return;
   const dx = event.clientX - dragStart.x,
     dy = event.clientY - dragStart.y;
@@ -129,7 +296,12 @@ function onPointerMove(event: PointerEvent): void {
   paint();
 }
 
-function onPointerUp(): void {
+function onPointerUp(event: PointerEvent): void {
+  if (editor.tool !== "select") {
+    const ctx = toolContext();
+    activeTool()?.onUp?.(event, ctx as ToolContext);
+    return;
+  }
   if (mode === "draw" && (rect.w < 6 || rect.h < 6)) {
     rect = { x: 0, y: 0, w: 0, h: 0 };
     paint();
@@ -137,8 +309,6 @@ function onPointerUp(): void {
   mode = "idle";
   handleDir = "";
 }
-
-let finishing = false;
 
 async function finish(confirm: boolean): Promise<void> {
   if (finishing) return;
@@ -159,6 +329,18 @@ async function finish(confirm: boolean): Promise<void> {
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Could not crop the screenshot");
     context.drawImage(image, src.x, src.y, src.w, src.h, 0, 0, canvas.width, canvas.height);
+    // Composite the annotation canvas on top of the crop, aligned in physical pixels.
+    context.drawImage(
+      annotation,
+      src.x,
+      src.y,
+      src.w,
+      src.h,
+      0,
+      0,
+      canvas.width,
+      canvas.height,
+    );
     const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
     if (!blob) throw new Error("Could not crop the screenshot");
     const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
@@ -173,14 +355,36 @@ document.addEventListener("pointerdown", onPointerDown);
 document.addEventListener("pointermove", onPointerMove);
 document.addEventListener("pointerup", onPointerUp);
 document.addEventListener("dblclick", (event) => {
-  if (mode === "idle" && (event.target as HTMLElement).closest(".selection")) void finish(true);
+  if (editor.tool === "select" && mode === "idle" && (event.target as HTMLElement).closest(".selection")) {
+    void finish(true);
+  }
 });
 toolbar.addEventListener("click", (event) => {
-  const act = (event.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
+  if (!button || button.disabled) return;
+  const tool = button.dataset.tool as ToolId | undefined;
+  if (tool) {
+    setTool(tool);
+    return;
+  }
+  const act = button.dataset.act;
   if (act === "confirm") void finish(true);
   else if (act === "cancel") void finish(false);
+  else if (act === "undo") undo();
+  else if (act === "redo") redo();
 });
 window.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+    event.preventDefault();
+    if (event.shiftKey) redo();
+    else undo();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
+    event.preventDefault();
+    redo();
+    return;
+  }
   if (event.key === "Escape") {
     event.preventDefault();
     void finish(false);
@@ -202,6 +406,10 @@ async function start(): Promise<void> {
   }
   image.src = shot.data_url;
   await image.decode().catch(() => undefined);
+  annotation.width = shot.width;
+  annotation.height = shot.height;
+  renderAnnotations();
+  renderToolbar();
   loading.remove();
 }
 
