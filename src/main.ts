@@ -280,6 +280,10 @@ let stickersLoaded = false;
 const stickerUrls = new Map<string, string>();
 let stickerManage = false;
 let emojiNotice = "";
+type StickerGroup = { id: string; name: string };
+let stickerGroups: StickerGroup[] = [{ id: "favorites", name: "我的收藏" }];
+let stickerGroup = "favorites";
+const stickerGroupCache = new Map<string, string>();
 type Profile = { nickname: string; email: string; username: string };
 type OnboardingState = { done: boolean; profile: Profile; qbird_id: string };
 let onboardingLoaded = !isTauri();
@@ -1224,9 +1228,16 @@ function emojiPanelHtml(): string {
     (emoji) =>
       `<button type="button" data-action="pick-emoji" data-emoji="${emoji}">${emoji}</button>`,
   ).join("");
+  const groups = stickerGroups
+    .map(
+      (group) =>
+        `<option value="${escapeText(group.id)}"${group.id === stickerGroup ? " selected" : ""}>${escapeText(group.name)}</option>`,
+    )
+    .join("");
   return `<div class="emoji-grid">${grid}</div>
-    <div class="sticker-head"><strong>我的表情</strong><button type="button" class="outline" data-action="add-sticker">添加…</button><button type="button" class="outline" data-action="toggle-sticker-manage">${stickerManage ? t("完成") : t("管理")}</button></div>
+    <div class="sticker-head"><strong>${t("我的表情")}</strong><select class="sticker-group-select" data-action="switch-sticker-group" aria-label="${escapeText(t("表情分组"))}">${groups}</select><button type="button" class="outline" data-action="add-sticker">${t("添加…")}</button><button type="button" class="outline" data-action="toggle-sticker-manage">${stickerManage ? t("完成") : t("管理")}</button></div>
     <div class="sticker-list"></div>
+    <div class="sticker-tools"><button type="button" class="outline" data-action="import-stickers">${t("导入表情包")}</button><button type="button" class="outline" data-action="export-stickers">${t("导出全部表情")}</button>${stickerManage ? `<button type="button" class="outline" data-action="create-sticker-group">${t("新建分组")}</button><button type="button" class="outline" data-action="remove-sticker-group">${t("删除当前分组")}</button>` : ""}</div>
     <p class="emoji-notice" role="status">${emojiNotice}</p>`;
 }
 
@@ -1248,6 +1259,10 @@ async function loadStickers(panel: HTMLElement): Promise<void> {
   try {
     if (!stickersLoaded) {
       stickers = await invoke<string[]>("v1_list_stickers");
+      stickerGroups = await invoke<StickerGroup[]>("v1_sticker_groups");
+      const assignments = await invoke<Record<string, string>>("v1_sticker_assignments");
+      for (const [name, group] of Object.entries(assignments)) stickerGroupCache.set(name, group);
+      if (!stickerGroups.some((group) => group.id === stickerGroup)) stickerGroup = "favorites";
       stickersLoaded = true;
     }
     for (const name of stickers) {
@@ -1266,16 +1281,27 @@ function paintStickers(panel: HTMLElement): void {
   const notice = panel.querySelector<HTMLElement>(".emoji-notice");
   if (notice) notice.textContent = emojiNotice;
   if (!list) return;
-  if (!stickers.length) {
-    list.textContent = t("还没有收藏的表情，点击“添加…”选择 PNG、GIF、JPEG 或 WebP（≤512 KiB）。");
+  const inGroup = stickers.filter(
+    (name) => (stickerGroupCache.get(name) ?? "favorites") === stickerGroup,
+  );
+  if (!inGroup.length) {
+    list.textContent = stickers.length
+      ? t("此分组暂无表情，可在管理模式下移动表情到这里。")
+      : t("还没有收藏的表情，点击“添加…”选择 PNG、GIF、JPEG、WebP 或 HEIC（≤512 KiB）。");
     return;
   }
-  list.innerHTML = stickers
+  const options = stickerGroups
+    .map((group) => `<option value="${escapeText(group.id)}">${escapeText(group.name)}</option>`)
+    .join("");
+  list.innerHTML = inGroup
     .map(
       (name) =>
-        `<div class="sticker"><button type="button" data-action="use-sticker" data-name="${escapeText(name)}" title="${escapeText(t("发送此表情"))}"><img src="${stickerUrls.get(name) ?? ""}" alt=""></button>${stickerManage ? `<button type="button" class="sticker-remove" data-action="remove-sticker" data-name="${escapeText(name)}" aria-label="${escapeText(t("移除表情"))}">×</button>` : ""}</div>`,
+        `<div class="sticker"><button type="button" data-action="use-sticker" data-name="${escapeText(name)}" title="${escapeText(t("发送此表情"))}"><img src="${stickerUrls.get(name) ?? ""}" alt=""></button>${stickerManage ? `<select class="sticker-move" data-action="move-sticker" data-name="${escapeText(name)}" aria-label="${escapeText(t("移动到分组"))}">${options}</select><button type="button" class="sticker-remove" data-action="remove-sticker" data-name="${escapeText(name)}" aria-label="${escapeText(t("移除表情"))}">×</button>` : ""}</div>`,
     )
     .join("");
+  for (const select of list.querySelectorAll<HTMLSelectElement>("select.sticker-move")) {
+    select.value = stickerGroupCache.get(select.dataset.name ?? "") ?? "favorites";
+  }
 }
 
 function insertAtCursor(input: HTMLTextAreaElement | HTMLElement, text: string): void {
@@ -1317,6 +1343,10 @@ async function addSticker(): Promise<void> {
   if (!picked || typeof picked !== "string") return;
   try {
     const name = await invoke<string>("v1_add_sticker", { path: picked });
+    if (stickerGroup !== "favorites") {
+      await invoke("v1_set_sticker_group", { name, groupId: stickerGroup });
+      stickerGroupCache.set(name, stickerGroup);
+    }
     stickersLoaded = true;
     if (!stickers.includes(name)) stickers = [...stickers, name].sort();
     emojiNotice = t("已加入我的表情。");
@@ -1332,6 +1362,7 @@ async function removeSticker(name: string): Promise<void> {
   try {
     await invoke("v1_remove_sticker", { name });
     stickers = stickers.filter((item) => item !== name);
+    stickerGroupCache.delete(name);
     const url = stickerUrls.get(name);
     if (url) {
       URL.revokeObjectURL(url);
@@ -1341,8 +1372,140 @@ async function removeSticker(name: string): Promise<void> {
   } catch (error) {
     emojiNotice = displayError(error);
   }
-  const panel = app.querySelector<HTMLElement>(".emoji-panel");
-  if (panel) paintStickers(panel);
+  refreshStickerPanels();
+}
+
+/// Repaints every mounted picker (each composer owns one) and refreshes its
+/// markup when the group list or buttons changed.
+function refreshStickerPanels(rebuild = false): void {
+  for (const panel of app.querySelectorAll<HTMLElement>(".emoji-panel")) {
+    if (rebuild) panel.innerHTML = emojiPanelHtml();
+    paintStickers(panel);
+  }
+}
+
+async function switchStickerGroup(groupId: string): Promise<void> {
+  stickerGroup = groupId;
+  refreshStickerPanels(true);
+}
+
+async function moveSticker(name: string, groupId: string): Promise<void> {
+  try {
+    await invoke("v1_set_sticker_group", { name, groupId });
+    stickerGroupCache.set(name, groupId);
+    emojiNotice = t("表情已移动。");
+  } catch (error) {
+    emojiNotice = displayError(error);
+  }
+  refreshStickerPanels();
+}
+
+function askStickerGroupName(): Promise<string | null> {
+  if (lockState.locked) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "close-dialog-backdrop";
+    backdrop.innerHTML = `<section class="close-dialog" role="dialog" aria-modal="true" aria-labelledby="sticker-group-title">
+      <h2 id="sticker-group-title">${t("新建表情分组")}</h2><p>${t("给分组起一个名字，最多 24 个字符。")}</p>
+      <input id="sticker-group-input" type="text" maxlength="24" aria-label="${t("分组名称")}" style="width:100%;margin-top:14px">
+      <p id="sticker-group-error" role="alert"></p><div class="close-dialog-actions"><button class="outline" data-cancel>${t("取消")}</button><button class="outline" data-submit>${t("创建")}</button></div></section>`;
+    document.body.append(backdrop);
+    const input = backdrop.querySelector<HTMLInputElement>("#sticker-group-input")!;
+    const close = (value: string | null): void => {
+      document.removeEventListener("qbird:lock", onLock);
+      backdrop.remove();
+      resolve(value);
+    };
+    const onLock = (): void => close(null);
+    document.addEventListener("qbird:lock", onLock);
+    backdrop.querySelector<HTMLButtonElement>("[data-cancel]")!.onclick = () => close(null);
+    const submit = (): void => {
+      const value = input.value.trim();
+      if (!value || value.length > 24) {
+        backdrop.querySelector<HTMLElement>("#sticker-group-error")!.textContent = t("请输入有效的分组名称。");
+        return;
+      }
+      close(value);
+    };
+    backdrop.querySelector<HTMLButtonElement>("[data-submit]")!.onclick = submit;
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") submit();
+      if (event.key === "Escape") close(null);
+    });
+    input.focus();
+  });
+}
+
+async function createStickerGroup(): Promise<void> {
+  const name = await askStickerGroupName();
+  if (!name) return;
+  try {
+    const group = await invoke<StickerGroup>("v1_create_sticker_group", { name });
+    stickerGroups = await invoke<StickerGroup[]>("v1_sticker_groups");
+    stickerGroup = group.id;
+    emojiNotice = t("分组已创建。");
+  } catch (error) {
+    emojiNotice = displayError(error);
+  }
+  refreshStickerPanels(true);
+}
+
+async function removeStickerGroup(): Promise<void> {
+  if (stickerGroup === "favorites") {
+    emojiNotice = t("内置分组不能删除。");
+    refreshStickerPanels();
+    return;
+  }
+  const removed = stickerGroup;
+  try {
+    await invoke("v1_remove_sticker_group", { groupId: removed });
+    stickerGroups = await invoke<StickerGroup[]>("v1_sticker_groups");
+    stickerGroup = "favorites";
+    for (const [name, group] of stickerGroupCache) {
+      if (group === removed) stickerGroupCache.delete(name);
+    }
+    emojiNotice = t("分组已删除，表情已移回我的收藏。");
+  } catch (error) {
+    emojiNotice = displayError(error);
+  }
+  refreshStickerPanels(true);
+}
+
+async function importStickers(): Promise<void> {
+  const picked = await openFileDialog({
+    multiple: false,
+    filters: [{ name: t("表情包"), extensions: ["qstickers"] }],
+  });
+  if (!picked || typeof picked !== "string") return;
+  try {
+    const [added, skipped] = await invoke<[number, number]>("v1_import_stickers", { path: picked });
+    stickersLoaded = false;
+    stickerGroupCache.clear();
+    emojiNotice = t("已导入 {added} 个表情，跳过 {skipped} 个。", { added, skipped });
+    const panel = app.querySelector<HTMLElement>(".emoji-panel");
+    if (panel) void loadStickers(panel);
+  } catch (error) {
+    emojiNotice = displayError(error);
+  }
+  refreshStickerPanels();
+}
+
+async function exportStickers(): Promise<void> {
+  const date = new Date();
+  const stamp = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, "0")}${String(date.getDate()).padStart(2, "0")}`;
+  const target = await saveFileDialog({
+    title: t("导出表情包"),
+    defaultPath: `qbird-stickers-${stamp}.qstickers`,
+    filters: [{ name: t("表情包"), extensions: ["qstickers"] }],
+  }).catch(() => null);
+  if (!target || typeof target !== "string") return;
+  try {
+    await invoke("v1_export_stickers", { path: target });
+    emojiNotice = t("表情包已导出。");
+  } catch (error) {
+    emojiNotice = displayError(error);
+  }
+  refreshStickerPanels();
 }
 
 function paintEmojiNotices(): void {
@@ -5042,6 +5205,14 @@ async function respondToInvite(id: string, accept: boolean): Promise<void> {
 
 app.addEventListener("change", (event) => {
   const target = event.target;
+  if (target instanceof HTMLSelectElement && target.dataset.action === "switch-sticker-group") {
+    void switchStickerGroup(target.value);
+    return;
+  }
+  if (target instanceof HTMLSelectElement && target.dataset.action === "move-sticker" && target.dataset.name) {
+    void moveSticker(target.dataset.name, target.value);
+    return;
+  }
   if (target instanceof HTMLSelectElement && target.id === "app-language") {
     setLang(target.value as Lang);
     syncLangToBackend(getLang());
@@ -5392,11 +5563,23 @@ app.addEventListener("click", (event) => {
   }
   if (action?.dataset.action === "toggle-sticker-manage") {
     stickerManage = !stickerManage;
-    const panel = app.querySelector<HTMLElement>(".emoji-panel");
-    if (panel) {
-      panel.innerHTML = emojiPanelHtml();
-      void loadStickers(panel);
-    }
+    refreshStickerPanels(true);
+    return;
+  }
+  if (action?.dataset.action === "create-sticker-group") {
+    void createStickerGroup();
+    return;
+  }
+  if (action?.dataset.action === "remove-sticker-group") {
+    void removeStickerGroup();
+    return;
+  }
+  if (action?.dataset.action === "import-stickers") {
+    void importStickers();
+    return;
+  }
+  if (action?.dataset.action === "export-stickers") {
+    void exportStickers();
     return;
   }
   if (action?.dataset.action === "choose-avatar") {

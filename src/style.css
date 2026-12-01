@@ -1844,6 +1844,40 @@ body.ws-open .shell {
   padding: 4px 10px;
   font-size: 12px;
 }
+.sticker-group-select {
+  max-width: 96px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.sticker-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.sticker-tools .outline {
+  margin-top: 0;
+  padding: 4px 8px;
+  font-size: 11px;
+}
+.sticker-move {
+  position: absolute;
+  left: 0;
+  bottom: -4px;
+  width: 52px;
+  padding: 1px 2px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 10px;
+}
 .sticker-list {
   display: flex;
   flex-wrap: wrap;

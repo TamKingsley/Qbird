@@ -1559,6 +1559,50 @@ pub fn v1_remove_sticker(state: tauri::State<'_, AppState>, name: String) -> Res
     crate::stickers::remove(&state.data_dir, &name)
 }
 
+#[tauri::command]
+pub fn v1_sticker_groups(state: tauri::State<'_, AppState>) -> Result<Vec<crate::stickers::StickerGroup>, String> {
+    crate::stickers::groups(&state.data_dir)
+}
+
+#[tauri::command]
+pub fn v1_create_sticker_group(state: tauri::State<'_, AppState>, name: String) -> Result<crate::stickers::StickerGroup, String> {
+    crate::stickers::create_group(&state.data_dir, &name)
+}
+
+#[tauri::command]
+pub fn v1_remove_sticker_group(state: tauri::State<'_, AppState>, group_id: String) -> Result<(), String> {
+    crate::stickers::remove_group(&state.data_dir, &group_id)
+}
+
+#[tauri::command]
+pub fn v1_set_sticker_group(
+    state: tauri::State<'_, AppState>,
+    name: String,
+    group_id: String,
+) -> Result<(), String> {
+    crate::stickers::set_group(&state.data_dir, &name, &group_id)
+}
+
+#[tauri::command]
+pub fn v1_sticker_assignments(
+    state: tauri::State<'_, AppState>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    crate::stickers::assignments(&state.data_dir)
+}
+
+#[tauri::command]
+pub fn v1_export_stickers(state: tauri::State<'_, AppState>, path: String) -> Result<usize, String> {
+    let bytes = crate::stickers::export_bytes(&state.data_dir)?;
+    fs::write(&path, &bytes).map_err(|_| "无法写入表情包文件".to_owned())?;
+    Ok(bytes.len())
+}
+
+#[tauri::command]
+pub fn v1_import_stickers(state: tauri::State<'_, AppState>, path: String) -> Result<(usize, usize), String> {
+    let bytes = fs::read(&path).map_err(|_| "无法读取表情包文件".to_owned())?;
+    crate::stickers::import_bytes(&state.data_dir, &bytes)
+}
+
 /// Composer preferences shared by direct, group and self chats.
 #[derive(serde::Serialize)]
 pub struct ComposerSettings {
