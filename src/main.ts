@@ -158,8 +158,8 @@ let contactRequestMode: 'ask' | 'auto' = 'ask';
 let privacyNotice = '';
 type NoticeMode = 'popup' | 'tray' | 'off';
 type DmAlert = 'standard' | 'raise';
-type NoticeSettings = { mode: NoticeMode; raise_window: boolean; preview: boolean; dm_alert: DmAlert };
-let noticeSettings: NoticeSettings = { mode: 'popup', raise_window: false, preview: true, dm_alert: 'standard' };
+type NoticeSettings = { mode: NoticeMode; raise_window: boolean; preview: boolean; dm_alert: DmAlert; invite_notice: boolean };
+let noticeSettings: NoticeSettings = { mode: 'popup', raise_window: false, preview: true, dm_alert: 'standard', invite_notice: true };
 let noticeNotice = '';
 let invitesNotice = '';
 let autoJoinGroups = false;
@@ -1647,6 +1647,8 @@ function generalSettingsHtml(): string {
         <option value="raise" ${noticeSettings.dm_alert === 'raise' ? 'selected' : ''}>${t('general.noticeDmRaise')}</option>
       </select></div>
       <small>${t('general.noticeDmHint')}</small>
+      <p><label><input id="notice-invite" type="checkbox" ${noticeSettings.invite_notice ? 'checked' : ''}> ${t('general.noticeInvite')}</label></p>
+      <small>${t('general.noticeInviteHint')}</small>
       <div class="probe-row"><button class="outline" data-action="save-notice-settings">${t('general.saveNotice')}</button></div>
       <p id="notice-settings-status" role="status">${noticeNotice}</p>
       <small>浮窗只在本机显示，不上传任何内容；应用锁生效时浮窗不显示消息摘要。</small>
@@ -4108,8 +4110,9 @@ async function saveNoticeSettings(): Promise<void> {
   const raise = app.querySelector<HTMLInputElement>('#notice-raise')?.checked ?? false;
   const preview = app.querySelector<HTMLInputElement>('#notice-preview')?.checked ?? true;
   const dmAlert = (app.querySelector<HTMLSelectElement>('#notice-dm-alert')?.value || 'standard') as DmAlert;
+  const inviteNotice = app.querySelector<HTMLInputElement>('#notice-invite')?.checked ?? true;
   try {
-    noticeSettings = await invoke('v1_set_notice_settings', { mode, raiseWindow: raise, preview, dmAlert });
+    noticeSettings = await invoke('v1_set_notice_settings', { mode, raiseWindow: raise, preview, dmAlert, inviteNotice: inviteNotice });
     noticeNotice = t('status.noticeSaved');
   } catch (error) {
     noticeNotice = displayError(error);
@@ -4136,11 +4139,12 @@ async function saveContactPrivacy(): Promise<void> {
 }
 
 async function handleIncomingNotice(payload: {
-  kind: "direct" | "group";
+  kind: "direct" | "group" | "invite";
   id: string;
   preview: string;
 }): Promise<void> {
   if (noticeSettings.mode === "off") return;
+  if (payload.kind === "invite" && !noticeSettings.invite_notice) return;
   if (document.hasFocus()) return;
   // A muted conversation still counts unread badges; it just never raises a
   // popup, the taskbar or the tray. Reading the fresh list keeps the gate
@@ -4148,7 +4152,7 @@ async function handleIncomingNotice(payload: {
   const list = await invoke<Conversation[]>('v1_list_conversations').catch(() => undefined);
   const conversation = list?.find((item) => item.kind === payload.kind && item.id === payload.id);
   if (conversation?.muted) return;
-  let name = payload.kind === 'group' ? t('群消息') : t('新的消息');
+  let name = payload.kind === 'group' ? t('群消息') : payload.kind === 'invite' ? t('群聊邀请') : t('新的消息');
   if (payload.kind === 'direct') {
     const contact = contactsCache.find((item) => item.fingerprint === payload.id);
     if (contact) name = contact.remark || contact.display_name;
@@ -4182,7 +4186,13 @@ async function handleIncomingNotice(payload: {
   }
 }
 
-async function openFromNotice(payload: { kind: "direct" | "group"; id: string }): Promise<void> {
+async function openFromNotice(payload: { kind: "direct" | "group" | "invite"; id: string }): Promise<void> {
+  if (payload.kind === "invite") {
+    page = "contacts";
+    render();
+    await refreshContacts();
+    return;
+  }
   if (payload.kind === "direct") {
     const contact = contactsCache.find((item) => item.fingerprint === payload.id);
     direct.clear();
@@ -5691,13 +5701,13 @@ if (isTauri()) {
     else if (groupChat.groupId) await groupChat.stagePaths([path]);
   }).catch(() => undefined);
   // Incoming-message notices: the backend only forwards, the frontend applies settings.
-  void listen<{ kind: "direct" | "group"; id: string; preview: string }>(
+  void listen<{ kind: "direct" | "group" | "invite"; id: string; preview: string }>(
     "qbird://notice",
     (event) => {
       void handleIncomingNotice(event.payload);
     },
   ).catch(() => undefined);
-  void listen<{ kind: "direct" | "group"; id: string }>("qbird://open-chat", (event) => {
+  void listen<{ kind: "direct" | "group" | "invite"; id: string }>("qbird://open-chat", (event) => {
     void openFromNotice(event.payload);
   }).catch(() => undefined);
   void refreshNoticeState();

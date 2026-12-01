@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 31;
+const SCHEMA_VERSION: i64 = 32;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -1246,6 +1246,31 @@ impl Store {
                  ALTER TABLE group_file_transfers_v31 RENAME TO group_file_transfers;
                  CREATE INDEX IF NOT EXISTS group_file_transfers_by_peer ON group_file_transfers(peer, status);
                  PRAGMA user_version = 31;",
+            )?;
+            transaction.commit()?;
+        }
+        if version < 32 {
+            let transaction = connection.transaction()?;
+            // v30 added the 'history' control kind, but the CHECK constraint on
+            // group_control (last rebuilt in v28) never listed it, so every
+            // history handover failed at INSERT. Rebuild with the full column
+            // set, now including 'history'.
+            transaction.execute_batch(
+                "CREATE TABLE group_control_v32 (
+                    id TEXT PRIMARY KEY NOT NULL CHECK(length(id) = 32),
+                    group_id TEXT NOT NULL,
+                    target TEXT NOT NULL CHECK(length(target) = 64),
+                    kind TEXT NOT NULL CHECK(kind IN ('invite', 'members', 'remove', 'leave', 'transfer', 'dissolve', 'join', 'join_reject', 'recall', 'notice', 'role', 'history')),
+                    payload TEXT NOT NULL CHECK(length(payload) <= 65536),
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'delivered')),
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO group_control_v32(id, group_id, target, kind, payload, status, created_at)
+                    SELECT id, group_id, target, kind, payload, status, created_at FROM group_control;
+                DROP TABLE group_control;
+                ALTER TABLE group_control_v32 RENAME TO group_control;
+                CREATE INDEX IF NOT EXISTS group_control_pending ON group_control(target, status);
+                PRAGMA user_version = 32;",
             )?;
             transaction.commit()?;
         }
@@ -6615,6 +6640,67 @@ mod tests {
             statement.query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<_>>>().unwrap()
         };
         assert!(kinds.iter().any(|kind| kind == "role"), "queued controls: {:?}", kinds);
+        drop(store);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn v31_database_accepts_history_controls_after_upgrade() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("storage-tests");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("history-v31-{}-{}.sqlite", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let (group_id, owner, member);
+        {
+            let store = Store::open(&path).unwrap();
+            owner = "b".repeat(64);
+            member = "c".repeat(64);
+            store.add_candidate(&member, "Carol").unwrap();
+            store.confirm_candidate(&member).unwrap();
+            group_id = store.create_group(&owner, "Team", &[member.clone()], 1).unwrap().id;
+            store.set_contact_address(&member, "127.0.0.1:7012").unwrap();
+            // Rewind to the pre-fix schema: the v28 CHECK lists every kind but
+            // 'history', which v30 started inserting. Keep all existing rows.
+            store.connection.execute_batch(
+                "CREATE TABLE group_control_v27 (
+                    id TEXT PRIMARY KEY NOT NULL CHECK(length(id) = 32),
+                    group_id TEXT NOT NULL,
+                    target TEXT NOT NULL CHECK(length(target) = 64),
+                    kind TEXT NOT NULL CHECK(kind IN ('invite', 'members', 'remove', 'leave', 'transfer', 'dissolve', 'join', 'join_reject', 'recall', 'notice', 'role')),
+                    payload TEXT NOT NULL CHECK(length(payload) <= 65536),
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'delivered')),
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO group_control_v27(id, group_id, target, kind, payload, status, created_at)
+                    SELECT id, group_id, target, kind, payload, status, created_at FROM group_control;
+                DROP TABLE group_control;
+                ALTER TABLE group_control_v27 RENAME TO group_control;
+                CREATE INDEX IF NOT EXISTS group_control_pending ON group_control(target, status);
+                PRAGMA user_version = 31;",
+            ).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let version: i64 = store.connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        // The invite queued before the upgrade survived the table rebuild.
+        let kinds: Vec<String> = {
+            let mut statement = store.connection.prepare(
+                "SELECT kind FROM group_control WHERE status = 'pending' ORDER BY created_at",
+            ).unwrap();
+            statement.query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<_>>>().unwrap()
+        };
+        assert!(kinds.iter().any(|kind| kind == "invite"), "kept controls: {:?}", kinds);
+        // And the previously rejected kind now queues successfully.
+        assert!(store.queue_history_control(&group_id, &member, "{\"messages\":[]}", 2).unwrap());
+        let kinds: Vec<String> = {
+            let mut statement = store.connection.prepare(
+                "SELECT kind FROM group_control WHERE status = 'pending' ORDER BY created_at",
+            ).unwrap();
+            statement.query_map([], |row| row.get(0)).unwrap()
+                .collect::<Result<Vec<_>>>().unwrap()
+        };
+        assert!(kinds.iter().any(|kind| kind == "history"), "queued controls: {:?}", kinds);
         drop(store);
         let _ = fs::remove_file(path);
     }
