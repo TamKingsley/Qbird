@@ -144,8 +144,9 @@ export class DirectChat {
 
   view(): string {
     return `<section class="self-chat has-info" aria-label="${t("单聊")}">
-      <div class="chat-main">
       <header class="chat-header"><div><strong id="direct-name"></strong><span id="direct-presence" class="presence-dot" hidden></span><span id="direct-presence-text" class="presence-text"></span><small>${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
+      <div class="chat-columns">
+      <div class="chat-main">
       <div class="chat-history" id="direct-history" aria-label="${t("单聊记录")}"><button class="load-older" data-action="direct-older" hidden>${t("加载更早消息")}</button><div id="direct-messages"></div><div id="direct-offers" class="direct-offers" hidden></div></div>
       <div class="chat-compose"><div class="reply-bar" id="direct-reply-bar" hidden><span id="direct-reply-text"></span><button class="outline" data-action="direct-cancel-reply">${t("取消引用")}</button></div><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><div id="direct-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></div>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"))}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
       </div>
@@ -153,18 +154,21 @@ export class DirectChat {
         <div class="side-resizer" aria-hidden="true"></div>
         <div class="side-body">
           <section class="side-card">
-            <div class="side-card-head"><span>${t("联系人")}</span><button class="linkish" data-action="open-contact-card">${t("查看名片")}</button></div>
             <div class="direct-info-identity"><span class="av av-44" id="direct-info-avatar"></span><div><strong id="direct-info-name"></strong><small id="direct-info-presence"></small></div></div>
-            <button class="outline info-action" data-action="direct-find">${t("查找聊天内容")}</button>
+            <button class="linkish info-action-link" data-action="open-contact-card">${t("查看名片")}</button>
           </section>
           <section class="side-card">
-            <div class="side-section-head"><span>${t("联系人地址（仅连接提示）")}</span></div>
-            <div class="direct-info-address"><div class="probe-row"><input id="direct-info-address" type="text" placeholder="192.168.1.8:42853" aria-label="${t("联系人地址（仅连接提示）")}"><button class="outline" data-action="save-direct-address">${t("保存地址")}</button></div><small>${t("地址不代表身份，连接时仍核对指纹。请在发现页面启动聊天服务；离线消息与文件须双方同时在线才能补发或续传。")}</small><p id="direct-info-address-status" role="status"></p></div>
+            <button class="detail-row" data-action="direct-find"><span>${t("查找聊天内容")}</span><small class="row-chev">›</small></button>
+            <div id="direct-info-prefs"></div>
+            <button class="detail-row danger" data-action="direct-clear-history"><span>${t("清空聊天记录")}</span></button>
           </section>
-          <section class="side-card"><div class="side-section-head"><span>${t("偏好")}</span></div><div id="direct-info-prefs"></div></section>
-          <section class="side-card"><div class="side-section-head"><span>${t("操作")}</span></div><div id="direct-info-actions"></div></section>
+          <details class="side-card side-advanced">
+            <summary>${t("联系人地址（仅连接提示）")}</summary>
+            <div class="direct-info-address"><div class="probe-row"><input id="direct-info-address" type="text" placeholder="192.168.1.8:42853" aria-label="${t("联系人地址（仅连接提示）")}"><button class="outline" data-action="save-direct-address">${t("保存地址")}</button></div><small>${t("地址不代表身份，连接时仍核对指纹。请在发现页面启动聊天服务；离线消息与文件须双方同时在线才能补发或续传。")}</small><p id="direct-info-address-status" role="status"></p></div>
+          </details>
         </div>
       </aside>
+      </div>
     </section>`;
   }
 

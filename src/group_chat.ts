@@ -96,6 +96,7 @@ export class GroupChat {
   private noticeExpanded = false;
   private noticeOverflows = false;
   private memberFilter = '';
+  private memberDetailOpen = false;
   /// Multi-select picker state: the name filter and the checked fingerprints.
   private pickFilter = '';
   private picked = new Set<string>();
@@ -241,41 +242,33 @@ export class GroupChat {
 
   view(): string {
     const detail = this.sideMode === 'detail';
-    const settingsCard = detail ? `<section class="side-card group-settings" id="group-settings">
-            <div class="side-section-head"><span>${t('群设置')}</span></div>
-            <div class="settings-block">
-              <div class="side-section-head"><span>${t('群成员')}</span></div>
-              <div class="setting-actions"><button class="outline" data-action="open-group-pick">${t('邀请成员')}</button></div>
-            </div>
-            <div class="settings-block">
-              <div class="side-section-head"><span>${t('群资料')}</span></div>
-              <p class="setting-line"><span>${t('群名称')}</span><strong id="group-setting-name"></strong></p>
-              <p class="setting-line"><span>${t('群公告')}</span><button class="linkish" data-action="group-notice-edit">${t('编辑')}</button></p>
-              <p class="setting-line"><span>${t('群头像')}</span><button class="linkish" data-action="choose-group-avatar">${t('更换')}</button></p>
-              <label class="setting-line" for="group-alias"><span>${t('我的群昵称')}<small>${t('仅本机')}</small></span><input id="group-alias" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
-              <label class="setting-line" for="group-remark"><span>${t('群备注')}<small>${t('仅本机')}</small></span><input id="group-remark" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
-            </div>
-            <div class="settings-block">
-              <div class="side-section-head"><span>${t('偏好')}</span></div>
-              <p><label><input id="group-setting-muted" type="checkbox"> ${t('消息免打扰')}</label></p>
-              <p><label><input id="group-setting-pinned" type="checkbox"> ${t('置顶会话')}</label></p>
-              <p><label><input id="group-setting-names" type="checkbox"> ${t('显示成员昵称')}</label></p>
-            </div>
-            <div class="settings-block">
-              <div class="side-section-head"><span>${t('操作')}</span></div>
-              <div class="setting-actions">
-                <button class="outline" data-action="group-settings-search">${t('搜索聊天记录')}</button>
-                <button class="outline" data-action="group-settings-clear">${t('清空聊天记录')}</button>
-                <button class="outline danger" data-action="group-settings-exit">${this.isOwner ? t('解散群聊') : t('退出群聊')}</button>
-                <button class="outline" disabled>${t('群二维码')}</button>
-                <button class="outline" disabled>${t('保存到通讯录')}</button>
-              </div>
-              <small class="setting-hint">${t('即将推出')}</small>
-            </div>
+    /// Detail mode mirrors the QQ-style info panel: a member tile grid on top,
+    /// compact info rows, per-row switches, then the destructive actions. The
+    /// brief cards (notice preview + member list) are hidden while it is open.
+    const settingsCard = detail ? `<section class="side-card group-detail" id="group-settings">
+            <div class="member-grid" id="group-member-grid"></div>
+            <button class="linkish side-more" id="group-member-more" data-action="toggle-member-grid">${t('查看更多')} ▾</button>
+            <section class="side-card member-detail" id="group-member-detail" hidden>
+              <div class="side-card-head"><span>${t('群成员')}</span><b class="side-count" id="group-member-count"></b></div>
+              <input class="side-search" id="group-member-filter" type="search" maxlength="64" placeholder="${t('搜索成员')}" aria-label="${t('搜索成员')}" value="${escapeHtml(this.memberFilter)}">
+              <div class="group-members" id="group-members"></div>
+            </section>
+            <p class="detail-line"><span>${t('群名称')}</span><strong id="group-setting-name"></strong></p>
+            <p class="detail-line"><span>${t('群公告')}</span><button class="linkish" data-action="group-notice-edit">${t('编辑')}</button></p>
+            <p class="detail-line"><span>${t('群头像')}</span><button class="linkish" data-action="choose-group-avatar">${t('更换')}</button></p>
+            <label class="detail-line" for="group-alias"><span>${t('我的群昵称')}<small>${t('仅本机')}</small></span><input id="group-alias" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
+            <label class="detail-line" for="group-remark"><span>${t('群备注')}<small>${t('仅本机')}</small></span><input id="group-remark" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
+            <label class="detail-row" for="group-setting-names"><span>${t('显示成员昵称')}</span><input id="group-setting-names" type="checkbox" class="qq-switch"></label>
+            <label class="detail-row" for="group-setting-muted"><span>${t('消息免打扰')}</span><input id="group-setting-muted" type="checkbox" class="qq-switch"></label>
+            <label class="detail-row" for="group-setting-pinned"><span>${t('置顶会话')}</span><input id="group-setting-pinned" type="checkbox" class="qq-switch"></label>
+            <button class="detail-row" data-action="group-settings-search"><span>${t('查找聊天内容')}</span><small class="row-chev">›</small></button>
+            <button class="detail-row danger" data-action="group-settings-clear"><span>${t('清空聊天记录')}</span></button>
+            <button class="detail-row danger" data-action="group-settings-exit"><span>${this.isOwner ? t('解散群聊') : t('退出群聊')}</span></button>
           </section>` : '';
     return `<section class="self-chat has-info" aria-label="${t('群聊')}">
-      <div class="chat-main">
       <header class="chat-header"><div class="chat-identity"><span class="chat-avatar" id="group-avatar">${t('群')}</span><div><strong id="group-name"></strong><small id="group-subtitle">${t('群聊')}</small></div></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="group" aria-label="${t('会话菜单')}" title="${t('会话菜单')}">⋯</button></div></header>
+      <div class="chat-columns">
+      <div class="chat-main">
       <div class="group-notice-editor" id="group-notice-editor" hidden><label for="group-notice-input">${t('群公告')}</label><textarea id="group-notice-input" rows="4" maxlength="2048" placeholder="${t('写下群公告，所有成员都会看到')}"></textarea><p id="group-notice-status" role="status"></p><div class="notice-actions"><button class="outline" data-action="group-notice-save">${t('保存')}</button><button class="outline danger" data-action="group-notice-clear">${t('清除公告')}</button><button class="outline" data-action="group-notice-close">${t('关闭')}</button></div></div>
       <div class="chat-history" id="group-history" aria-label="${t('群聊记录')}"><div class="group-sync-banner" id="group-sync-banner" hidden></div><button class="load-older" data-action="group-older" hidden>${t('加载更早消息')}</button><div id="group-offers" class="direct-offers" hidden></div><div id="group-messages"></div></div>
       <p class="readonly-note" id="group-readonly-note" ${this.readOnly ? '' : 'hidden'}>${this.dissolved ? t('这个群已解散（无效群），只能查看历史记录；记录会一直保留，除非主动删除。') : t('你已退出这个群，只能查看历史记录；记录会一直保留，除非主动删除。')}</p>
@@ -294,7 +287,7 @@ export class GroupChat {
         <button class="side-handle" data-action="toggle-group-side" aria-label="${t('收起群信息')}" title="${t('收起群信息')}">‹</button>
         <div class="side-resizer" aria-hidden="true"></div>
         <div class="side-body">
-          <section class="side-card">
+          ${detail ? '' : `<section class="side-card">
             <div class="side-card-head"><span>${t('群公告')}</span><button class="linkish" data-action="group-notice-edit" hidden>${t('编辑')}</button></div>
             <p class="side-notice" id="group-notice-text"></p>
             <button class="linkish side-more" id="group-notice-more" data-action="toggle-notice-more" hidden></button>
@@ -303,10 +296,11 @@ export class GroupChat {
             <div class="side-card-head"><span>${t('群成员')}</span><b class="side-count" id="group-member-count"></b></div>
             <input class="side-search" id="group-member-filter" type="search" maxlength="64" placeholder="${t('搜索成员')}" aria-label="${t('搜索成员')}" value="${escapeHtml(this.memberFilter)}">
             <div class="group-members" id="group-members"></div>
-          </section>
+          </section>`}
           ${settingsCard}
         </div>
       </aside>
+      </div>
       <div class="side-edge-zone" aria-hidden="true"><button class="side-float" data-action="toggle-group-side" aria-label="${t('展开群信息')}" title="${t('展开群信息')}">‹</button></div>
     </section>`;
   }
@@ -1032,6 +1026,17 @@ export class GroupChat {
     this.paintNotice();
   }
 
+  /// QQ-style "查看更多" under the member tile grid: reveals the full member
+  /// list (with its filter box) inline instead of navigating elsewhere.
+  toggleMemberDetail(): void {
+    this.memberDetailOpen = !this.memberDetailOpen;
+    const detail = this.root.querySelector<HTMLElement>('#group-member-detail');
+    if (detail) detail.hidden = !this.memberDetailOpen;
+    const more = this.root.querySelector<HTMLElement>('#group-member-more');
+    if (more) more.textContent = this.memberDetailOpen ? `${t('收起')} ▴` : `${t('查看更多')} ▾`;
+    if (detail) this.paintMembers();
+  }
+
   get sideVisible(): boolean { return this.sideOpen; }
 
   /// `isOwner` is resolved from the member list, so the header menu needs a
@@ -1402,10 +1407,11 @@ export class GroupChat {
   /// The sidebar card is the only member list now: avatar, name, owner badge and
   /// a head count, filtered locally by display name.
   private paintMembers(): void {
-    const box = this.root.querySelector<HTMLElement>('#group-members');
     const count = this.root.querySelector<HTMLElement>('#group-member-count');
     const active = this.members.filter(member => member.active);
     if (count) count.textContent = `${active.length}/${MAX_GROUP_MEMBERS}`;
+    this.paintMemberGrid(active);
+    const box = this.root.querySelector<HTMLElement>('#group-members');
     if (!box) return;
     box.replaceChildren();
     const query = this.memberFilter.trim().toLowerCase();
@@ -1467,6 +1473,40 @@ export class GroupChat {
       danger.className = 'outline danger side-dissolve'; danger.textContent = t('解散群聊');
       danger.dataset.action = 'group-dissolve';
       box.append(danger);
+    }
+  }
+
+  /// QQ-style member tile grid at the top of the detail panel: avatars in a
+  /// 4-column grid, a trailing ＋ tile for inviting, capped so "查看更多"
+  /// reveals the full searchable list instead of scrolling forever.
+  private paintMemberGrid(active: GroupMember[]): void {
+    const grid = this.root.querySelector<HTMLElement>('#group-member-grid');
+    if (!grid) return;
+    const shown = active.slice(0, 15);
+    grid.replaceChildren();
+    for (const member of shown) {
+      const tile = document.createElement('div');
+      tile.className = 'member-tile';
+      const avatar = messageAvatar(member.member, member.display_name);
+      avatar.classList.add('member-tile-avatar');
+      const name = document.createElement('small');
+      name.textContent = member.display_name;
+      name.title = member.display_name;
+      tile.append(avatar, name);
+      grid.append(tile);
+    }
+    if (this.canManage) {
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'member-tile member-add';
+      add.dataset.action = 'open-group-pick';
+      add.setAttribute('aria-label', t('邀请成员'));
+      const plus = document.createElement('b');
+      plus.textContent = '＋';
+      const label = document.createElement('small');
+      label.textContent = t('添加');
+      add.append(plus, label);
+      grid.append(add);
     }
   }
 

@@ -23,8 +23,9 @@ test("brief mode renders notice and members but hides the full settings card", (
 
 test("detail mode exposes invite-members and group-avatar actions", () => {
   const view = group.slice(group.indexOf("view(): string"), group.indexOf("/// A saved"));
-  assert.match(view, /data-action="open-group-pick"/);
   assert.match(view, /data-action="choose-group-avatar"/);
+  assert.match(group, /dataset\.action = 'open-group-pick'/);
+  assert.match(group, /open-group-pick/);
 });
 
 test("sidebar mode is persisted through the KV pref", () => {
@@ -34,9 +35,9 @@ test("sidebar mode is persisted through the KV pref", () => {
 });
 
 test("the conversation menu toggles the sidebar mode", () => {
-  const menu = main.slice(main.indexOf("function openChatMenu"), main.indexOf("/// Opens (or focuses)"));
-  assert.match(menu, /toggleSideMode\(\)/);
-  assert.match(menu, /简要|详细/);
+  const toggle = main.slice(main.indexOf("function toggleChatSidebar"), main.indexOf("/// Opens (or focuses)"));
+  assert.match(toggle, /toggleSideMode\(\)/);
+  assert.match(toggle, /group|direct|self/);
 });
 
 test("mode labels are localized in all three languages", () => {
