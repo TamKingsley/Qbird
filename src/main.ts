@@ -158,8 +158,8 @@ let contactRequestMode: 'ask' | 'auto' = 'ask';
 let privacyNotice = '';
 type NoticeMode = 'popup' | 'tray' | 'off';
 type DmAlert = 'standard' | 'raise';
-type NoticeSettings = { mode: NoticeMode; raise_window: boolean; preview: boolean; dm_alert: DmAlert };
-let noticeSettings: NoticeSettings = { mode: 'popup', raise_window: false, preview: true, dm_alert: 'standard' };
+type NoticeSettings = { mode: NoticeMode; raise_window: boolean; preview: boolean; dm_alert: DmAlert; invite_notice: boolean };
+let noticeSettings: NoticeSettings = { mode: 'popup', raise_window: false, preview: true, dm_alert: 'standard', invite_notice: true };
 let noticeNotice = '';
 let invitesNotice = '';
 let autoJoinGroups = false;
@@ -426,7 +426,6 @@ let searchBusy = false;
 let searchError = "";
 let searchSeq = 0;
 let searchTimer: number | null = null;
-let searchScopeKey = "all";
 let searchOffset = 0;
 let searchHasMore = false;
 const searchPageSize = 100;
@@ -705,10 +704,12 @@ async function hideConversation(conversation: Conversation, label: string): Prom
 function openChatMenu(button: HTMLElement, event: MouseEvent): void {
   const kind = button.dataset.kind as "self" | "direct" | "group";
   const items: ContextItem[] = [
-    { label: t('聊天记录'), run: () => { void openRecordsWindow(kind); } },
+    // Find content always opens the standalone records window; the sidebars no
+    // longer embed a second, competing search surface.
+    { label: t('查找聊天内容'), run: () => { void openRecordsWindow(kind); } },
     ...(kind === 'group' ? [
+      { label: groupChat.sideMode === 'brief' ? t('详细信息') : t('简要信息'), run: () => { groupChat.toggleSideMode(); } },
       { label: t('群设置'), run: () => { groupChat.openSettings(); } },
-      { label: t('搜索聊天记录'), run: () => { groupChat.toggleSearch(); } },
       { label: t('群公告'), run: () => { groupChat.toggleNoticeEditor(); } },
       { label: groupChat.sideVisible ? t('隐藏群信息') : t('显示群信息'), run: () => { groupChat.toggleSide(); } },
       ...(groupChat.isGroupOwner ? [
@@ -716,6 +717,12 @@ function openChatMenu(button: HTMLElement, event: MouseEvent): void {
         { label: t('移除群头像'), run: () => { void clearGroupAvatar(); } },
       ] : []),
       { label: groupChat.isGroupOwner ? t('解散群聊') : t('退出群聊'), danger: true, run: () => { void groupChat.leave(); } },
+    ] : kind === 'direct' ? [
+      { label: t('查看名片'), run: () => { app.querySelector<HTMLElement>('[data-action="open-contact-card"]')?.click(); } },
+      { label: t('消息免打扰'), run: () => { app.querySelector<HTMLElement>('#direct-info-muted')?.click(); } },
+      { label: t('置顶会话'), run: () => { app.querySelector<HTMLElement>('#direct-info-pinned')?.click(); } },
+      { label: direct.infoVisible ? t('隐藏联系人信息') : t('显示联系人信息'), run: () => { direct.toggleInfo(); } },
+      { label: t('清空聊天记录'), danger: true, run: () => { void direct.clearHistory(); } },
     ] : []),
     { label: t('不显示此会话'), danger: true, run: () => {
       if (kind === 'direct') void direct.hide();
@@ -764,9 +771,11 @@ async function refreshConversations(): Promise<void> {
     if (!list.isConnected) return;
     list.replaceChildren();
     if (!conversations.length) {
-      list.textContent = t("暂无会话");
+      paintConversationInvites(list);
+      if (!list.children.length) list.textContent = t("暂无会话");
       return;
     }
+    paintConversationInvites(list);
     // Whatever is on screen counts as read; the backend counter is the source of truth.
     if (direct.peer) {
       const active = conversations.find(
@@ -1659,6 +1668,8 @@ function generalSettingsHtml(): string {
         <option value="raise" ${noticeSettings.dm_alert === 'raise' ? 'selected' : ''}>${t('general.noticeDmRaise')}</option>
       </select></div>
       <small>${t('general.noticeDmHint')}</small>
+      <p><label><input id="notice-invite" type="checkbox" ${noticeSettings.invite_notice ? 'checked' : ''}> ${t('general.noticeInvite')}</label></p>
+      <small>${t('general.noticeInviteHint')}</small>
       <div class="probe-row"><button class="outline" data-action="save-notice-settings">${t('general.saveNotice')}</button></div>
       <p id="notice-settings-status" role="status">${noticeNotice}</p>
       <small>浮窗只在本机显示，不上传任何内容；应用锁生效时浮窗不显示消息摘要。</small>
@@ -3895,6 +3906,7 @@ async function refreshContacts(): Promise<void> {
     leftGroups = left;
     groupInvites = invites;
     autoJoinGroups = groupSettings.auto_join;
+    paintNavBadge();
     const status = app.querySelector<HTMLElement>("#contacts-status");
     if (status) {
       const verified = contactsCache.filter((contact) => contact.trust_state === "verified").length;
@@ -3928,6 +3940,7 @@ async function refreshGroupInvites(): Promise<void> {
     if (JSON.stringify(invites) !== JSON.stringify(groupInvites)) {
       groupInvites = invites;
       paintGroupInvitations();
+      paintNavBadge();
     }
   } catch {
     /* keep the last list on a transient read failure */
@@ -4120,8 +4133,9 @@ async function saveNoticeSettings(): Promise<void> {
   const raise = app.querySelector<HTMLInputElement>('#notice-raise')?.checked ?? false;
   const preview = app.querySelector<HTMLInputElement>('#notice-preview')?.checked ?? true;
   const dmAlert = (app.querySelector<HTMLSelectElement>('#notice-dm-alert')?.value || 'standard') as DmAlert;
+  const inviteNotice = app.querySelector<HTMLInputElement>('#notice-invite')?.checked ?? true;
   try {
-    noticeSettings = await invoke('v1_set_notice_settings', { mode, raiseWindow: raise, preview, dmAlert });
+    noticeSettings = await invoke('v1_set_notice_settings', { mode, raiseWindow: raise, preview, dmAlert, inviteNotice: inviteNotice });
     noticeNotice = t('status.noticeSaved');
   } catch (error) {
     noticeNotice = displayError(error);
@@ -4148,11 +4162,12 @@ async function saveContactPrivacy(): Promise<void> {
 }
 
 async function handleIncomingNotice(payload: {
-  kind: "direct" | "group";
+  kind: "direct" | "group" | "invite";
   id: string;
   preview: string;
 }): Promise<void> {
   if (noticeSettings.mode === "off") return;
+  if (payload.kind === "invite" && !noticeSettings.invite_notice) return;
   if (document.hasFocus()) return;
   // A muted conversation still counts unread badges; it just never raises a
   // popup, the taskbar or the tray. Reading the fresh list keeps the gate
@@ -4160,7 +4175,7 @@ async function handleIncomingNotice(payload: {
   const list = await invoke<Conversation[]>('v1_list_conversations').catch(() => undefined);
   const conversation = list?.find((item) => item.kind === payload.kind && item.id === payload.id);
   if (conversation?.muted) return;
-  let name = payload.kind === 'group' ? t('群消息') : t('新的消息');
+  let name = payload.kind === 'group' ? t('群消息') : payload.kind === 'invite' ? t('群聊邀请') : t('新的消息');
   if (payload.kind === 'direct') {
     const contact = contactsCache.find((item) => item.fingerprint === payload.id);
     if (contact) name = contact.remark || contact.display_name;
@@ -4194,7 +4209,13 @@ async function handleIncomingNotice(payload: {
   }
 }
 
-async function openFromNotice(payload: { kind: "direct" | "group"; id: string }): Promise<void> {
+async function openFromNotice(payload: { kind: "direct" | "group" | "invite"; id: string }): Promise<void> {
+  if (payload.kind === "invite") {
+    page = "contacts";
+    render();
+    await refreshContacts();
+    return;
+  }
   if (payload.kind === "direct") {
     const contact = contactsCache.find((item) => item.fingerprint === payload.id);
     direct.clear();
@@ -4239,6 +4260,26 @@ function paintLeftGroups(): void {
     item.append(info, button);
     list.append(item);
   }
+}
+
+/// Red count badge on the messages nav icon: pending group invitations.
+function paintNavBadge(): void {
+  const nav = app.querySelector<HTMLButtonElement>('button[data-page="messages"]');
+  if (!nav) return;
+  const existing = nav.querySelector<HTMLElement>(".nav-badge");
+  const count = groupInvites.length;
+  if (!count) {
+    existing?.remove();
+    return;
+  }
+  if (existing) {
+    existing.textContent = count > 99 ? "99+" : String(count);
+    return;
+  }
+  const badge = document.createElement("span");
+  badge.className = "nav-badge";
+  badge.textContent = count > 99 ? "99+" : String(count);
+  nav.append(badge);
 }
 
 function paintGroupInvitations(): void {
@@ -4417,7 +4458,7 @@ function render(): void {
       <aside class="sidebar">
         <div class="team"><span class="team-mark">${teamLogoUrl ? `<img class="team-logo" src="${escapeText(teamLogoUrl)}" alt="${escapeText(t("团队 Logo"))}">` : icon("spark")}</span><div><strong>${team.name ? escapeText(team.name) : "Qbird"}</strong><small>LOCAL NETWORK MESSENGER</small></div></div>
         <div class="side-heading"><div><span class="eyebrow">${current.eyebrow}</span><h1>${current.title()}</h1></div></div>
-        ${page === "settings" || page === "about" ? `<div class="settings-links">${SETTINGS_TABS.map((tab) => `<button data-settings-tab="${tab.id}" class="${page === "settings" && settingsTab === tab.id ? "selected" : ""}">${tab.label()}</button>`).join("")}<button data-page="about" class="${page === "about" ? "selected" : ""}">${t("menu.about")}</button></div>` : page === "messages" ? `<div class="side-search"><input id="global-search" type="search" maxlength="200" placeholder="${t("side.searchAll")}" aria-label="${t("side.searchAll")}" value="${searchQuery.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"><select id="search-conversation" aria-label="${t("搜索范围")}">${searchScopeOptionsHtml()}</select></div><div id="search-results" class="search-hits" hidden></div><div id="conversation-list" class="conversation-list">${t("side.reading")}</div>` : page === "contacts" ? contactSidebarView() : `<div class="side-empty">${t("side.empty")}</div>`}
+        ${page === "settings" || page === "about" ? `<div class="settings-links">${SETTINGS_TABS.map((tab) => `<button data-settings-tab="${tab.id}" class="${page === "settings" && settingsTab === tab.id ? "selected" : ""}">${tab.label()}</button>`).join("")}<button data-page="about" class="${page === "about" ? "selected" : ""}">${t("menu.about")}</button></div>` : page === "messages" ? `<div class="side-search"><input id="global-search" type="search" maxlength="200" placeholder="${t("side.searchAll")}" aria-label="${t("side.searchAll")}" value="${searchQuery.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"><button data-page="contacts" class="side-add" aria-label="${t("发起聊天")}" title="${t("发起聊天")}">＋</button></div><div id="search-results" class="search-hits" hidden></div><div id="conversation-list" class="conversation-list">${t("side.reading")}</div>` : page === "contacts" ? contactSidebarView() : `<div class="side-empty">${t("side.empty")}</div>`}
         <div class="side-foot"><span class="dot"></span>${t("side.localDesktop")}</div>
       </aside>
       <main class="workspace">
@@ -4445,6 +4486,7 @@ function render(): void {
   }
   applyComposerSettings();
   applyEmojiUI();
+  paintNavBadge();
 }
 
 function paintDiscovery(): void {
@@ -4662,18 +4704,6 @@ async function saveLockIdle(): Promise<void> {
   }
 }
 
-function searchScopeOptionsHtml(): string {
-  const options = exportTargets
-    .map((item) => {
-      const key = `${item.kind}|${item.target}`;
-      const kindLabel =
-        item.kind === "self" ? t("自聊") : item.kind === "direct" ? t("单聊") : t("群聊");
-      return `<option value="${escapeText(key)}" ${searchScopeKey === key ? "selected" : ""}>${escapeText(kindLabel)} · ${escapeText(item.name)}</option>`;
-    })
-    .join("");
-  return `<option value="all" ${searchScopeKey === "all" ? "selected" : ""}>${t("全部会话")}</option>${options}`;
-}
-
 function scheduleSearch(): void {
   searchOffset = 0;
   searchHasMore = false;
@@ -4699,8 +4729,7 @@ async function runSearch(): Promise<void> {
   searchBusy = true;
   searchError = "";
   paintSearchList();
-  const [conversationKind, conversationId] =
-    searchScopeKey === "all" ? [null, null] : searchScopeKey.split("|");
+  const [conversationKind, conversationId] = [null, null];
   try {
     const hits = await invoke<SearchHit[]>("v1_search_all", {
       query,
@@ -4724,6 +4753,35 @@ async function runSearch(): Promise<void> {
       searchBusy = false;
       paintSearchList();
     }
+  }
+}
+
+/// Reminder cards pinned at the top of the conversation list for pending
+/// group invitations; the invitee must accept before joining (default mode).
+function paintConversationInvites(list: HTMLElement): void {
+  if (!isTauri() || demoMode) return;
+  for (const invite of groupInvites) {
+    const card = document.createElement("div");
+    card.className = "conversation-invite";
+    const title = document.createElement("strong");
+    title.textContent = t("群聊邀请");
+    const text = document.createElement("p");
+    text.textContent = `${invite.owner_name || t("群主")} ${t("邀请你加入")}「${invite.name}」 · ${invite.member_count} ${t("位成员")}`;
+    const actions = document.createElement("div");
+    actions.className = "conversation-invite-actions";
+    const accept = document.createElement("button");
+    accept.className = "outline invite-accept";
+    accept.textContent = t("同意");
+    accept.dataset.action = "accept-invite";
+    accept.dataset.id = invite.id;
+    const decline = document.createElement("button");
+    decline.className = "outline invite-decline";
+    decline.textContent = t("拒绝");
+    decline.dataset.action = "decline-invite";
+    decline.dataset.id = invite.id;
+    actions.append(accept, decline);
+    card.append(title, text, actions);
+    list.append(card);
   }
 }
 
@@ -4983,14 +5041,11 @@ app.addEventListener("input", (event) => {
     return;
   }
   if (!(target instanceof HTMLInputElement)) return;
-  if (target.id === 'direct-address') { direct.addressDraft(target.value); return; }
+  if (target.id === 'direct-info-address') { direct.addressDraft(target.value); return; }
   if (target.id === 'probe-port') probePort = target.value;
   if (target.id === 'scan-cidr') scanCidr = target.value;
   if (target.id === 'scan-block') scanBlacklistDraft = target.value;
   if (target.id === 'probe-address') { manualAddress = target.value; remoteFingerprint = ''; observedAddress = ''; paintDiscovery(); }
-  if (target.id === 'group-search-query') { groupChat.searchDraft('query', target.value); return; }
-  if (target.id === 'group-search-member') { groupChat.searchDraft('member', target.value); return; }
-  if (target.id === 'group-search-category') { groupChat.searchDraft('category', target.value); return; }
   if (target.id === 'backup-password') { backupPassword = target.value; return; }
   if (target.id === 'ua-password') { uaPassword = target.value; return; }
   if (target.id === 'contact-search') { contactQuery = target.value; void refreshContacts(); return; }
@@ -5050,6 +5105,8 @@ async function respondToInvite(id: string, accept: boolean): Promise<void> {
     invitesNotice = displayError(error);
   }
   paintGroupInvitations();
+  paintNavBadge();
+  void refreshConversations();
 }
 
 app.addEventListener("change", (event) => {
@@ -5058,11 +5115,6 @@ app.addEventListener("change", (event) => {
     setLang(target.value as Lang);
     syncLangToBackend(getLang());
     render();
-    return;
-  }
-  if (target instanceof HTMLSelectElement && target.id === "search-conversation") {
-    searchScopeKey = target.value;
-    scheduleSearch();
     return;
   }
   if (target instanceof HTMLInputElement && target.dataset.exportTarget) {
@@ -5138,8 +5190,6 @@ app.addEventListener("change", (event) => {
     return;
   }
   if (!(target instanceof HTMLSelectElement)) return;
-  if (target.id === "group-search-member") groupChat.searchDraft("member", target.value);
-  if (target.id === "group-search-category") groupChat.searchDraft("category", target.value);
 });
 app.addEventListener("click", (event) => {
   const target = event.target;
@@ -5197,14 +5247,23 @@ app.addEventListener("click", (event) => {
     workspace.openUrl(action.dataset.url);
     return;
   }
+  if (action?.dataset.action === 'group-send') { void groupChat.send(); return; }
+  if (action?.dataset.action === 'group-image') { void groupChat.pick('image'); return; }
+  if (action?.dataset.action === 'direct-screenshot' || action?.dataset.action === 'group-screenshot') { void takeScreenshot(); return; }
+  if (action?.dataset.action === 'group-file') { void groupChat.pick('file'); return; }
+  if (action?.dataset.action === 'group-reveal-file' && action.dataset.id) {
+    void invoke('v1_reveal_group_attachment', { groupId: groupChat.groupId, messageId: action.dataset.id })
+      .catch((error) => { groupChat.notify(displayError(error)); });
+    return;
+  }
   if (action?.dataset.action === 'direct-send') { void direct.send(); return; }
   if (action?.dataset.action === 'direct-reply' && action.dataset.id) { direct.quote(action.dataset.id); return; }
   if (action?.dataset.action === 'direct-cancel-reply') { direct.cancelQuote(); return; }
   if (action?.dataset.action === 'direct-jump' && action.dataset.id) { void direct.jumpTo(action.dataset.id); return; }
   if (action?.dataset.action === 'toggle-direct-info') { direct.toggleInfo(); return; }
-  if (action?.dataset.action === 'direct-find') { direct.toggleFind(); return; }
-  if (action?.dataset.action === 'direct-search-run') { void direct.runSearch(); return; }
+  if (action?.dataset.action === 'direct-find') { void openRecordsWindow('direct', direct.peer); return; }
   if (action?.dataset.action === 'direct-clear-history') { void direct.clearHistory(); return; }
+  if (action?.dataset.action === 'save-direct-address') { void direct.saveAddress(); return; }
   if (action?.dataset.action === 'open-contact-card') {
     const peer = direct.peer;
     if (!peer) return;
@@ -5464,9 +5523,12 @@ app.addEventListener("click", (event) => {
       void groupChat.saveNotice("");
     return;
   }
+  if (action?.dataset.action === 'open-group-pick') { groupChat.openPickModal(); return; }
+  if (action?.dataset.action === 'close-group-pick') { groupChat.closePickModal(); return; }
   if (action?.dataset.action === 'add-group-members') { void groupChat.addMembers(); return; }
+  if (action?.dataset.action === 'choose-group-avatar') { void chooseGroupAvatar(); return; }
   if (action?.dataset.action === 'dismiss-sync-banner') { void groupChat.dismissSyncBanner(); return; }
-  if (action?.dataset.action === 'group-settings-search') { groupChat.toggleSearch(); return; }
+  if (action?.dataset.action === 'group-settings-search') { void openRecordsWindow('group', groupChat.groupId); return; }
   if (action?.dataset.action === 'group-settings-clear') { void groupChat.clearHistory(); return; }
   if (action?.dataset.action === 'group-settings-exit') { void groupChat.leave(); return; }
   if (action?.dataset.action === 'remove-group-member' && action.dataset.member) { void groupChat.removeMember(action.dataset.member); return; }
@@ -5515,8 +5577,6 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'select-outbound' && remoteFingerprint) { selectFingerprint(remoteFingerprint); return; }
   if (action?.dataset.action === 'select-inbound' && action.dataset.fingerprint) { selectFingerprint(action.dataset.fingerprint); return; }
   if (action?.dataset.action === 'confirm-contact') { void confirmContact(); return; }
-  if (action?.dataset.action === 'group-search-close') { groupChat.closeSearch(); return; }
-  if (action?.dataset.action === 'group-search-run') { void groupChat.runSearch(); return; }
   if (action?.dataset.action === 'group-reply' && action.dataset.id) { void groupChat.quote(action.dataset.id); return; }
   if (action?.dataset.action === 'group-cancel-reply') { groupChat.cancelQuote(); return; }
   if (action?.dataset.action === 'group-jump' && action.dataset.id) { void groupChat.jumpTo(action.dataset.id); return; }
@@ -5669,8 +5729,8 @@ window.setInterval(() => {
     if (groupChat.groupId) void groupChat.load();
   }
   void refreshContactRequests();
+  void refreshGroupInvites();
   if (page === "contacts") {
-    void refreshGroupInvites();
     void refreshContacts();
     void refreshDissolvedGroups();
   }
@@ -5703,13 +5763,13 @@ if (isTauri()) {
     else if (groupChat.groupId) await groupChat.stagePaths([path]);
   }).catch(() => undefined);
   // Incoming-message notices: the backend only forwards, the frontend applies settings.
-  void listen<{ kind: "direct" | "group"; id: string; preview: string }>(
+  void listen<{ kind: "direct" | "group" | "invite"; id: string; preview: string }>(
     "qbird://notice",
     (event) => {
       void handleIncomingNotice(event.payload);
     },
   ).catch(() => undefined);
-  void listen<{ kind: "direct" | "group"; id: string }>("qbird://open-chat", (event) => {
+  void listen<{ kind: "direct" | "group" | "invite"; id: string }>("qbird://open-chat", (event) => {
     void openFromNotice(event.payload);
   }).catch(() => undefined);
   void refreshNoticeState();
