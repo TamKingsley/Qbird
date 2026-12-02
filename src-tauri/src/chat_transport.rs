@@ -1030,6 +1030,21 @@ pub fn send_one(identity: &Identity, store: &Mutex<Store>, peer: &str, address: 
     if message.kind == "file" { send_file(identity, store, peer, address, &message) } else { send_text(identity, store, peer, address, &message) }
 }
 
+/// Proactively announce the current profile nickname to one contact. Used
+/// right after a rename so the peer's contact list updates without waiting
+/// for the next message; offline peers simply fail here and catch up via the
+/// post-ack announcement on a future delivery.
+pub fn announce_profile_now(identity: &Identity, store: &Mutex<Store>, peer: &str, address: SocketAddr) -> ChatResult<()> {
+    if address.port() == 0 || !crate::address::is_unicast(address.ip()) { return Err(invalid("invalid address").into()); }
+    let nickname = store.lock().map_err(|_| invalid("store unavailable"))?.get_profile()?.nickname;
+    if nickname.trim().is_empty() { return Ok(()); }
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
+    let announce = Payload::ProfileName { name: nickname };
+    gate.outbound(&announce)?;
+    protocol::write_frame(&mut stream, &announce)?;
+    Ok(())
+}
+
 fn connect(identity: &Identity, peer: &str, address: SocketAddr) -> ChatResult<(StreamOwned<ClientConnection, DeadlineStream>, ReadyGate)> {
     let config = Arc::new(tls::client_config(identity, peer.to_owned())?);
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;

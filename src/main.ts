@@ -11,7 +11,7 @@ import { version as appVersion } from '../package.json';
 import { DirectChat } from './direct_chat';
 import { GroupChat } from './group_chat';
 import { confirmGroupExit, groupExitCommand } from './group_exit';
-import { groupedMessage, messageAvatar } from './message_avatar';
+import { groupedMessage, messageAvatar, invalidatePeerAvatar } from './message_avatar';
 import { composerTools, toolIcon } from './ui_icons';
 import { caretTextBefore, editorText } from './mixed_content';
 import { showClosePrompt } from './close_prompt';
@@ -713,6 +713,14 @@ function toggleChatSidebar(button: HTMLElement): void {
   else toggleSelfSide();
 }
 
+/// The sidebar ＋ opens the QQ-style quick actions instead of jumping pages.
+function openSideAddMenu(button: HTMLElement, event: MouseEvent): void {
+  showContextMenu(event, [
+    { label: t("发起群聊"), run: () => openCreateGroupModal() },
+    { label: t("添加朋友"), run: () => openAddFriendModal() },
+  ]);
+}
+
 /// Opens (or focuses) the standalone chat-records window for the open conversation.
 async function openRecordsWindow(
   kind: "self" | "direct" | "group",
@@ -748,6 +756,18 @@ async function refreshConversations(): Promise<void> {
           invoke<Group[]>("v1_list_groups"),
         ]);
     groups = groupList;
+    // A peer-side rename (announced via ProfileName) lands in the contacts
+    // table; keep the open chat header and avatar in step with it.
+    if (direct.peer) {
+      const current = contacts.find((item) => item.fingerprint === direct.peer);
+      if (current) {
+        const name = current.remark || current.display_name;
+        if (name && name !== direct.displayName()) {
+          direct.setContactName(name);
+          invalidatePeerAvatar(direct.peer);
+        }
+      }
+    }
     if (!list.isConnected) return;
     list.replaceChildren();
     if (!conversations.length) {
@@ -4439,6 +4459,254 @@ async function createGroup(): Promise<void> {
   }
 }
 
+/// ── QQ-style ＋ menu: quick group creation and add-friend dialogs ──
+
+let sideModal: HTMLElement | null = null;
+let friendModalTimer = 0;
+
+function closeSideModal(): void {
+  sideModal?.remove();
+  sideModal = null;
+  if (friendModalTimer) {
+    window.clearInterval(friendModalTimer);
+    friendModalTimer = 0;
+  }
+}
+
+function sideModalShell(title: string, columns: boolean): { overlay: HTMLElement; body: HTMLElement } {
+  closeSideModal();
+  const overlay = document.createElement("div");
+  overlay.className = "side-modal-overlay";
+  const modal = document.createElement("div");
+  modal.className = "side-modal";
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.setAttribute("aria-label", title);
+  const head = document.createElement("div");
+  head.className = "side-modal-head";
+  const label = document.createElement("strong");
+  label.textContent = title;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "side-modal-close";
+  close.textContent = "×";
+  close.setAttribute("aria-label", t("关闭"));
+  close.addEventListener("click", closeSideModal);
+  head.append(label, close);
+  modal.append(head);
+  const body = document.createElement("div");
+  body.className = columns ? "side-modal-columns" : "side-modal-body";
+  modal.append(body);
+  overlay.append(modal);
+  overlay.addEventListener("click", (event) => {
+    if (event.target === overlay) closeSideModal();
+  });
+  document.body.append(overlay);
+  sideModal = overlay;
+  return { overlay, body };
+}
+
+/// 发起群聊：QQ 式两栏快速建群 — 左侧联系人勾选列表，右侧群名称 + 已选回显。
+function openCreateGroupModal(): void {
+  const { body } = sideModalShell(t("发起群聊"), true);
+  const left = document.createElement("div");
+  left.className = "side-modal-left";
+  const search = document.createElement("input");
+  search.type = "search";
+  search.maxLength = 64;
+  search.placeholder = t("搜索联系人");
+  search.className = "side-modal-search";
+  const list = document.createElement("div");
+  list.className = "group-pick-list side-modal-list";
+  left.append(search, list);
+
+  const right = document.createElement("div");
+  right.className = "side-modal-right";
+  const rightHead = document.createElement("div");
+  rightHead.className = "side-card-head";
+  rightHead.textContent = t("发起群聊");
+  const nameWrap = document.createElement("div");
+  nameWrap.className = "side-modal-namewrap";
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.maxLength = 64;
+  nameInput.placeholder = t("群聊名称");
+  nameInput.id = "side-group-name";
+  nameWrap.append(nameInput);
+  const chosen = document.createElement("div");
+  chosen.className = "group-pick-chosen";
+  const status = document.createElement("p");
+  status.className = "hint";
+  status.setAttribute("role", "status");
+  const foot = document.createElement("div");
+  foot.className = "group-pick-foot";
+  const counter = document.createElement("small");
+  counter.className = "group-members-hint";
+  const buttons = document.createElement("div");
+  buttons.className = "group-pick-actions";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "outline group-pick-cancel";
+  cancel.textContent = t("取消");
+  cancel.addEventListener("click", closeSideModal);
+  const done = document.createElement("button");
+  done.type = "button";
+  done.className = "outline group-pick-confirm";
+  done.textContent = t("完成");
+  buttons.append(cancel, done);
+  foot.append(counter, buttons);
+  right.append(rightHead, nameWrap, chosen, status, foot);
+  body.append(left, right);
+
+  const picked = new Set<string>();
+  const renderChosen = (): void => {
+    chosen.replaceChildren();
+    if (!picked.size) {
+      const hint = document.createElement("p");
+      hint.className = "group-members-hint";
+      hint.textContent = t("在左侧勾选要拉入群聊的联系人");
+      chosen.append(hint);
+      return;
+    }
+    for (const fingerprint of picked) {
+      const contact = contactsCache.find((item) => item.fingerprint === fingerprint);
+      const row = document.createElement("div");
+      row.className = "group-pick-chosen-row";
+      const name = document.createElement("span");
+      name.textContent = contact ? contact.remark || contact.display_name : fingerprint.slice(0, 8);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "linkish";
+      remove.textContent = t("移除");
+      remove.addEventListener("click", () => {
+        picked.delete(fingerprint);
+        renderChosen();
+        renderList();
+        counter.textContent = `${t("已选择")} ${picked.size}`;
+      });
+      row.append(name, remove);
+      chosen.append(row);
+    }
+  };
+  const renderList = (): void => {
+    const query = search.value.trim().toLowerCase();
+    list.replaceChildren();
+    const rows = contactsCache.filter(
+      (contact) =>
+        contact.trust_state === "verified" &&
+        (!query ||
+          contact.display_name.toLowerCase().includes(query) ||
+          contact.fingerprint.startsWith(query)),
+    );
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "side-empty";
+      empty.textContent = t("没有匹配的联系人");
+      list.append(empty);
+    }
+    for (const contact of rows) {
+      const row = document.createElement("label");
+      row.className = "group-pick-row";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = picked.has(contact.fingerprint);
+      box.addEventListener("change", () => {
+        if (box.checked) picked.add(contact.fingerprint);
+        else picked.delete(contact.fingerprint);
+        renderChosen();
+        counter.textContent = `${t("已选择")} ${picked.size}`;
+      });
+      const name = document.createElement("span");
+      name.className = "side-member-name";
+      name.textContent = contact.remark || contact.display_name;
+      row.append(box, name);
+      list.append(row);
+    }
+    counter.textContent = `${t("已选择")} ${picked.size}`;
+  };
+  search.addEventListener("input", renderList);
+  done.addEventListener("click", () => {
+    const name = nameInput.value.trim();
+    if (!name) {
+      status.textContent = t("请输入群聊名称");
+      return;
+    }
+    if (!picked.size) {
+      status.textContent = t("请至少选择一位已确认联系人");
+      return;
+    }
+    status.textContent = "";
+    done.disabled = true;
+    void (async () => {
+      try {
+        const created = await invoke<Group>("v1_create_group", { name, members: [...picked] });
+        closeSideModal();
+        workspace.notify(t("群聊已创建；邀请会在对方在线时送达。"));
+        direct.clear();
+        selfOpen = false;
+        page = "messages";
+        await groupChat.open(created.id, created.name);
+      } catch (error) {
+        done.disabled = false;
+        status.textContent = displayError(error);
+      }
+    })();
+  });
+  if (!contactsCache.length) void refreshContacts().then(renderList);
+  renderList();
+  renderChosen();
+  search.focus();
+}
+
+/// 添加朋友：搜索昵称/用户名 + 同网段未添加用户列表（复用发现页探测）。
+function openAddFriendModal(): void {
+  const { body } = sideModalShell(t("添加朋友"), false);
+  const bar = document.createElement("div");
+  bar.className = "side-modal-searchbar";
+  const search = document.createElement("input");
+  search.type = "search";
+  search.maxLength = 64;
+  search.placeholder = t("搜索昵称或用户名");
+  search.id = "friend-modal-search";
+  const refresh = document.createElement("button");
+  refresh.type = "button";
+  refresh.className = "outline";
+  refresh.textContent = t("立即刷新");
+  bar.append(search, refresh);
+  const list = document.createElement("ul");
+  list.className = "people side-modal-friends";
+  list.id = "friend-modal-list";
+  const status = document.createElement("p");
+  status.className = "hint";
+  status.setAttribute("role", "status");
+  body.append(bar, list, status);
+
+  const paintFriendList = (): void => {
+    if (!sideModal) return;
+    const query = search.value.trim().toLowerCase();
+    const rows = lanPeople.filter(
+      (person) =>
+        !person.known &&
+        (!query ||
+          (person.nickname || "").toLowerCase().includes(query) ||
+          (person.username || "").toLowerCase().includes(query) ||
+          person.qbird_id.toLowerCase().includes(query)),
+    );
+    list.innerHTML = rows.length
+      ? rows.map((person) => lanPersonRow(person, false)).join("")
+      : `<li class="people-empty">${lanLoading ? t("正在识别同网段用户…") : t("暂未发现其他用户。请确认对方已启动 Qbird，且与本机在同一网段。")}</li>`;
+  };
+  refresh.addEventListener("click", () => {
+    void refreshLanPeople(true).then(paintFriendList);
+  });
+  search.addEventListener("input", paintFriendList);
+  void refreshLanPeople(true).then(paintFriendList);
+  paintFriendList();
+  // Adding a friend flips its `known` flag in the background poll; repaint
+  // the dialog list until it is closed so the added row disappears.
+  friendModalTimer = window.setInterval(paintFriendList, 1500);
+}
+
 function render(): void {
   if (lockState.locked) {
     document.dispatchEvent(new Event("qbird:lock"));
@@ -4474,7 +4742,7 @@ function render(): void {
       <aside class="sidebar">
         <div class="team"><span class="team-mark">${teamLogoUrl ? `<img class="team-logo" src="${escapeText(teamLogoUrl)}" alt="${escapeText(t("团队 Logo"))}">` : icon("spark")}</span><div><strong>${team.name ? escapeText(team.name) : "Qbird"}</strong><small>LOCAL NETWORK MESSENGER</small></div></div>
         <div class="side-heading"><div><span class="eyebrow">${current.eyebrow}</span><h1>${current.title()}</h1></div></div>
-        ${page === "settings" || page === "about" ? `<div class="settings-links">${SETTINGS_TABS.map((tab) => `<button data-settings-tab="${tab.id}" class="${page === "settings" && settingsTab === tab.id ? "selected" : ""}">${tab.label()}</button>`).join("")}<button data-page="about" class="${page === "about" ? "selected" : ""}">${t("menu.about")}</button></div>` : page === "messages" ? `<div class="side-search"><input id="global-search" type="search" maxlength="200" placeholder="${t("side.searchAll")}" aria-label="${t("side.searchAll")}" value="${searchQuery.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"><button data-page="contacts" class="side-add" aria-label="${t("发起聊天")}" title="${t("发起聊天")}">＋</button></div><div id="search-results" class="search-hits" hidden></div><div id="conversation-list" class="conversation-list">${t("side.reading")}</div>` : page === "contacts" ? contactSidebarView() : `<div class="side-empty">${t("side.empty")}</div>`}
+        ${page === "settings" || page === "about" ? `<div class="settings-links">${SETTINGS_TABS.map((tab) => `<button data-settings-tab="${tab.id}" class="${page === "settings" && settingsTab === tab.id ? "selected" : ""}">${tab.label()}</button>`).join("")}<button data-page="about" class="${page === "about" ? "selected" : ""}">${t("menu.about")}</button></div>` : page === "messages" ? `<div class="side-search"><input id="global-search" type="search" maxlength="200" placeholder="${t("side.searchAll")}" aria-label="${t("side.searchAll")}" value="${searchQuery.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"><button data-action="side-add" class="side-add" aria-label="${t("发起聊天")}" title="${t("发起聊天")}">＋</button></div><div id="search-results" class="search-hits" hidden></div><div id="conversation-list" class="conversation-list">${t("side.reading")}</div>` : page === "contacts" ? contactSidebarView() : ""}
         <div class="side-foot"><span class="dot"></span>${t("side.localDesktop")}</div>
       </aside>
       <main class="workspace">
@@ -5584,6 +5852,7 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'save-lock-idle') { void saveLockIdle(); return; }
   if (action?.dataset.action === 'chat-menu') { toggleChatSidebar(action as HTMLElement); return; }
   if (action?.dataset.action === 'self-find') { void openRecordsWindow('self'); return; }
+  if (action?.dataset.action === 'side-add') { openSideAddMenu(action as HTMLElement, event); return; }
   if (action?.dataset.action === 'toggle-member-grid') { groupChat.toggleMemberDetail(); return; }
   if (action?.dataset.action === 'open-history-pick') { groupChat.openHistoryDialog(); return; }
   if (action?.dataset.action === 'open-hit' && action.dataset.kind && action.dataset.id && action.dataset.message) {

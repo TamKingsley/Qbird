@@ -1168,7 +1168,24 @@ pub fn v1_set_profile(state: tauri::State<'_, AppState>, nickname: String, email
     if !store.set_profile(&nickname, &email).map_err(|_| "无法保存个人资料".to_owned())? {
         return Err("昵称不超过 64 字符；邮箱需包含一个 @ 或留空".into());
     }
-    store.get_profile().map_err(|_| "无法读取个人资料".to_owned())
+    let profile = store.get_profile().map_err(|_| "无法读取个人资料".to_owned())?;
+    drop(store);
+    // Push the new nickname to every verified contact right away; offline
+    // peers fail silently and catch up via the post-ack announcement.
+    let identity = Arc::clone(&state.identity);
+    let store_arc = Arc::clone(&state.store);
+    std::thread::spawn(move || {
+        let targets = match store_arc.lock() {
+            Ok(store) => store.verified_contact_addresses().unwrap_or_default(),
+            Err(_) => return,
+        };
+        for (peer, address) in targets {
+            if let Ok(parsed) = address.parse::<SocketAddr>() {
+                let _ = crate::chat_transport::announce_profile_now(&identity, &store_arc, &peer, parsed);
+            }
+        }
+    });
+    Ok(profile)
 }
 
 /// Receive policy plus the sources the user chose not to be asked about again.
@@ -2181,12 +2198,21 @@ pub async fn v1_open_records_window(app: tauri::AppHandle, kind: String, id: Str
     }
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
         .map_err(|error| error.to_string())?;
-    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(format!("records.html?kind={kind}&id={id}").into()))
+    let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(format!("records.html?kind={kind}&id={id}").into()))
         .title("聊天记录").inner_size(880.0, 620.0).min_inner_size(600.0, 420.0)
-        .icon(icon).map_err(|error| error.to_string())?
-        .build().map_err(|error| {
-            crate::log_error!("创建聊天记录窗口失败({label}): {error}");
-            error.to_string()
+        .icon(icon).map_err(|error| error.to_string())?;
+    // Center the records window over the parent window instead of the
+    // platform default (which often lands it in a screen corner).
+    if let Some(main) = app.get_webview_window("main") {
+        if let (Ok(position), Ok(size)) = (main.outer_position(), main.outer_size()) {
+            let x = (position.x as f64) + ((size.width as f64) - 880.0) / 2.0;
+            let y = (position.y as f64) + ((size.height as f64) - 620.0) / 2.0;
+            builder = builder.position(x.max(0.0), y.max(0.0));
+        }
+    }
+    builder.build().map_err(|error| {
+        crate::log_error!("创建聊天记录窗口失败({label}): {error}");
+        error.to_string()
     })?;
     crate::log_info!("已创建聊天记录窗口: {label}");
     Ok(())
