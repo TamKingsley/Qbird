@@ -23,7 +23,7 @@ test("brief mode renders notice and members but hides the full settings card", (
 
 test("detail mode exposes invite-members and group-avatar actions", () => {
   const view = group.slice(group.indexOf("view(): string"), group.indexOf("/// A saved"));
-  assert.match(view, /data-action="add-group-members"/);
+  assert.match(view, /data-action="open-group-pick"/);
   assert.match(view, /data-action="choose-group-avatar"/);
 });
 

@@ -53,3 +53,23 @@ export function normalizeConversation(kind: string | null, id: string | null): C
   if (kind !== "self" && kind !== "direct" && kind !== "group") return { kind: null, target: "" };
   return { kind, target: kind === "self" ? "self" : (id ?? "") };
 }
+
+/// Resolves the name shown in a records-window title. The contacts endpoint
+/// returns `display_name`/`remark`; reading a nonexistent `nickname` would
+/// stringify to the literal "undefined" in a template string. Never emit that
+/// word: fall back to the truncated id instead.
+export function resolveRecordsPeerName(
+  kind: "direct" | "group",
+  peerId: string,
+  contacts: Array<{ fingerprint: string; display_name?: string; remark?: string | null }>,
+  groups: Array<{ id: string; name?: string }>,
+): string {
+  if (!peerId || peerId === "undefined") return "";
+  const fallback = peerId.slice(0, 8);
+  if (kind === "direct") {
+    const hit = contacts.find((contact) => contact.fingerprint === peerId);
+    return hit?.remark?.trim() || hit?.display_name?.trim() || fallback;
+  }
+  const hit = groups.find((group) => group.id === peerId);
+  return hit?.name?.trim() || fallback;
+}
