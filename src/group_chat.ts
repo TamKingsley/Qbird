@@ -91,15 +91,18 @@ export class GroupChat {
   private sideOpen = true;
   private sideWidth = SIDE_PANEL_DEFAULT_WIDTH;
   private sidePrefsLoaded = false;
+  /// Brief = notice + members for a quick glance; detail = full management.
+  private sideModeValue: 'brief' | 'detail' = 'brief';
   private noticeExpanded = false;
   private noticeOverflows = false;
   private memberFilter = '';
+  private memberDetailOpen = false;
   /// Multi-select picker state: the name filter and the checked fingerprints.
   private pickFilter = '';
   private picked = new Set<string>();
   /// Recent-history handover controls in the add-member panel.
   private syncEnabled = true;
-  private syncLimit = 10;
+  private syncLimit = 30;
   private historyPreview: { id: string; sender_name: string; body: string; created_at: number }[] = [];
   private historyPicked = new Set<string>();
   private syncBanner: SyncBannerData | null = null;
@@ -169,11 +172,11 @@ export class GroupChat {
         return;
       }
       if (target?.id === 'group-sync-limit') {
-        this.syncLimit = Number((target as HTMLSelectElement).value) || 10;
+        this.syncLimit = Number((target as HTMLSelectElement).value) || 30;
         this.historyPicked = new Set(this.historyPreview.slice(0, this.syncLimit).map(item => item.id));
         const list = this.root.querySelector<HTMLElement>('.group-history-list');
         if (list) this.renderHistoryRows(list);
-        this.repaintHistoryFoot();
+        this.refreshAttachLimit();
         return;
       }
       if (target?.id !== 'group-member-filter') return;
@@ -199,12 +202,14 @@ export class GroupChat {
         const messageId = target.dataset.history;
         if (messageId !== undefined) {
           if (target.checked) this.historyPicked.add(messageId); else this.historyPicked.delete(messageId);
-          this.repaintHistoryFoot();
+          this.repaintHistoryCount();
         }
         return;
       }
       if (target.checked) this.picked.add(fingerprint); else this.picked.delete(fingerprint);
       this.repaintPickFoot();
+      const chosen = this.root.querySelector<HTMLElement>('.group-pick-chosen');
+      if (chosen) this.renderPickChosen(chosen);
     });
     this.root.addEventListener('pointerdown', (event) => this.startSideResize(event));
   }
@@ -236,22 +241,35 @@ export class GroupChat {
   }
 
   view(): string {
-    const sideLabel = this.sideOpen ? t('收起群信息') : t('展开群信息');
+    const detail = this.sideMode === 'detail';
+    /// Detail mode mirrors the QQ-style info panel: a member tile grid on top,
+    /// compact info rows, per-row switches, then the destructive actions. The
+    /// brief cards (notice preview + member list) are hidden while it is open.
+    const settingsCard = detail ? `<section class="side-card group-detail" id="group-settings">
+            <div class="member-grid" id="group-member-grid"></div>
+            <button class="linkish side-more" id="group-member-more" data-action="toggle-member-grid">${t('查看更多')} ▾</button>
+            <section class="side-card member-detail" id="group-member-detail" hidden>
+              <div class="side-card-head"><span>${t('群成员')}</span><b class="side-count" id="group-member-count"></b></div>
+              <input class="side-search" id="group-member-filter" type="search" maxlength="64" placeholder="${t('搜索成员')}" aria-label="${t('搜索成员')}" value="${escapeHtml(this.memberFilter)}">
+              <div class="group-members" id="group-members"></div>
+            </section>
+            <p class="detail-line"><span>${t('群名称')}</span><strong id="group-setting-name"></strong></p>
+            <p class="detail-line"><span>${t('群公告')}</span><button class="linkish" data-action="group-notice-edit">${t('编辑')}</button></p>
+            ${this.canManage ? `<p class="detail-line"><span>${t('群头像')}</span><button class="linkish" data-action="choose-group-avatar">${t('更换')}</button></p>` : ''}
+            <label class="detail-line" for="group-alias"><span>${t('我的群昵称')}<small>${t('仅本机')}</small></span><input id="group-alias" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
+            <label class="detail-line" for="group-remark"><span>${t('群备注')}<small>${t('仅本机')}</small></span><input id="group-remark" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
+            <label class="detail-row" for="group-setting-names"><span>${t('显示成员昵称')}</span><input id="group-setting-names" type="checkbox" class="qq-switch"></label>
+            <label class="detail-row" for="group-setting-muted"><span>${t('消息免打扰')}</span><input id="group-setting-muted" type="checkbox" class="qq-switch"></label>
+            <label class="detail-row" for="group-setting-pinned"><span>${t('置顶会话')}</span><input id="group-setting-pinned" type="checkbox" class="qq-switch"></label>
+            <button class="detail-row" data-action="group-settings-search"><span>${t('查找聊天内容')}</span><small class="row-chev">›</small></button>
+            <button class="detail-row danger" data-action="group-settings-clear"><span>${t('清空聊天记录')}</span></button>
+            <button class="detail-row danger" data-action="group-settings-exit"><span>${this.isOwner ? t('解散群聊') : t('退出群聊')}</span></button>
+          </section>` : '';
     return `<section class="self-chat has-info" aria-label="${t('群聊')}">
-      <div class="chat-main">
       <header class="chat-header"><div class="chat-identity"><span class="chat-avatar" id="group-avatar">${t('群')}</span><div><strong id="group-name"></strong><small id="group-subtitle">${t('群聊')}</small></div></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="group" aria-label="${t('会话菜单')}" title="${t('会话菜单')}">⋯</button></div></header>
+      <div class="chat-columns">
+      <div class="chat-main">
       <div class="group-notice-editor" id="group-notice-editor" hidden><label for="group-notice-input">${t('群公告')}</label><textarea id="group-notice-input" rows="4" maxlength="2048" placeholder="${t('写下群公告，所有成员都会看到')}"></textarea><p id="group-notice-status" role="status"></p><div class="notice-actions"><button class="outline" data-action="group-notice-save">${t('保存')}</button><button class="outline danger" data-action="group-notice-clear">${t('清除公告')}</button><button class="outline" data-action="group-notice-close">${t('关闭')}</button></div></div>
-      <div class="group-search" id="group-search" hidden>
-        <div class="search-row">
-          <input id="group-search-query" type="search" maxlength="200" placeholder="${t("搜索聊天记录")}" aria-label="${t("搜索聊天记录")}">
-          <select id="group-search-category" aria-label="${t("搜索类别")}"><option value="all">${t("全部")}</option><option value="text">${t("文字")}</option><option value="file">${t("文件")}</option><option value="image">${t("图片")}</option></select>
-          <select id="group-search-member" aria-label="${t("按成员筛选")}"><option value="">${t("全部成员")}</option></select>
-          <button class="outline" data-action="group-search-run">${t("搜索")}</button>
-          <button class="outline" data-action="group-search-close">${t("关闭")}</button>
-        </div>
-        <p id="group-search-status" role="status"></p>
-        <ul id="group-search-results" class="search-results"></ul>
-      </div>
       <div class="chat-history" id="group-history" aria-label="${t('群聊记录')}"><div class="group-sync-banner" id="group-sync-banner" hidden></div><button class="load-older" data-action="group-older" hidden>${t('加载更早消息')}</button><div id="group-offers" class="direct-offers" hidden></div><div id="group-messages"></div></div>
       <p class="readonly-note" id="group-readonly-note" ${this.readOnly ? '' : 'hidden'}>${this.dissolved ? t('这个群已解散（无效群），只能查看历史记录；记录会一直保留，除非主动删除。') : t('你已退出这个群，只能查看历史记录；记录会一直保留，除非主动删除。')}</p>
       <div class="chat-compose" ${this.readOnly ? 'hidden' : ''}>
@@ -266,10 +284,10 @@ export class GroupChat {
       </div>
       </div>
       <aside class="chat-side${this.sideOpen ? '' : ' collapsed'}" id="group-side" style="--side-width:${this.sideWidth}px" aria-label="${t('群信息')}">
-        <button class="side-handle" data-action="toggle-group-side" aria-label="${sideLabel}" title="${sideLabel}">${this.sideOpen ? '‹' : '›'}</button>
+        <button class="side-handle" data-action="toggle-group-side" aria-label="${t('收起群信息')}" title="${t('收起群信息')}">‹</button>
         <div class="side-resizer" aria-hidden="true"></div>
         <div class="side-body">
-          <section class="side-card">
+          ${detail ? '' : `<section class="side-card">
             <div class="side-card-head"><span>${t('群公告')}</span><button class="linkish" data-action="group-notice-edit" hidden>${t('编辑')}</button></div>
             <p class="side-notice" id="group-notice-text"></p>
             <button class="linkish side-more" id="group-notice-more" data-action="toggle-notice-more" hidden></button>
@@ -278,36 +296,12 @@ export class GroupChat {
             <div class="side-card-head"><span>${t('群成员')}</span><b class="side-count" id="group-member-count"></b></div>
             <input class="side-search" id="group-member-filter" type="search" maxlength="64" placeholder="${t('搜索成员')}" aria-label="${t('搜索成员')}" value="${escapeHtml(this.memberFilter)}">
             <div class="group-members" id="group-members"></div>
-          </section>
-          <section class="side-card group-settings" id="group-settings">
-            <div class="side-section-head"><span>${t('群设置')}</span></div>
-            <div class="settings-block">
-              <div class="side-section-head"><span>${t('群资料')}</span></div>
-              <p class="setting-line"><span>${t('群名称')}</span><strong id="group-setting-name"></strong></p>
-              <p class="setting-line"><span>${t('群公告')}</span><button class="linkish" data-action="group-notice-edit">${t('编辑')}</button></p>
-              <label class="setting-line" for="group-alias"><span>${t('我的群昵称')}<small>${t('仅本机')}</small></span><input id="group-alias" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
-              <label class="setting-line" for="group-remark"><span>${t('群备注')}<small>${t('仅本机')}</small></span><input id="group-remark" type="text" maxlength="64" placeholder="${t('仅本机')}"></label>
-            </div>
-            <div class="settings-block">
-              <div class="side-section-head"><span>${t('偏好')}</span></div>
-              <p><label><input id="group-setting-muted" type="checkbox"> ${t('消息免打扰')}</label></p>
-              <p><label><input id="group-setting-pinned" type="checkbox"> ${t('置顶会话')}</label></p>
-              <p><label><input id="group-setting-names" type="checkbox"> ${t('显示成员昵称')}</label></p>
-            </div>
-            <div class="settings-block">
-              <div class="side-section-head"><span>${t('操作')}</span></div>
-              <div class="setting-actions">
-                <button class="outline" data-action="group-settings-search">${t('搜索聊天记录')}</button>
-                <button class="outline" data-action="group-settings-clear">${t('清空聊天记录')}</button>
-                <button class="outline danger" data-action="group-settings-exit">${this.isOwner ? t('解散群聊') : t('退出群聊')}</button>
-                <button class="outline" disabled>${t('群二维码')}</button>
-                <button class="outline" disabled>${t('保存到通讯录')}</button>
-              </div>
-              <small class="setting-hint">${t('即将推出')}</small>
-            </div>
-          </section>
+          </section>`}
+          ${settingsCard}
         </div>
       </aside>
+      </div>
+      <div class="side-edge-zone" aria-hidden="true"><button class="side-float" data-action="toggle-group-side" aria-label="${t('展开群信息')}" title="${t('展开群信息')}">‹</button></div>
     </section>`;
   }
 
@@ -948,6 +942,7 @@ export class GroupChat {
       }
       if (generation === this.generation) {
         this.picked.clear(); this.pickFilter = '';
+        this.closePickModal();
         await this.loadMembers();
       }
     } catch (error) { if (generation === this.generation) this.notify(trError(error, t('无法添加成员'))); }
@@ -1012,9 +1007,34 @@ export class GroupChat {
     void writeUiPref(GROUP_SIDE_PREF, serializeSidePanel({ open: this.sideOpen, width: this.sideWidth }));
   }
 
+  get sideMode(): 'brief' | 'detail' { return this.sideModeValue; }
+
+  toggleSideMode(): void {
+    this.setSideMode(this.sideMode === 'brief' ? 'detail' : 'brief');
+  }
+
+  private setSideMode(mode: 'brief' | 'detail'): void {
+    this.sideModeValue = mode;
+    if (!this.sideOpen) this.toggleSide();
+    else this.applySide();
+    this.onChange();
+    void writeUiPref(GROUP_SIDE_MODE_PREF, mode);
+  }
+
   toggleNoticeExpanded(): void {
     this.noticeExpanded = !this.noticeExpanded;
     this.paintNotice();
+  }
+
+  /// QQ-style "查看更多" under the member tile grid: reveals the full member
+  /// list (with its filter box) inline instead of navigating elsewhere.
+  toggleMemberDetail(): void {
+    this.memberDetailOpen = !this.memberDetailOpen;
+    const detail = this.root.querySelector<HTMLElement>('#group-member-detail');
+    if (detail) detail.hidden = !this.memberDetailOpen;
+    const more = this.root.querySelector<HTMLElement>('#group-member-more');
+    if (more) more.textContent = this.memberDetailOpen ? `${t('收起')} ▴` : `${t('查看更多')} ▾`;
+    if (detail) this.paintMembers();
   }
 
   get sideVisible(): boolean { return this.sideOpen; }
@@ -1033,13 +1053,7 @@ export class GroupChat {
     if (!side) return;
     side.classList.toggle('collapsed', !this.sideOpen);
     side.style.setProperty('--side-width', `${this.sideWidth}px`);
-    const handle = side.querySelector<HTMLButtonElement>('.side-handle');
-    if (handle) {
-      const label = this.sideOpen ? t('收起群信息') : t('展开群信息');
-      handle.textContent = this.sideOpen ? '‹' : '›';
-      handle.setAttribute('aria-label', label);
-      handle.title = label;
-    }
+    side.setAttribute('aria-label', this.sideOpen ? t('收起群信息') : t('展开群信息'));
     this.paintNotice();
   }
 
@@ -1049,6 +1063,7 @@ export class GroupChat {
     const prefs = parseSidePanel(await readUiPref(GROUP_SIDE_PREF));
     this.sideOpen = prefs.open;
     this.sideWidth = prefs.width;
+    this.sideModeValue = (await readUiPref(GROUP_SIDE_MODE_PREF)) === 'detail' ? 'detail' : 'brief';
     this.showGroupNames = await readShowGroupNames();
     this.applySide();
     this.paintSettings();
@@ -1119,6 +1134,7 @@ export class GroupChat {
 
   /// The ⋯ entry opens the full sidebar and scrolls to the settings card.
   openSettings(): void {
+    if (this.sideMode !== 'detail') this.setSideMode('detail');
     if (!this.sideOpen) this.toggleSide();
     this.root.querySelector<HTMLElement>('#group-settings')?.scrollIntoView({ block: 'nearest' });
     this.paintSettings();
@@ -1391,10 +1407,11 @@ export class GroupChat {
   /// The sidebar card is the only member list now: avatar, name, owner badge and
   /// a head count, filtered locally by display name.
   private paintMembers(): void {
-    const box = this.root.querySelector<HTMLElement>('#group-members');
     const count = this.root.querySelector<HTMLElement>('#group-member-count');
     const active = this.members.filter(member => member.active);
     if (count) count.textContent = `${active.length}/${MAX_GROUP_MEMBERS}`;
+    this.paintMemberGrid(active);
+    const box = this.root.querySelector<HTMLElement>('#group-members');
     if (!box) return;
     box.replaceChildren();
     const query = this.memberFilter.trim().toLowerCase();
@@ -1442,8 +1459,15 @@ export class GroupChat {
       }
       box.append(row);
     }
-    // Inviting is a browse action; hiding it while filtering keeps the results list honest.
-    if (!query) this.paintAddMember(box, new Set(active.map(member => member.member)));
+    // Inviting opens the centered picker modal; hiding the entry while
+    // filtering keeps the results list honest.
+    if (!query) {
+      const entry = document.createElement('button');
+      entry.className = 'outline side-invite-entry';
+      entry.textContent = t('邀请成员');
+      entry.dataset.action = 'open-group-pick';
+      box.append(entry);
+    }
     if (this.isOwner) {
       const danger = document.createElement('button');
       danger.className = 'outline danger side-dissolve'; danger.textContent = t('解散群聊');
@@ -1452,49 +1476,208 @@ export class GroupChat {
     }
   }
 
-  /// The multi-select picker: verified contacts with checkboxes, locked rows
-  /// for people already in the group, a filter box, and one confirm action
-  /// for the whole batch.
-  private paintAddMember(box: HTMLElement, inGroup: Set<string>): void {
-    if (!this.canManage) return;
-    const panel = document.createElement('div'); panel.className = 'group-pick-panel';
+  /// QQ-style member tile grid at the top of the detail panel: avatars in a
+  /// 4-column grid, a trailing ＋ tile for inviting, capped so "查看更多"
+  /// reveals the full searchable list instead of scrolling forever.
+  private paintMemberGrid(active: GroupMember[]): void {
+    const grid = this.root.querySelector<HTMLElement>('#group-member-grid');
+    if (!grid) return;
+    const shown = active.slice(0, 15);
+    grid.replaceChildren();
+    for (const member of shown) {
+      const tile = document.createElement('div');
+      tile.className = 'member-tile';
+      const avatar = messageAvatar(member.member, member.display_name);
+      avatar.classList.add('member-tile-avatar');
+      const name = document.createElement('small');
+      name.textContent = member.display_name;
+      name.title = member.display_name;
+      tile.append(avatar, name);
+      grid.append(tile);
+    }
+    // QQ-style: every member sees the add tile — a dashed square matching the
+    // avatar size with the ＋ inside and the 添加 label below, like a member.
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'member-tile member-add';
+    add.dataset.action = 'open-group-pick';
+    add.setAttribute('aria-label', t('邀请成员'));
+    const plus = document.createElement('span');
+    plus.className = 'member-add-box';
+    plus.textContent = '＋';
+    const label = document.createElement('small');
+    label.textContent = t('添加');
+    add.append(plus, label);
+    grid.append(add);
+  }
+
+  /// The multi-select picker modal: a centered dialog with the contact
+  /// checklist on the left (locked rows for people already in the group),
+  /// the chosen members on the right, and the history attachment controls
+  /// above one confirm action for the whole batch.
+  private paintAddMember(inGroup: Set<string>): void {
+    this.closePickModal(true);
+    const overlay = document.createElement('div');
+    overlay.className = 'group-pick-overlay';
+    const modal = document.createElement('div');
+    modal.className = 'group-pick-modal';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', t('邀请联系人'));
+
+    const left = document.createElement('div');
+    left.className = 'group-pick-left';
     const head = document.createElement('div'); head.className = 'side-card-head'; head.textContent = t('邀请联系人');
-    panel.append(head);
+    left.append(head);
     const search = document.createElement('input');
     search.className = 'side-search'; search.type = 'search'; search.maxLength = 64;
     search.placeholder = t('搜索联系人'); search.value = this.pickFilter;
     search.id = 'group-pick-filter';
-    panel.append(search);
+    left.append(search);
     const list = document.createElement('div'); list.className = 'group-pick-list';
     this.renderPickRows(list, inGroup);
-    panel.append(list);
-    panel.append(this.buildPickFoot(inGroup));
+    left.append(list);
+    modal.append(left);
 
-    const toggle = document.createElement('label'); toggle.className = 'group-sync-toggle';
-    const toggleBox = document.createElement('input');
-    toggleBox.type = 'checkbox'; toggleBox.id = 'group-sync-toggle'; toggleBox.checked = this.syncEnabled;
-    const toggleText = document.createElement('span'); toggleText.textContent = t('包含最近消息');
-    const limit = document.createElement('select'); limit.id = 'group-sync-limit';
-    limit.setAttribute('aria-label', t('同步条数'));
-    for (const size of [10, 20]) {
-      const option = document.createElement('option'); option.value = String(size);
-      option.textContent = `${size} ${t('条消息')}`; limit.append(option);
-    }
-    limit.value = String(this.syncLimit);
-    toggle.append(toggleBox, toggleText, limit);
-    panel.append(toggle);
-    const details = document.createElement('details'); details.className = 'group-history-pick'; details.open = this.syncEnabled;
-    const summary = document.createElement('summary'); summary.textContent = t('选择要同步的消息');
-    const historyList = document.createElement('div'); historyList.className = 'group-history-list';
-    this.renderHistoryRows(historyList);
-    const historyFoot = this.buildHistoryFoot();
-    details.append(summary, historyList, historyFoot);
-    panel.append(details);
-
+    const right = document.createElement('div');
+    right.className = 'group-pick-right';
+    const chosenHead = document.createElement('div'); chosenHead.className = 'side-card-head'; chosenHead.textContent = t('添加成员');
+    right.append(chosenHead);
+    const chosen = document.createElement('div'); chosen.className = 'group-pick-chosen';
+    this.renderPickChosen(chosen);
+    right.append(chosen);
     const hint = document.createElement('small'); hint.className = 'group-members-hint';
     hint.textContent = t('邀请会在对方在线时送达；勾选的记录会一并复制给新成员。');
-    panel.append(hint);
-    box.append(panel);
+    right.append(hint);
+    // QQ-style history attachment: one compact row; the › opens the picker
+    // dialog instead of expanding an inline block.
+    const attach = document.createElement('div'); attach.className = 'group-attach-row';
+    const attachToggle = document.createElement('label'); attachToggle.className = 'group-attach-toggle';
+    const toggleBox = document.createElement('input');
+    toggleBox.type = 'checkbox'; toggleBox.id = 'group-sync-toggle'; toggleBox.checked = this.syncEnabled;
+    const toggleText = document.createElement('span'); toggleText.textContent = t('附加聊天记录');
+    attachToggle.append(toggleBox, toggleText);
+    const limitButton = document.createElement('button');
+    limitButton.type = 'button';
+    limitButton.className = 'group-attach-limit';
+    limitButton.dataset.action = 'open-history-pick';
+    limitButton.textContent = `${t('最近')} ${this.syncLimit} ${t('条消息')} ›`;
+    attach.append(attachToggle, limitButton);
+    right.append(attach);
+    const foot = this.buildPickFoot(inGroup);
+    const cancel = document.createElement('button');
+    cancel.className = 'outline group-pick-cancel';
+    cancel.textContent = t('取消');
+    cancel.dataset.action = 'close-group-pick';
+    foot.querySelector('.group-pick-actions')?.append(cancel);
+    right.append(foot);
+    modal.append(right);
+
+    overlay.append(modal);
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) { this.picked.clear(); this.closePickModal(); }
+    });
+    this.root.append(overlay);
+    search.focus();
+  }
+
+  /// The secondary dialog for picking which messages travel with the invite:
+  /// header with a live count, the scrollable message list, and
+  /// clear-selection / cancel / confirm actions.
+  openHistoryDialog(): void {
+    this.closeHistoryDialog();
+    const overlay = document.createElement('div');
+    overlay.className = 'group-pick-overlay group-history-overlay';
+    const modal = document.createElement('div');
+    modal.className = 'group-pick-modal group-history-modal';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', t('选择要同步的消息'));
+    const head = document.createElement('div'); head.className = 'side-card-head';
+    head.textContent = `${t('选择以下消息')}（${t('已选')} ${this.historyPicked.size} ${t('条消息')}）`;
+    modal.append(head);
+    const list = document.createElement('div'); list.className = 'group-history-list';
+    this.renderHistoryRows(list);
+    modal.append(list);
+    const foot = document.createElement('div'); foot.className = 'group-history-actions';
+    const clear = document.createElement('button');
+    clear.type = 'button'; clear.className = 'outline';
+    clear.textContent = t('取消选中');
+    clear.addEventListener('click', () => {
+      this.historyPicked.clear();
+      this.renderHistoryRows(list);
+      this.repaintHistoryCount();
+    });
+    const cancel = document.createElement('button');
+    cancel.type = 'button'; cancel.className = 'outline group-pick-cancel';
+    cancel.textContent = t('取消');
+    cancel.addEventListener('click', () => this.closeHistoryDialog());
+    const confirm = document.createElement('button');
+    confirm.type = 'button'; confirm.className = 'outline group-pick-confirm';
+    confirm.textContent = t('确定');
+    confirm.addEventListener('click', () => {
+      this.syncEnabled = true;
+      const toggle = this.root.querySelector<HTMLInputElement>('#group-sync-toggle');
+      if (toggle) toggle.checked = true;
+      this.refreshAttachLimit();
+      this.closeHistoryDialog();
+    });
+    foot.append(clear, cancel, confirm);
+    modal.append(foot);
+    overlay.append(modal);
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) this.closeHistoryDialog();
+    });
+    this.root.append(overlay);
+  }
+
+  private closeHistoryDialog(): void {
+    this.root.querySelector('.group-history-overlay')?.remove();
+  }
+
+  /// Keeps the "最近 N 条 ›" label on the attach row in sync with the picker.
+  private refreshAttachLimit(): void {
+    const limit = this.root.querySelector<HTMLElement>('.group-attach-limit');
+    if (limit) limit.textContent = `${t('最近')} ${this.syncLimit} ${t('条消息')} ›`;
+  }
+
+  /// Refills the chosen-members column of the picker modal.
+  private renderPickChosen(host: HTMLElement): void {
+    host.replaceChildren();
+    if (!this.picked.size) {
+      const empty = document.createElement('p'); empty.className = 'side-empty';
+      empty.textContent = t('在左侧勾选要邀请的联系人');
+      host.append(empty);
+      return;
+    }
+    for (const fingerprint of this.picked) {
+      const contact = this.contacts.find((item) => item.fingerprint === fingerprint);
+      const row = document.createElement('div'); row.className = 'group-pick-chosen-row';
+      const name = document.createElement('span');
+      name.textContent = contact ? contact.display_name : fingerprint.slice(0, 8);
+      const remove = document.createElement('button');
+      remove.className = 'linkish'; remove.textContent = '✕';
+      remove.setAttribute('aria-label', t('移除'));
+      remove.addEventListener('click', () => {
+        this.picked.delete(fingerprint);
+        row.remove();
+        this.renderPickChosen(host);
+        this.repaintPickFoot();
+        const box = this.root.querySelector<HTMLInputElement>(`input[data-pick="${fingerprint}"]`);
+        if (box) box.checked = false;
+      });
+      row.append(name, remove);
+      host.append(row);
+    }
+  }
+
+  openPickModal(): void {
+    this.paintAddMember(this.pickInGroup());
+  }
+
+  closePickModal(keepPicked = false): void {
+    if (!keepPicked) this.picked.clear();
+    this.root.querySelector<HTMLElement>('.group-pick-overlay')?.remove();
   }
 
   private renderPickRows(list: HTMLElement, inGroup: Set<string>): void {
@@ -1536,12 +1719,14 @@ export class GroupChat {
     counter.textContent = over
       ? t('超出群成员上限，请减少邀请人数。')
       : `${t('已选择')} ${this.picked.size}/${seats}`;
+    const buttons = document.createElement('div'); buttons.className = 'group-pick-actions';
     const confirm = document.createElement('button');
     confirm.className = 'outline group-pick-confirm';
     confirm.textContent = t('邀请进群');
     confirm.dataset.action = 'add-group-members';
     confirm.disabled = this.picked.size === 0 || over;
-    foot.append(counter, confirm);
+    buttons.append(confirm);
+    foot.append(counter, buttons);
     return foot;
   }
 
@@ -1565,17 +1750,9 @@ export class GroupChat {
     }
   }
 
-  private buildHistoryFoot(): HTMLElement {
-    const foot = document.createElement('div'); foot.className = 'group-history-foot';
-    const count = document.createElement('small'); count.className = 'group-members-hint';
-    count.textContent = `${t('已选择')} ${this.historyPicked.size}/${Math.max(this.historyPreview.length, 1)}`;
-    foot.append(count);
-    return foot;
-  }
-
-  private repaintHistoryFoot(): void {
-    const foot = this.root.querySelector<HTMLElement>('.group-history-foot');
-    if (foot) foot.replaceWith(this.buildHistoryFoot());
+  private repaintHistoryCount(): void {
+    const head = this.root.querySelector<HTMLElement>('.group-history-overlay .side-card-head');
+    if (head) head.textContent = `${t('选择以下消息')}（${t('已选')} ${this.historyPicked.size} ${t('条消息')}）`;
   }
 
   private async loadHistoryPreview(): Promise<void> {
@@ -1583,13 +1760,13 @@ export class GroupChat {
     const groupId = this.groupId, generation = this.generation;
     try {
       const items = await invoke<{ id: string; sender_name: string; body: string; created_at: number }[]>(
-        'v1_group_history_preview', { groupId, limit: 20 });
+        'v1_group_history_preview', { groupId, limit: Math.max(this.syncLimit, 30) });
       if (generation !== this.generation) return;
       this.historyPreview = items;
       this.historyPicked = new Set(items.slice(0, this.syncLimit).map(item => item.id));
       const list = this.root.querySelector<HTMLElement>('.group-history-list');
       if (list) this.renderHistoryRows(list);
-      this.repaintHistoryFoot();
+      this.refreshAttachLimit();
     } catch { /* no history yet: the option stays visible but has nothing to tick */ }
   }
 
@@ -2254,6 +2431,8 @@ function verifiedOrEmpty(contactCount: number): string {
 const MAX_GROUP_MEMBERS = 256;
 /// Settings key holding `{ open, width }` for the group sidebar.
 const GROUP_SIDE_PREF = 'ui_group_side';
+/// Brief (default) or detail mode; persists across conversations and restarts.
+const GROUP_SIDE_MODE_PREF = 'ui_group_side_mode';
 
 /// Copies into a fresh ArrayBuffer so Blob accepts it under strict DOM typings.
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {

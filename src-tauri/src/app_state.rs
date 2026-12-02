@@ -1168,7 +1168,24 @@ pub fn v1_set_profile(state: tauri::State<'_, AppState>, nickname: String, email
     if !store.set_profile(&nickname, &email).map_err(|_| "无法保存个人资料".to_owned())? {
         return Err("昵称不超过 64 字符；邮箱需包含一个 @ 或留空".into());
     }
-    store.get_profile().map_err(|_| "无法读取个人资料".to_owned())
+    let profile = store.get_profile().map_err(|_| "无法读取个人资料".to_owned())?;
+    drop(store);
+    // Push the new nickname to every verified contact right away; offline
+    // peers fail silently and catch up via the post-ack announcement.
+    let identity = Arc::clone(&state.identity);
+    let store_arc = Arc::clone(&state.store);
+    std::thread::spawn(move || {
+        let targets = match store_arc.lock() {
+            Ok(store) => store.verified_contact_addresses().unwrap_or_default(),
+            Err(_) => return,
+        };
+        for (peer, address) in targets {
+            if let Ok(parsed) = address.parse::<SocketAddr>() {
+                let _ = crate::chat_transport::announce_profile_now(&identity, &store_arc, &peer, parsed);
+            }
+        }
+    });
+    Ok(profile)
 }
 
 /// Receive policy plus the sources the user chose not to be asked about again.
@@ -2181,12 +2198,21 @@ pub async fn v1_open_records_window(app: tauri::AppHandle, kind: String, id: Str
     }
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
         .map_err(|error| error.to_string())?;
-    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(format!("records.html?kind={kind}&id={id}").into()))
+    let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(format!("records.html?kind={kind}&id={id}").into()))
         .title("聊天记录").inner_size(880.0, 620.0).min_inner_size(600.0, 420.0)
-        .icon(icon).map_err(|error| error.to_string())?
-        .build().map_err(|error| {
-            crate::log_error!("创建聊天记录窗口失败({label}): {error}");
-            error.to_string()
+        .icon(icon).map_err(|error| error.to_string())?;
+    // Center the records window over the parent window instead of the
+    // platform default (which often lands it in a screen corner).
+    if let Some(main) = app.get_webview_window("main") {
+        if let (Ok(position), Ok(size)) = (main.outer_position(), main.outer_size()) {
+            let x = (position.x as f64) + ((size.width as f64) - 880.0) / 2.0;
+            let y = (position.y as f64) + ((size.height as f64) - 620.0) / 2.0;
+            builder = builder.position(x.max(0.0), y.max(0.0));
+        }
+    }
+    builder.build().map_err(|error| {
+        crate::log_error!("创建聊天记录窗口失败({label}): {error}");
+        error.to_string()
     })?;
     crate::log_info!("已创建聊天记录窗口: {label}");
     Ok(())
@@ -2819,7 +2845,7 @@ pub fn v1_add_group_members(state: tauri::State<'_, AppState>, group_id: String,
     }
     let added = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
         .add_group_members(&group_id, &actor, &targets, now).map_err(|_| "无法添加成员".to_owned())?;
-    if added { Ok(()) } else { Err("只有群主和管理员可以邀请，且联系人须已确认、尚未在群中".into()) }
+    if added { Ok(()) } else { Err("联系人须已确认好友、且尚未在群中".into()) }
 }
 
 /// Recent messages offered by the inviter's own history, newest first. The
@@ -2844,8 +2870,8 @@ pub fn v1_sync_group_history(state: tauri::State<'_, AppState>, group_id: String
     let now = unix_now()?;
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
     match store.get_member_role(&group_id, &self_id).map_err(|_| "无法读取群身份".to_owned())?.as_deref() {
-        Some("owner") | Some("admin") => {}
-        _ => return Err("只有群主或管理员可以同步聊天记录".into()),
+        Some(_) => {}
+        _ => return Err("只有群成员可以同步聊天记录".into()),
     }
     if from_name.is_empty() || from_name.len() > 128 || from_name.chars().any(char::is_control) {
         return Err("无效的名字".into());
@@ -3250,6 +3276,9 @@ pub struct NoticeSettings {
     /// (restore the main window and open the conversation). Groups always use
     /// the standard notification path.
     pub dm_alert: String,
+    /// Whether an incoming group invitation raises a notice. On by default so
+    /// invitees learn about the invite without having to open Contacts.
+    pub invite_notice: bool,
 }
 
 fn read_notice_settings(store: &crate::storage::Store) -> Result<NoticeSettings, String> {
@@ -3261,7 +3290,9 @@ fn read_notice_settings(store: &crate::storage::Store) -> Result<NoticeSettings,
         .as_deref() != Some("0");
     let dm_alert = store.get_setting("notice_dm_alert").map_err(|_| "无法读取提醒设置".to_owned())?
         .unwrap_or_else(|| "standard".into());
-    Ok(NoticeSettings { mode, raise_window, preview, dm_alert })
+    let invite_notice = store.get_setting("notice_invite").map_err(|_| "无法读取提醒设置".to_owned())?
+        .as_deref() != Some("0");
+    Ok(NoticeSettings { mode, raise_window, preview, dm_alert, invite_notice })
 }
 
 #[tauri::command]
@@ -3272,7 +3303,8 @@ pub fn v1_notice_settings(state: tauri::State<'_, AppState>) -> Result<NoticeSet
 
 #[tauri::command]
 pub fn v1_set_notice_settings(
-    state: tauri::State<'_, AppState>, mode: String, raise_window: bool, preview: bool, dm_alert: String
+    state: tauri::State<'_, AppState>, mode: String, raise_window: bool, preview: bool, dm_alert: String,
+    invite_notice: bool
 ) -> Result<NoticeSettings, String> {
     if !matches!(mode.as_str(), "popup" | "tray" | "off") { return Err("未知的提醒方式".into()); }
     if !matches!(dm_alert.as_str(), "standard" | "raise") { return Err("未知的私信提醒方式".into()); }
@@ -3281,6 +3313,7 @@ pub fn v1_set_notice_settings(
     store.set_setting("notice_raise_window", Some(if raise_window { "1" } else { "0" })).map_err(|_| "无法保存提醒设置".to_owned())?;
     store.set_setting("notice_preview", Some(if preview { "1" } else { "0" })).map_err(|_| "无法保存提醒设置".to_owned())?;
     store.set_setting("notice_dm_alert", Some(&dm_alert)).map_err(|_| "无法保存提醒设置".to_owned())?;
+    store.set_setting("notice_invite", Some(if invite_notice { "1" } else { "0" })).map_err(|_| "无法保存提醒设置".to_owned())?;
     read_notice_settings(&store)
 }
 

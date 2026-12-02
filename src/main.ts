@@ -11,7 +11,7 @@ import { version as appVersion } from '../package.json';
 import { DirectChat } from './direct_chat';
 import { GroupChat } from './group_chat';
 import { confirmGroupExit, groupExitCommand } from './group_exit';
-import { groupedMessage, messageAvatar } from './message_avatar';
+import { groupedMessage, messageAvatar, invalidatePeerAvatar } from './message_avatar';
 import { composerTools, toolIcon } from './ui_icons';
 import { caretTextBefore, editorText } from './mixed_content';
 import { showClosePrompt } from './close_prompt';
@@ -158,8 +158,8 @@ let contactRequestMode: 'ask' | 'auto' = 'ask';
 let privacyNotice = '';
 type NoticeMode = 'popup' | 'tray' | 'off';
 type DmAlert = 'standard' | 'raise';
-type NoticeSettings = { mode: NoticeMode; raise_window: boolean; preview: boolean; dm_alert: DmAlert };
-let noticeSettings: NoticeSettings = { mode: 'popup', raise_window: false, preview: true, dm_alert: 'standard' };
+type NoticeSettings = { mode: NoticeMode; raise_window: boolean; preview: boolean; dm_alert: DmAlert; invite_notice: boolean };
+let noticeSettings: NoticeSettings = { mode: 'popup', raise_window: false, preview: true, dm_alert: 'standard', invite_notice: true };
 let noticeNotice = '';
 let invitesNotice = '';
 let autoJoinGroups = false;
@@ -426,7 +426,6 @@ let searchBusy = false;
 let searchError = "";
 let searchSeq = 0;
 let searchTimer: number | null = null;
-let searchScopeKey = "all";
 let searchOffset = 0;
 let searchHasMore = false;
 const searchPageSize = 100;
@@ -512,6 +511,9 @@ async function openSelf(): Promise<void> {
   try {
     await invoke("v1_open_self");
     direct.clear();
+    // The view chain prefers an open group over everything else; leaving the
+    // group mounted made clicking the self chat look dead.
+    groupChat.clear();
     selfOpen = true;
     page = "messages";
     menuOpen = false;
@@ -519,9 +521,9 @@ async function openSelf(): Promise<void> {
     selfHasOlder = false;
     render();
     await loadSelfMessages(false);
-  } catch {
-    const status = app.querySelector<HTMLElement>("#contacts-status");
-    if (status) status.textContent = t("无法打开自聊");
+  } catch (error) {
+    // Surface the failure instead of writing into a hidden status line.
+    workspace.notify(`${t("无法打开自聊")}：${displayError(error)}`);
   }
 }
 
@@ -701,29 +703,22 @@ async function hideConversation(conversation: Conversation, label: string): Prom
   }
 }
 
-/// WeChat-style "⋯" menu for the open conversation: chat records, export and hide.
-function openChatMenu(button: HTMLElement, event: MouseEvent): void {
+/// The "⋯" button no longer opens a dropdown: it toggles the info sidebar
+/// directly (QQ-style). Groups flip between the brief and detail panels;
+/// direct/self chats show or hide the sidebar.
+function toggleChatSidebar(button: HTMLElement): void {
   const kind = button.dataset.kind as "self" | "direct" | "group";
-  const items: ContextItem[] = [
-    { label: t('聊天记录'), run: () => { void openRecordsWindow(kind); } },
-    ...(kind === 'group' ? [
-      { label: t('群设置'), run: () => { groupChat.openSettings(); } },
-      { label: t('搜索聊天记录'), run: () => { groupChat.toggleSearch(); } },
-      { label: t('群公告'), run: () => { groupChat.toggleNoticeEditor(); } },
-      { label: groupChat.sideVisible ? t('隐藏群信息') : t('显示群信息'), run: () => { groupChat.toggleSide(); } },
-      ...(groupChat.isGroupOwner ? [
-        { label: t('群头像'), run: () => { void chooseGroupAvatar(); } },
-        { label: t('移除群头像'), run: () => { void clearGroupAvatar(); } },
-      ] : []),
-      { label: groupChat.isGroupOwner ? t('解散群聊') : t('退出群聊'), danger: true, run: () => { void groupChat.leave(); } },
-    ] : []),
-    { label: t('不显示此会话'), danger: true, run: () => {
-      if (kind === 'direct') void direct.hide();
-      else if (kind === 'group') void groupChat.hide();
-      else void hideSelf();
-    } },
-  ];
-  showContextMenu(event, items);
+  if (kind === "group") groupChat.toggleSideMode();
+  else if (kind === "direct") direct.toggleInfo();
+  else toggleSelfSide();
+}
+
+/// The sidebar ＋ opens the QQ-style quick actions instead of jumping pages.
+function openSideAddMenu(button: HTMLElement, event: MouseEvent): void {
+  showContextMenu(event, [
+    { label: t("发起群聊"), run: () => openCreateGroupModal() },
+    { label: t("添加朋友"), run: () => openAddFriendModal() },
+  ]);
 }
 
 /// Opens (or focuses) the standalone chat-records window for the open conversation.
@@ -761,12 +756,26 @@ async function refreshConversations(): Promise<void> {
           invoke<Group[]>("v1_list_groups"),
         ]);
     groups = groupList;
+    // A peer-side rename (announced via ProfileName) lands in the contacts
+    // table; keep the open chat header and avatar in step with it.
+    if (direct.peer) {
+      const current = contacts.find((item) => item.fingerprint === direct.peer);
+      if (current) {
+        const name = current.remark || current.display_name;
+        if (name && name !== direct.displayName()) {
+          direct.setContactName(name);
+          invalidatePeerAvatar(direct.peer);
+        }
+      }
+    }
     if (!list.isConnected) return;
     list.replaceChildren();
     if (!conversations.length) {
-      list.textContent = t("暂无会话");
+      paintConversationInvites(list);
+      if (!list.children.length) list.textContent = t("暂无会话");
       return;
     }
+    paintConversationInvites(list);
     // Whatever is on screen counts as read; the backend counter is the source of truth.
     if (direct.peer) {
       const active = conversations.find(
@@ -943,11 +952,39 @@ async function loadSelfMessages(older: boolean): Promise<void> {
   }
 }
 
+/// The self-chat info sidebar mirrors the QQ-style direct-chat sidebar
+/// (identity card, find-in-history row). Session-scoped: it defaults to open.
+let selfSideOpen = true;
+
+function applySelfSide(): void {
+  const side = app.querySelector<HTMLElement>("#self-side");
+  if (side) side.classList.toggle("collapsed", !selfSideOpen);
+}
+
+function toggleSelfSide(): void {
+  selfSideOpen = !selfSideOpen;
+  applySelfSide();
+}
+
 function selfChatView(): string {
-  return `<section class="self-chat" aria-label="${escapeText(t("自聊"))}">
+  return `<section class="self-chat has-info" aria-label="${escapeText(t("自聊"))}">
     <header class="chat-header"><div><strong>自己</strong><small>仅保存在本机</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="self" aria-label="${escapeText(t("会话菜单"))}" title="${escapeText(t("会话菜单"))}">⋯</button></div></header>
+    <div class="chat-columns">
+    <div class="chat-main">
     <div class="chat-history" id="self-history" aria-label="${escapeText(t("自聊记录"))}"><button class="load-older" data-action="self-older" hidden>加载更早消息</button><div id="self-messages"></div></div>
     <div class="chat-compose"><label for="self-input">消息</label><textarea id="self-input" rows="3" maxlength="32768" placeholder="${escapeText(t("写点什么…"))}"></textarea>${composerTools("self", "Enter 发送 · Shift+Enter 换行", false)}<p id="self-error" role="status"></p></div>
+    </div>
+    <aside class="chat-side${selfSideOpen ? "" : " collapsed"}" id="self-side" style="--side-width:280px" aria-label="${escapeText(t("自聊"))}">
+      <div class="side-body">
+        <section class="side-card">
+          <div class="direct-info-identity"><span class="chat-avatar">我</span><div><strong>自己</strong><small>仅保存在本机</small></div></div>
+        </section>
+        <section class="side-card">
+          <button class="detail-row" data-action="self-find"><span>${t("查找聊天内容")}</span><small class="row-chev">›</small></button>
+        </section>
+      </div>
+    </aside>
+    </div>
   </section>`;
 }
 
@@ -1659,6 +1696,8 @@ function generalSettingsHtml(): string {
         <option value="raise" ${noticeSettings.dm_alert === 'raise' ? 'selected' : ''}>${t('general.noticeDmRaise')}</option>
       </select></div>
       <small>${t('general.noticeDmHint')}</small>
+      <p><label><input id="notice-invite" type="checkbox" ${noticeSettings.invite_notice ? 'checked' : ''}> ${t('general.noticeInvite')}</label></p>
+      <small>${t('general.noticeInviteHint')}</small>
       <div class="probe-row"><button class="outline" data-action="save-notice-settings">${t('general.saveNotice')}</button></div>
       <p id="notice-settings-status" role="status">${noticeNotice}</p>
       <small>浮窗只在本机显示，不上传任何内容；应用锁生效时浮窗不显示消息摘要。</small>
@@ -3815,16 +3854,24 @@ async function refreshPresence(): Promise<void> {
 }
 
 function paintPresenceHeader(): void {
-  const dot = app.querySelector<HTMLElement>("#direct-presence");
-  if (!dot) return;
   const peer = direct.peer;
-  dot.hidden = !peer;
-  if (!peer) return;
-  const online = presence.get(peer) === true;
-  dot.classList.toggle("online", online);
-  dot.title = online ? t("在线：局域网可见或地址可连接") : t("离线：当前不可达");
+  const online = !!peer && presence.get(peer) === true;
+  const label = peer ? (online ? t("在线") : t("离线")) : "";
+  // The chat header keeps only the title line (same height as the group
+  // header); presence lives in the sidebar identity card.
+  const dot = app.querySelector<HTMLElement>("#direct-presence");
+  if (dot) {
+    dot.hidden = !peer;
+    if (peer) {
+      dot.classList.toggle("online", online);
+      dot.title = online ? t("在线：局域网可见或地址可连接") : t("离线：当前不可达");
+    }
+  }
   const text = app.querySelector<HTMLElement>("#direct-presence-text");
-  if (text) text.textContent = online ? t("在线") : t("离线");
+  if (text) text.textContent = label;
+  direct.presenceLabel = label;
+  const infoPresence = app.querySelector<HTMLElement>("#direct-info-presence");
+  if (infoPresence) infoPresence.textContent = label;
 }
 
 async function acceptContact(peer: string): Promise<void> {
@@ -3895,6 +3942,7 @@ async function refreshContacts(): Promise<void> {
     leftGroups = left;
     groupInvites = invites;
     autoJoinGroups = groupSettings.auto_join;
+    paintNavBadge();
     const status = app.querySelector<HTMLElement>("#contacts-status");
     if (status) {
       const verified = contactsCache.filter((contact) => contact.trust_state === "verified").length;
@@ -3928,6 +3976,7 @@ async function refreshGroupInvites(): Promise<void> {
     if (JSON.stringify(invites) !== JSON.stringify(groupInvites)) {
       groupInvites = invites;
       paintGroupInvitations();
+      paintNavBadge();
     }
   } catch {
     /* keep the last list on a transient read failure */
@@ -4120,8 +4169,9 @@ async function saveNoticeSettings(): Promise<void> {
   const raise = app.querySelector<HTMLInputElement>('#notice-raise')?.checked ?? false;
   const preview = app.querySelector<HTMLInputElement>('#notice-preview')?.checked ?? true;
   const dmAlert = (app.querySelector<HTMLSelectElement>('#notice-dm-alert')?.value || 'standard') as DmAlert;
+  const inviteNotice = app.querySelector<HTMLInputElement>('#notice-invite')?.checked ?? true;
   try {
-    noticeSettings = await invoke('v1_set_notice_settings', { mode, raiseWindow: raise, preview, dmAlert });
+    noticeSettings = await invoke('v1_set_notice_settings', { mode, raiseWindow: raise, preview, dmAlert, inviteNotice: inviteNotice });
     noticeNotice = t('status.noticeSaved');
   } catch (error) {
     noticeNotice = displayError(error);
@@ -4148,11 +4198,12 @@ async function saveContactPrivacy(): Promise<void> {
 }
 
 async function handleIncomingNotice(payload: {
-  kind: "direct" | "group";
+  kind: "direct" | "group" | "invite";
   id: string;
   preview: string;
 }): Promise<void> {
   if (noticeSettings.mode === "off") return;
+  if (payload.kind === "invite" && !noticeSettings.invite_notice) return;
   if (document.hasFocus()) return;
   // A muted conversation still counts unread badges; it just never raises a
   // popup, the taskbar or the tray. Reading the fresh list keeps the gate
@@ -4160,7 +4211,7 @@ async function handleIncomingNotice(payload: {
   const list = await invoke<Conversation[]>('v1_list_conversations').catch(() => undefined);
   const conversation = list?.find((item) => item.kind === payload.kind && item.id === payload.id);
   if (conversation?.muted) return;
-  let name = payload.kind === 'group' ? t('群消息') : t('新的消息');
+  let name = payload.kind === 'group' ? t('群消息') : payload.kind === 'invite' ? t('群聊邀请') : t('新的消息');
   if (payload.kind === 'direct') {
     const contact = contactsCache.find((item) => item.fingerprint === payload.id);
     if (contact) name = contact.remark || contact.display_name;
@@ -4194,7 +4245,13 @@ async function handleIncomingNotice(payload: {
   }
 }
 
-async function openFromNotice(payload: { kind: "direct" | "group"; id: string }): Promise<void> {
+async function openFromNotice(payload: { kind: "direct" | "group" | "invite"; id: string }): Promise<void> {
+  if (payload.kind === "invite") {
+    page = "contacts";
+    render();
+    await refreshContacts();
+    return;
+  }
   if (payload.kind === "direct") {
     const contact = contactsCache.find((item) => item.fingerprint === payload.id);
     direct.clear();
@@ -4239,6 +4296,26 @@ function paintLeftGroups(): void {
     item.append(info, button);
     list.append(item);
   }
+}
+
+/// Red count badge on the messages nav icon: pending group invitations.
+function paintNavBadge(): void {
+  const nav = app.querySelector<HTMLButtonElement>('button[data-page="messages"]');
+  if (!nav) return;
+  const existing = nav.querySelector<HTMLElement>(".nav-badge");
+  const count = groupInvites.length;
+  if (!count) {
+    existing?.remove();
+    return;
+  }
+  if (existing) {
+    existing.textContent = count > 99 ? "99+" : String(count);
+    return;
+  }
+  const badge = document.createElement("span");
+  badge.className = "nav-badge";
+  badge.textContent = count > 99 ? "99+" : String(count);
+  nav.append(badge);
 }
 
 function paintGroupInvitations(): void {
@@ -4382,6 +4459,254 @@ async function createGroup(): Promise<void> {
   }
 }
 
+/// ── QQ-style ＋ menu: quick group creation and add-friend dialogs ──
+
+let sideModal: HTMLElement | null = null;
+let friendModalTimer = 0;
+
+function closeSideModal(): void {
+  sideModal?.remove();
+  sideModal = null;
+  if (friendModalTimer) {
+    window.clearInterval(friendModalTimer);
+    friendModalTimer = 0;
+  }
+}
+
+function sideModalShell(title: string, columns: boolean): { overlay: HTMLElement; body: HTMLElement } {
+  closeSideModal();
+  const overlay = document.createElement("div");
+  overlay.className = "side-modal-overlay";
+  const modal = document.createElement("div");
+  modal.className = "side-modal";
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.setAttribute("aria-label", title);
+  const head = document.createElement("div");
+  head.className = "side-modal-head";
+  const label = document.createElement("strong");
+  label.textContent = title;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "side-modal-close";
+  close.textContent = "×";
+  close.setAttribute("aria-label", t("关闭"));
+  close.addEventListener("click", closeSideModal);
+  head.append(label, close);
+  modal.append(head);
+  const body = document.createElement("div");
+  body.className = columns ? "side-modal-columns" : "side-modal-body";
+  modal.append(body);
+  overlay.append(modal);
+  overlay.addEventListener("click", (event) => {
+    if (event.target === overlay) closeSideModal();
+  });
+  document.body.append(overlay);
+  sideModal = overlay;
+  return { overlay, body };
+}
+
+/// 发起群聊：QQ 式两栏快速建群 — 左侧联系人勾选列表，右侧群名称 + 已选回显。
+function openCreateGroupModal(): void {
+  const { body } = sideModalShell(t("发起群聊"), true);
+  const left = document.createElement("div");
+  left.className = "side-modal-left";
+  const search = document.createElement("input");
+  search.type = "search";
+  search.maxLength = 64;
+  search.placeholder = t("搜索联系人");
+  search.className = "side-modal-search";
+  const list = document.createElement("div");
+  list.className = "group-pick-list side-modal-list";
+  left.append(search, list);
+
+  const right = document.createElement("div");
+  right.className = "side-modal-right";
+  const rightHead = document.createElement("div");
+  rightHead.className = "side-card-head";
+  rightHead.textContent = t("发起群聊");
+  const nameWrap = document.createElement("div");
+  nameWrap.className = "side-modal-namewrap";
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.maxLength = 64;
+  nameInput.placeholder = t("群聊名称");
+  nameInput.id = "side-group-name";
+  nameWrap.append(nameInput);
+  const chosen = document.createElement("div");
+  chosen.className = "group-pick-chosen";
+  const status = document.createElement("p");
+  status.className = "hint";
+  status.setAttribute("role", "status");
+  const foot = document.createElement("div");
+  foot.className = "group-pick-foot";
+  const counter = document.createElement("small");
+  counter.className = "group-members-hint";
+  const buttons = document.createElement("div");
+  buttons.className = "group-pick-actions";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "outline group-pick-cancel";
+  cancel.textContent = t("取消");
+  cancel.addEventListener("click", closeSideModal);
+  const done = document.createElement("button");
+  done.type = "button";
+  done.className = "outline group-pick-confirm";
+  done.textContent = t("完成");
+  buttons.append(cancel, done);
+  foot.append(counter, buttons);
+  right.append(rightHead, nameWrap, chosen, status, foot);
+  body.append(left, right);
+
+  const picked = new Set<string>();
+  const renderChosen = (): void => {
+    chosen.replaceChildren();
+    if (!picked.size) {
+      const hint = document.createElement("p");
+      hint.className = "group-members-hint";
+      hint.textContent = t("在左侧勾选要拉入群聊的联系人");
+      chosen.append(hint);
+      return;
+    }
+    for (const fingerprint of picked) {
+      const contact = contactsCache.find((item) => item.fingerprint === fingerprint);
+      const row = document.createElement("div");
+      row.className = "group-pick-chosen-row";
+      const name = document.createElement("span");
+      name.textContent = contact ? contact.remark || contact.display_name : fingerprint.slice(0, 8);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "linkish";
+      remove.textContent = t("移除");
+      remove.addEventListener("click", () => {
+        picked.delete(fingerprint);
+        renderChosen();
+        renderList();
+        counter.textContent = `${t("已选择")} ${picked.size}`;
+      });
+      row.append(name, remove);
+      chosen.append(row);
+    }
+  };
+  const renderList = (): void => {
+    const query = search.value.trim().toLowerCase();
+    list.replaceChildren();
+    const rows = contactsCache.filter(
+      (contact) =>
+        contact.trust_state === "verified" &&
+        (!query ||
+          contact.display_name.toLowerCase().includes(query) ||
+          contact.fingerprint.startsWith(query)),
+    );
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "side-empty";
+      empty.textContent = t("没有匹配的联系人");
+      list.append(empty);
+    }
+    for (const contact of rows) {
+      const row = document.createElement("label");
+      row.className = "group-pick-row";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = picked.has(contact.fingerprint);
+      box.addEventListener("change", () => {
+        if (box.checked) picked.add(contact.fingerprint);
+        else picked.delete(contact.fingerprint);
+        renderChosen();
+        counter.textContent = `${t("已选择")} ${picked.size}`;
+      });
+      const name = document.createElement("span");
+      name.className = "side-member-name";
+      name.textContent = contact.remark || contact.display_name;
+      row.append(box, name);
+      list.append(row);
+    }
+    counter.textContent = `${t("已选择")} ${picked.size}`;
+  };
+  search.addEventListener("input", renderList);
+  done.addEventListener("click", () => {
+    const name = nameInput.value.trim();
+    if (!name) {
+      status.textContent = t("请输入群聊名称");
+      return;
+    }
+    if (!picked.size) {
+      status.textContent = t("请至少选择一位已确认联系人");
+      return;
+    }
+    status.textContent = "";
+    done.disabled = true;
+    void (async () => {
+      try {
+        const created = await invoke<Group>("v1_create_group", { name, members: [...picked] });
+        closeSideModal();
+        workspace.notify(t("群聊已创建；邀请会在对方在线时送达。"));
+        direct.clear();
+        selfOpen = false;
+        page = "messages";
+        await groupChat.open(created.id, created.name);
+      } catch (error) {
+        done.disabled = false;
+        status.textContent = displayError(error);
+      }
+    })();
+  });
+  if (!contactsCache.length) void refreshContacts().then(renderList);
+  renderList();
+  renderChosen();
+  search.focus();
+}
+
+/// 添加朋友：搜索昵称/用户名 + 同网段未添加用户列表（复用发现页探测）。
+function openAddFriendModal(): void {
+  const { body } = sideModalShell(t("添加朋友"), false);
+  const bar = document.createElement("div");
+  bar.className = "side-modal-searchbar";
+  const search = document.createElement("input");
+  search.type = "search";
+  search.maxLength = 64;
+  search.placeholder = t("搜索昵称或用户名");
+  search.id = "friend-modal-search";
+  const refresh = document.createElement("button");
+  refresh.type = "button";
+  refresh.className = "outline";
+  refresh.textContent = t("立即刷新");
+  bar.append(search, refresh);
+  const list = document.createElement("ul");
+  list.className = "people side-modal-friends";
+  list.id = "friend-modal-list";
+  const status = document.createElement("p");
+  status.className = "hint";
+  status.setAttribute("role", "status");
+  body.append(bar, list, status);
+
+  const paintFriendList = (): void => {
+    if (!sideModal) return;
+    const query = search.value.trim().toLowerCase();
+    const rows = lanPeople.filter(
+      (person) =>
+        !person.known &&
+        (!query ||
+          (person.nickname || "").toLowerCase().includes(query) ||
+          (person.username || "").toLowerCase().includes(query) ||
+          person.qbird_id.toLowerCase().includes(query)),
+    );
+    list.innerHTML = rows.length
+      ? rows.map((person) => lanPersonRow(person, false)).join("")
+      : `<li class="people-empty">${lanLoading ? t("正在识别同网段用户…") : t("暂未发现其他用户。请确认对方已启动 Qbird，且与本机在同一网段。")}</li>`;
+  };
+  refresh.addEventListener("click", () => {
+    void refreshLanPeople(true).then(paintFriendList);
+  });
+  search.addEventListener("input", paintFriendList);
+  void refreshLanPeople(true).then(paintFriendList);
+  paintFriendList();
+  // Adding a friend flips its `known` flag in the background poll; repaint
+  // the dialog list until it is closed so the added row disappears.
+  friendModalTimer = window.setInterval(paintFriendList, 1500);
+}
+
 function render(): void {
   if (lockState.locked) {
     document.dispatchEvent(new Event("qbird:lock"));
@@ -4417,7 +4742,7 @@ function render(): void {
       <aside class="sidebar">
         <div class="team"><span class="team-mark">${teamLogoUrl ? `<img class="team-logo" src="${escapeText(teamLogoUrl)}" alt="${escapeText(t("团队 Logo"))}">` : icon("spark")}</span><div><strong>${team.name ? escapeText(team.name) : "Qbird"}</strong><small>LOCAL NETWORK MESSENGER</small></div></div>
         <div class="side-heading"><div><span class="eyebrow">${current.eyebrow}</span><h1>${current.title()}</h1></div></div>
-        ${page === "settings" || page === "about" ? `<div class="settings-links">${SETTINGS_TABS.map((tab) => `<button data-settings-tab="${tab.id}" class="${page === "settings" && settingsTab === tab.id ? "selected" : ""}">${tab.label()}</button>`).join("")}<button data-page="about" class="${page === "about" ? "selected" : ""}">${t("menu.about")}</button></div>` : page === "messages" ? `<div class="side-search"><input id="global-search" type="search" maxlength="200" placeholder="${t("side.searchAll")}" aria-label="${t("side.searchAll")}" value="${searchQuery.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"><select id="search-conversation" aria-label="${t("搜索范围")}">${searchScopeOptionsHtml()}</select></div><div id="search-results" class="search-hits" hidden></div><div id="conversation-list" class="conversation-list">${t("side.reading")}</div>` : page === "contacts" ? contactSidebarView() : `<div class="side-empty">${t("side.empty")}</div>`}
+        ${page === "settings" || page === "about" ? `<div class="settings-links">${SETTINGS_TABS.map((tab) => `<button data-settings-tab="${tab.id}" class="${page === "settings" && settingsTab === tab.id ? "selected" : ""}">${tab.label()}</button>`).join("")}<button data-page="about" class="${page === "about" ? "selected" : ""}">${t("menu.about")}</button></div>` : page === "messages" ? `<div class="side-search"><input id="global-search" type="search" maxlength="200" placeholder="${t("side.searchAll")}" aria-label="${t("side.searchAll")}" value="${searchQuery.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"><button data-action="side-add" class="side-add" aria-label="${t("发起聊天")}" title="${t("发起聊天")}">＋</button></div><div id="search-results" class="search-hits" hidden></div><div id="conversation-list" class="conversation-list">${t("side.reading")}</div>` : page === "contacts" ? contactSidebarView() : ""}
         <div class="side-foot"><span class="dot"></span>${t("side.localDesktop")}</div>
       </aside>
       <main class="workspace">
@@ -4445,6 +4770,8 @@ function render(): void {
   }
   applyComposerSettings();
   applyEmojiUI();
+  paintNavBadge();
+  paintPresenceHeader();
 }
 
 function paintDiscovery(): void {
@@ -4662,18 +4989,6 @@ async function saveLockIdle(): Promise<void> {
   }
 }
 
-function searchScopeOptionsHtml(): string {
-  const options = exportTargets
-    .map((item) => {
-      const key = `${item.kind}|${item.target}`;
-      const kindLabel =
-        item.kind === "self" ? t("自聊") : item.kind === "direct" ? t("单聊") : t("群聊");
-      return `<option value="${escapeText(key)}" ${searchScopeKey === key ? "selected" : ""}>${escapeText(kindLabel)} · ${escapeText(item.name)}</option>`;
-    })
-    .join("");
-  return `<option value="all" ${searchScopeKey === "all" ? "selected" : ""}>${t("全部会话")}</option>${options}`;
-}
-
 function scheduleSearch(): void {
   searchOffset = 0;
   searchHasMore = false;
@@ -4699,8 +5014,7 @@ async function runSearch(): Promise<void> {
   searchBusy = true;
   searchError = "";
   paintSearchList();
-  const [conversationKind, conversationId] =
-    searchScopeKey === "all" ? [null, null] : searchScopeKey.split("|");
+  const [conversationKind, conversationId] = [null, null];
   try {
     const hits = await invoke<SearchHit[]>("v1_search_all", {
       query,
@@ -4724,6 +5038,35 @@ async function runSearch(): Promise<void> {
       searchBusy = false;
       paintSearchList();
     }
+  }
+}
+
+/// Reminder cards pinned at the top of the conversation list for pending
+/// group invitations; the invitee must accept before joining (default mode).
+function paintConversationInvites(list: HTMLElement): void {
+  if (!isTauri() || demoMode) return;
+  for (const invite of groupInvites) {
+    const card = document.createElement("div");
+    card.className = "conversation-invite";
+    const title = document.createElement("strong");
+    title.textContent = t("群聊邀请");
+    const text = document.createElement("p");
+    text.textContent = `${invite.owner_name || t("群主")} ${t("邀请你加入")}「${invite.name}」 · ${invite.member_count} ${t("位成员")}`;
+    const actions = document.createElement("div");
+    actions.className = "conversation-invite-actions";
+    const accept = document.createElement("button");
+    accept.className = "outline invite-accept";
+    accept.textContent = t("同意");
+    accept.dataset.action = "accept-invite";
+    accept.dataset.id = invite.id;
+    const decline = document.createElement("button");
+    decline.className = "outline invite-decline";
+    decline.textContent = t("拒绝");
+    decline.dataset.action = "decline-invite";
+    decline.dataset.id = invite.id;
+    actions.append(accept, decline);
+    card.append(title, text, actions);
+    list.append(card);
   }
 }
 
@@ -4983,14 +5326,11 @@ app.addEventListener("input", (event) => {
     return;
   }
   if (!(target instanceof HTMLInputElement)) return;
-  if (target.id === 'direct-address') { direct.addressDraft(target.value); return; }
+  if (target.id === 'direct-info-address') { direct.addressDraft(target.value); return; }
   if (target.id === 'probe-port') probePort = target.value;
   if (target.id === 'scan-cidr') scanCidr = target.value;
   if (target.id === 'scan-block') scanBlacklistDraft = target.value;
   if (target.id === 'probe-address') { manualAddress = target.value; remoteFingerprint = ''; observedAddress = ''; paintDiscovery(); }
-  if (target.id === 'group-search-query') { groupChat.searchDraft('query', target.value); return; }
-  if (target.id === 'group-search-member') { groupChat.searchDraft('member', target.value); return; }
-  if (target.id === 'group-search-category') { groupChat.searchDraft('category', target.value); return; }
   if (target.id === 'backup-password') { backupPassword = target.value; return; }
   if (target.id === 'ua-password') { uaPassword = target.value; return; }
   if (target.id === 'contact-search') { contactQuery = target.value; void refreshContacts(); return; }
@@ -5050,6 +5390,8 @@ async function respondToInvite(id: string, accept: boolean): Promise<void> {
     invitesNotice = displayError(error);
   }
   paintGroupInvitations();
+  paintNavBadge();
+  void refreshConversations();
 }
 
 app.addEventListener("change", (event) => {
@@ -5058,11 +5400,6 @@ app.addEventListener("change", (event) => {
     setLang(target.value as Lang);
     syncLangToBackend(getLang());
     render();
-    return;
-  }
-  if (target instanceof HTMLSelectElement && target.id === "search-conversation") {
-    searchScopeKey = target.value;
-    scheduleSearch();
     return;
   }
   if (target instanceof HTMLInputElement && target.dataset.exportTarget) {
@@ -5138,8 +5475,6 @@ app.addEventListener("change", (event) => {
     return;
   }
   if (!(target instanceof HTMLSelectElement)) return;
-  if (target.id === "group-search-member") groupChat.searchDraft("member", target.value);
-  if (target.id === "group-search-category") groupChat.searchDraft("category", target.value);
 });
 app.addEventListener("click", (event) => {
   const target = event.target;
@@ -5197,14 +5532,23 @@ app.addEventListener("click", (event) => {
     workspace.openUrl(action.dataset.url);
     return;
   }
+  if (action?.dataset.action === 'group-send') { void groupChat.send(); return; }
+  if (action?.dataset.action === 'group-image') { void groupChat.pick('image'); return; }
+  if (action?.dataset.action === 'direct-screenshot' || action?.dataset.action === 'group-screenshot') { void takeScreenshot(); return; }
+  if (action?.dataset.action === 'group-file') { void groupChat.pick('file'); return; }
+  if (action?.dataset.action === 'group-reveal-file' && action.dataset.id) {
+    void invoke('v1_reveal_group_attachment', { groupId: groupChat.groupId, messageId: action.dataset.id })
+      .catch((error) => { groupChat.notify(displayError(error)); });
+    return;
+  }
   if (action?.dataset.action === 'direct-send') { void direct.send(); return; }
   if (action?.dataset.action === 'direct-reply' && action.dataset.id) { direct.quote(action.dataset.id); return; }
   if (action?.dataset.action === 'direct-cancel-reply') { direct.cancelQuote(); return; }
   if (action?.dataset.action === 'direct-jump' && action.dataset.id) { void direct.jumpTo(action.dataset.id); return; }
   if (action?.dataset.action === 'toggle-direct-info') { direct.toggleInfo(); return; }
-  if (action?.dataset.action === 'direct-find') { direct.toggleFind(); return; }
-  if (action?.dataset.action === 'direct-search-run') { void direct.runSearch(); return; }
+  if (action?.dataset.action === 'direct-find') { void openRecordsWindow('direct', direct.peer); return; }
   if (action?.dataset.action === 'direct-clear-history') { void direct.clearHistory(); return; }
+  if (action?.dataset.action === 'save-direct-address') { void direct.saveAddress(); return; }
   if (action?.dataset.action === 'open-contact-card') {
     const peer = direct.peer;
     if (!peer) return;
@@ -5464,9 +5808,12 @@ app.addEventListener("click", (event) => {
       void groupChat.saveNotice("");
     return;
   }
+  if (action?.dataset.action === 'open-group-pick') { groupChat.openPickModal(); return; }
+  if (action?.dataset.action === 'close-group-pick') { groupChat.closePickModal(); return; }
   if (action?.dataset.action === 'add-group-members') { void groupChat.addMembers(); return; }
+  if (action?.dataset.action === 'choose-group-avatar') { void chooseGroupAvatar(); return; }
   if (action?.dataset.action === 'dismiss-sync-banner') { void groupChat.dismissSyncBanner(); return; }
-  if (action?.dataset.action === 'group-settings-search') { groupChat.toggleSearch(); return; }
+  if (action?.dataset.action === 'group-settings-search') { void openRecordsWindow('group', groupChat.groupId); return; }
   if (action?.dataset.action === 'group-settings-clear') { void groupChat.clearHistory(); return; }
   if (action?.dataset.action === 'group-settings-exit') { void groupChat.leave(); return; }
   if (action?.dataset.action === 'remove-group-member' && action.dataset.member) { void groupChat.removeMember(action.dataset.member); return; }
@@ -5503,7 +5850,11 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'unlock') { void unlockApp(); return; }
   if (action?.dataset.action === 'save-lock-password') { void saveLockPassword(); return; }
   if (action?.dataset.action === 'save-lock-idle') { void saveLockIdle(); return; }
-  if (action?.dataset.action === 'chat-menu') { openChatMenu(action as HTMLElement, event); return; }
+  if (action?.dataset.action === 'chat-menu') { toggleChatSidebar(action as HTMLElement); return; }
+  if (action?.dataset.action === 'self-find') { void openRecordsWindow('self'); return; }
+  if (action?.dataset.action === 'side-add') { openSideAddMenu(action as HTMLElement, event); return; }
+  if (action?.dataset.action === 'toggle-member-grid') { groupChat.toggleMemberDetail(); return; }
+  if (action?.dataset.action === 'open-history-pick') { groupChat.openHistoryDialog(); return; }
   if (action?.dataset.action === 'open-hit' && action.dataset.kind && action.dataset.id && action.dataset.message) {
     void openSearchHit(action.dataset.kind, action.dataset.id, action.dataset.message, action.dataset.name || '');
     return;
@@ -5515,8 +5866,6 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'select-outbound' && remoteFingerprint) { selectFingerprint(remoteFingerprint); return; }
   if (action?.dataset.action === 'select-inbound' && action.dataset.fingerprint) { selectFingerprint(action.dataset.fingerprint); return; }
   if (action?.dataset.action === 'confirm-contact') { void confirmContact(); return; }
-  if (action?.dataset.action === 'group-search-close') { groupChat.closeSearch(); return; }
-  if (action?.dataset.action === 'group-search-run') { void groupChat.runSearch(); return; }
   if (action?.dataset.action === 'group-reply' && action.dataset.id) { void groupChat.quote(action.dataset.id); return; }
   if (action?.dataset.action === 'group-cancel-reply') { groupChat.cancelQuote(); return; }
   if (action?.dataset.action === 'group-jump' && action.dataset.id) { void groupChat.jumpTo(action.dataset.id); return; }
@@ -5669,8 +6018,8 @@ window.setInterval(() => {
     if (groupChat.groupId) void groupChat.load();
   }
   void refreshContactRequests();
+  void refreshGroupInvites();
   if (page === "contacts") {
-    void refreshGroupInvites();
     void refreshContacts();
     void refreshDissolvedGroups();
   }
@@ -5703,13 +6052,13 @@ if (isTauri()) {
     else if (groupChat.groupId) await groupChat.stagePaths([path]);
   }).catch(() => undefined);
   // Incoming-message notices: the backend only forwards, the frontend applies settings.
-  void listen<{ kind: "direct" | "group"; id: string; preview: string }>(
+  void listen<{ kind: "direct" | "group" | "invite"; id: string; preview: string }>(
     "qbird://notice",
     (event) => {
       void handleIncomingNotice(event.payload);
     },
   ).catch(() => undefined);
-  void listen<{ kind: "direct" | "group"; id: string }>("qbird://open-chat", (event) => {
+  void listen<{ kind: "direct" | "group" | "invite"; id: string }>("qbird://open-chat", (event) => {
     void openFromNotice(event.payload);
   }).catch(() => undefined);
   void refreshNoticeState();
