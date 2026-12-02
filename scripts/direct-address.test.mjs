@@ -13,13 +13,12 @@ test("the peer address card is gone from the direct chat history", () => {
   assert.doesNotMatch(history, /direct-address/);
 });
 
-test("the address editor lives in the contact info sidebar", () => {
-  assert.match(direct, /id="direct-info-address"/);
-  assert.match(direct, /id="direct-info-address-status"/);
-  assert.match(direct, /data-action="save-direct-address"/);
-  // The sidebar card must sit in the aside, before the preferences card.
+test("the address editor is no longer rendered in the sidebar (removed per review)", () => {
+  // The address card UI was dropped from the QQ-style sidebar; the underlying
+  // save logic stays (guarded by the missing input) for contact-card reuse.
   const aside = direct.slice(direct.indexOf('id="direct-side"'), direct.indexOf("</aside>"));
-  assert.match(aside, /direct-info-address/);
+  assert.doesNotMatch(aside, /direct-info-address/);
+  assert.doesNotMatch(aside, /save-direct-address/);
 });
 
 test("all address reads and statuses use the relocated controls", () => {

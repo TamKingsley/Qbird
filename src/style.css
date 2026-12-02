@@ -4205,7 +4205,14 @@ body.ws-open .shell {
    and the sidebar side by side (squeeze, not overlap). */
 .self-chat.has-info { display: flex; flex-direction: column; }
 .chat-columns { flex: 1; min-height: 0; display: flex; align-items: stretch; }
-.chat-main { flex: 1; min-width: 320px; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+/* Flex column (not a fixed row grid): the header now lives outside .chat-main,
+   so the visible children vary per view — flex keeps history growing and the
+   composer pinned to the bottom regardless. */
+.chat-main { flex: 1; min-width: 320px; min-height: 0; display: flex; flex-direction: column; }
+.chat-main > .chat-history { flex: 1 1 auto; }
+.chat-main > .chat-compose,
+.chat-main > .group-notice-editor,
+.chat-main > .readonly-note { flex: none; }
 .chat-side { position: relative; flex: none; display: flex; flex-direction: column; width: var(--side-width, 280px); min-height: 0; background: var(--surface); border-left: 1px solid var(--line); box-shadow: -12px 0 30px rgba(80, 60, 40, .10); }
 .chat-side.collapsed { width: 0; border-left: 0; box-shadow: none; }
 .chat-side.collapsed .side-body, .chat-side.collapsed .side-resizer { display: none; }
@@ -4282,16 +4289,18 @@ body.ws-open .shell {
 }
 .member-tile.member-add {
   cursor: pointer;
-  color: var(--text-3);
-  border: 1px dashed var(--line-input);
-  border-radius: 9px;
-  justify-content: center;
-  width: 36px;
+  width: 44px;
+  height: 44px;
   margin: 0 auto;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--accent-soft);
+  border-radius: 10px;
+  background: var(--accent-wash);
 }
-.member-tile.member-add b { font-size: 16px; font-weight: 500; }
-.member-tile.member-add:hover { border-color: var(--accent-soft); color: var(--accent); background: var(--accent-wash); }
-.member-tile.member-add small { font-size: 10px; }
+.member-tile.member-add b { font-size: 18px; line-height: 1; font-weight: 500; color: var(--accent); }
+.member-tile.member-add:hover { border-style: solid; background: var(--accent-soft); }
+.member-tile.member-add:hover b { color: #fff; }
 .member-detail { margin: 0 0 10px; padding-top: 8px; border-top: 1px dashed var(--line-input); }
 
 .detail-line {
