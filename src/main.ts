@@ -3831,16 +3831,24 @@ async function refreshPresence(): Promise<void> {
 }
 
 function paintPresenceHeader(): void {
-  const dot = app.querySelector<HTMLElement>("#direct-presence");
-  if (!dot) return;
   const peer = direct.peer;
-  dot.hidden = !peer;
-  if (!peer) return;
-  const online = presence.get(peer) === true;
-  dot.classList.toggle("online", online);
-  dot.title = online ? t("在线：局域网可见或地址可连接") : t("离线：当前不可达");
+  const online = !!peer && presence.get(peer) === true;
+  const label = peer ? (online ? t("在线") : t("离线")) : "";
+  // The chat header keeps only the title line (same height as the group
+  // header); presence lives in the sidebar identity card.
+  const dot = app.querySelector<HTMLElement>("#direct-presence");
+  if (dot) {
+    dot.hidden = !peer;
+    if (peer) {
+      dot.classList.toggle("online", online);
+      dot.title = online ? t("在线：局域网可见或地址可连接") : t("离线：当前不可达");
+    }
+  }
   const text = app.querySelector<HTMLElement>("#direct-presence-text");
-  if (text) text.textContent = online ? t("在线") : t("离线");
+  if (text) text.textContent = label;
+  direct.presenceLabel = label;
+  const infoPresence = app.querySelector<HTMLElement>("#direct-info-presence");
+  if (infoPresence) infoPresence.textContent = label;
 }
 
 async function acceptContact(peer: string): Promise<void> {
@@ -4492,6 +4500,7 @@ function render(): void {
   applyComposerSettings();
   applyEmojiUI();
   paintNavBadge();
+  paintPresenceHeader();
 }
 
 function paintDiscovery(): void {
