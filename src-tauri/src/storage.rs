@@ -1643,6 +1643,18 @@ impl Store {
             params![fingerprint, remark, category])? == 1)
     }
 
+    /// Refreshes the peer-reported display_name from a ProfileName frame.
+    /// The local remark is never touched, so user-chosen names keep priority.
+    pub fn update_contact_display_name(&self, fingerprint: &str, name: &str) -> Result<bool> {
+        if !valid_fingerprint(fingerprint) { return Err(rusqlite::Error::InvalidQuery); }
+        if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(self.connection.execute(
+            "UPDATE contacts SET display_name = ?2 WHERE fingerprint = ?1 AND trust_state = 'verified'",
+            params![fingerprint, name])? == 1)
+    }
+
     pub fn get_profile(&self) -> Result<Profile> {
         let read = |key: &str| -> Result<Option<String>> {
             self.connection.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0)).optional()
@@ -2602,7 +2614,9 @@ impl Store {
             "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
             params![group_id, actor], |row| row.get(0),
         ).optional()?;
-        if !matches!(actor_role.as_deref(), Some("owner") | Some("admin")) { return Ok(false); }
+        // QQ-style: every active member may invite; the invited peers still
+        // confirm the join themselves, so this widens reach, not trust.
+        if actor_role.is_none() { return Ok(false); }
         let active_before: i64 = tx.query_row(
             "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND active = 1",
             [group_id], |row| row.get(0),
@@ -6508,6 +6522,23 @@ mod tests {
     }
 
     #[test]
+    fn profile_name_updates_display_name_but_never_the_remark() {
+        let store = memory_store();
+        let peer = "a".repeat(64);
+        store.add_candidate(&peer, "Old Name").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        store.set_contact_profile(&peer, Some("本地备注"), None).unwrap();
+        assert!(store.update_contact_display_name(&peer, "New Name").unwrap());
+        let contact = store.list_contacts().unwrap().into_iter().next().unwrap();
+        assert_eq!(contact.display_name, "New Name");
+        assert_eq!(contact.remark.as_deref(), Some("本地备注"));
+        // Unverified fingerprints are never touched.
+        let stranger = "b".repeat(64);
+        store.add_candidate(&stranger, "Stranger").unwrap();
+        assert!(!store.update_contact_display_name(&stranger, "X").unwrap());
+    }
+
+    #[test]
     fn group_batch_invite_is_atomic_and_role_aware() {
         let store = memory_store();
         let owner = "b".repeat(64);
@@ -6536,9 +6567,16 @@ mod tests {
         // Re-inviting an active member rejects the batch instead of silently skipping.
         assert!(!store.add_group_members(&group.id, &owner, &[carol.clone(), dan.clone()], 5).unwrap());
 
-        // An ordinary member may not invite at all, not even a valid contact.
-        assert!(!store.add_group_members(&group.id, &carol, &[erin.clone()], 6).unwrap());
-        assert_eq!(active(&store), 4);
+        // QQ-style invite policy: an ordinary member may invite a verified
+        // contact; the invited peers still confirm the join themselves.
+        let frank = "f".repeat(64);
+        store.add_candidate(&frank, "Frank").unwrap();
+        store.confirm_candidate(&frank).unwrap();
+        assert!(store.add_group_members(&group.id, &carol, &[frank.clone()], 6).unwrap());
+
+        // An unknown contact still rejects the whole batch.
+        assert!(!store.add_group_members(&group.id, &carol, &[erin.clone()], 7).unwrap());
+        assert_eq!(active(&store), 5);
     }
 
     #[test]

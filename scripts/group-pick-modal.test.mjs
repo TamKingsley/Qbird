@@ -16,14 +16,23 @@ test("the picker opens as a centered modal instead of an inline sidebar panel", 
   assert.doesNotMatch(group, /this\.paintAddMember\(box/);
 });
 
-test("the modal keeps locked in-group rows, the filter and history attachment", () => {
-  const body = group.slice(group.indexOf("private paintAddMember(inGroup"), group.indexOf("openPickModal(): void"));
+test("the modal keeps locked in-group rows, the filter and the QQ attach row", () => {
+  const body = group.slice(group.indexOf("private paintAddMember(inGroup"), group.indexOf("openHistoryDialog(): void"));
   assert.match(body, /this\.renderPickRows\(list, inGroup\)/);
   assert.match(body, /group-sync-toggle/);
-  assert.match(body, /group-sync-limit/);
-  assert.match(body, /group-history-pick/);
-  assert.match(body, /group-history-list/);
+  assert.match(body, /附加聊天记录/);
+  assert.match(body, /open-history-pick/);
+  assert.doesNotMatch(body, /group-history-pick/);
+  assert.match(group, /group-history-list/);
   assert.match(group, /group-pick-row\$\{locked \? ' locked' : ''\}/);
+});
+
+test("the secondary history dialog has a live count and clear-selection", () => {
+  const body = group.slice(group.indexOf("openHistoryDialog(): void"), group.indexOf("private refreshAttachLimit"));
+  assert.match(body, /选择以下消息/);
+  assert.match(body, /取消选中/);
+  assert.match(body, /repaintHistoryCount\(\)/);
+  assert.match(group, /private repaintHistoryCount\(\)/);
 });
 
 test("the right column echoes the chosen members with removable rows", () => {

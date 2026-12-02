@@ -2819,7 +2819,7 @@ pub fn v1_add_group_members(state: tauri::State<'_, AppState>, group_id: String,
     }
     let added = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
         .add_group_members(&group_id, &actor, &targets, now).map_err(|_| "无法添加成员".to_owned())?;
-    if added { Ok(()) } else { Err("只有群主和管理员可以邀请，且联系人须已确认、尚未在群中".into()) }
+    if added { Ok(()) } else { Err("联系人须已确认好友、且尚未在群中".into()) }
 }
 
 /// Recent messages offered by the inviter's own history, newest first. The
@@ -2844,8 +2844,8 @@ pub fn v1_sync_group_history(state: tauri::State<'_, AppState>, group_id: String
     let now = unix_now()?;
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
     match store.get_member_role(&group_id, &self_id).map_err(|_| "无法读取群身份".to_owned())?.as_deref() {
-        Some("owner") | Some("admin") => {}
-        _ => return Err("只有群主或管理员可以同步聊天记录".into()),
+        Some(_) => {}
+        _ => return Err("只有群成员可以同步聊天记录".into()),
     }
     if from_name.is_empty() || from_name.len() > 128 || from_name.chars().any(char::is_control) {
         return Err("无效的名字".into());

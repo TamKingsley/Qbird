@@ -511,6 +511,9 @@ async function openSelf(): Promise<void> {
   try {
     await invoke("v1_open_self");
     direct.clear();
+    // The view chain prefers an open group over everything else; leaving the
+    // group mounted made clicking the self chat look dead.
+    groupChat.clear();
     selfOpen = true;
     page = "messages";
     menuOpen = false;
@@ -518,9 +521,9 @@ async function openSelf(): Promise<void> {
     selfHasOlder = false;
     render();
     await loadSelfMessages(false);
-  } catch {
-    const status = app.querySelector<HTMLElement>("#contacts-status");
-    if (status) status.textContent = t("无法打开自聊");
+  } catch (error) {
+    // Surface the failure instead of writing into a hidden status line.
+    workspace.notify(`${t("无法打开自聊")}：${displayError(error)}`);
   }
 }
 
@@ -945,9 +948,9 @@ function toggleSelfSide(): void {
 
 function selfChatView(): string {
   return `<section class="self-chat has-info" aria-label="${escapeText(t("自聊"))}">
+    <header class="chat-header"><div><strong>自己</strong><small>仅保存在本机</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="self" aria-label="${escapeText(t("会话菜单"))}" title="${escapeText(t("会话菜单"))}">⋯</button></div></header>
     <div class="chat-columns">
     <div class="chat-main">
-    <header class="chat-header"><div><strong>自己</strong><small>仅保存在本机</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="self" aria-label="${escapeText(t("会话菜单"))}" title="${escapeText(t("会话菜单"))}">⋯</button></div></header>
     <div class="chat-history" id="self-history" aria-label="${escapeText(t("自聊记录"))}"><button class="load-older" data-action="self-older" hidden>加载更早消息</button><div id="self-messages"></div></div>
     <div class="chat-compose"><label for="self-input">消息</label><textarea id="self-input" rows="3" maxlength="32768" placeholder="${escapeText(t("写点什么…"))}"></textarea>${composerTools("self", "Enter 发送 · Shift+Enter 换行", false)}<p id="self-error" role="status"></p></div>
     </div>
@@ -5582,6 +5585,7 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'chat-menu') { toggleChatSidebar(action as HTMLElement); return; }
   if (action?.dataset.action === 'self-find') { void openRecordsWindow('self'); return; }
   if (action?.dataset.action === 'toggle-member-grid') { groupChat.toggleMemberDetail(); return; }
+  if (action?.dataset.action === 'open-history-pick') { groupChat.openHistoryDialog(); return; }
   if (action?.dataset.action === 'open-hit' && action.dataset.kind && action.dataset.id && action.dataset.message) {
     void openSearchHit(action.dataset.kind, action.dataset.id, action.dataset.message, action.dataset.name || '');
     return;

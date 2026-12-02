@@ -305,6 +305,11 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                     protocol::write_frame(&mut stream, &again)?;
                 }
             }
+            Payload::ProfileName { name } => {
+                store.lock().map_err(|_| invalid("store unavailable"))?
+                    .update_contact_display_name(&peer, &name)
+                    .map_err(|_| invalid("store unavailable"))?;
+            }
             Payload::ProfileAvatarRequest { id } => {
                 let db = store.lock().map_err(|_| invalid("store unavailable"))?;
                 if !db.avatar_authorized(&self_id, &peer)? { return Err(invalid("avatar access denied").into()); }
@@ -1053,6 +1058,15 @@ fn send_text(identity: &Identity, store: &Mutex<Store>, peer: &str, address: Soc
     gate.inbound(&reply)?;
     if reply != (Payload::Ack { id: message.id.clone() }) { return Err(invalid("invalid acknowledgement").into()); }
     if !store.lock().map_err(|_| invalid("store unavailable"))?.ack_direct(peer, &message.id)? { return Err(invalid("message state changed").into()); }
+    // Best-effort profile-name announcement after the message is safely
+    // delivered: receivers refresh the contact name, older peers that cannot
+    // parse the frame simply close the already-acknowledged connection.
+    let nickname = store.lock().map_err(|_| invalid("store unavailable"))?.get_profile()?.nickname;
+    if !nickname.trim().is_empty() {
+        let announce = Payload::ProfileName { name: nickname };
+        gate.outbound(&announce)?;
+        protocol::write_frame(&mut stream, &announce)?;
+    }
     Ok(())
 }
 
