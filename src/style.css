@@ -1938,6 +1938,21 @@ body.ws-open .shell {
   height: 11px;
   vertical-align: -1.5px;
 }
+.conversation-row .group-mark {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+  color: currentColor;
+  vertical-align: -2px;
+}
+.conversation-row .group-mark svg {
+  width: 14px;
+  height: 14px;
+}
+.conversation-row .group-name {
+  display: flex;
+  align-items: center;
+}
 .conversation-row.muted strong {
   color: #7d6a5c;
 }
