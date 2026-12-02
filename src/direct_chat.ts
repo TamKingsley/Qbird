@@ -179,7 +179,9 @@ export class DirectChat {
     this.paintInfoChecks();
   }
 
-  private displayName(): string {
+  /// Current display name (remark wins, fingerprint prefix as fallback);
+  /// main.ts's poll reads it to detect peer-side renames.
+  displayName(): string {
     return this.name || this.peer.slice(0, 8);
   }
 
@@ -202,7 +204,7 @@ export class DirectChat {
     const startWidth = this.infoWidth;
     handle.setPointerCapture(event.pointerId);
     const move = (e: PointerEvent) => {
-      this.infoWidth = Math.min(420, Math.max(220, Math.round(startWidth + startX - e.clientX)));
+      this.infoWidth = Math.min(420, Math.max(240, Math.round(startWidth + startX - e.clientX)));
       side.style.setProperty("--side-width", `${this.infoWidth}px`);
     };
     const finish = () => {
@@ -233,7 +235,9 @@ export class DirectChat {
   private async loadInfoPrefs(): Promise<void> {
     const prefs = parseInfoPanel(await readUiPref(DIRECT_INFO_PREF));
     this.infoOpen = prefs.open;
-    this.infoWidth = prefs.width;
+    // Stored widths may come from an older build with a smaller floor; clamp
+    // so the sidebar content always fits when expanded.
+    this.infoWidth = Math.min(420, Math.max(240, Math.round(prefs.width)));
     if (shouldAutoCollapse(window.innerWidth) && this.infoOpen) {
       this.infoOpen = false;
       void writeUiPref(

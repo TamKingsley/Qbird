@@ -660,12 +660,18 @@ button:focus-visible {
   min-height: 64px;
   max-height: 220px;
   resize: vertical;
-  border: 0;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
   background: transparent;
   color: var(--text);
   font: inherit;
-  line-height: 1.6;
+  line-height: 1.7;
   outline-color: var(--accent);
+}
+.chat-compose textarea:focus {
+  border-color: var(--line-input);
+  outline: none;
 }
 .chat-compose .compose-editor {
   display: block;
@@ -4228,7 +4234,9 @@ body.ws-open .shell {
 .side-notice.empty { color: var(--text-3); }
 .side-notice.expanded { display: block; overflow: visible; }
 .side-more { margin-top: 6px; }
-.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1px solid var(--line-input); border-radius: 7px; background: var(--surface); color: var(--text); font-size: 12px; }
+/* Scoped to the member-filter input: a bare .side-search rule here used to
+   clobber the messages toolbar's padding and push the ＋ against the edge. */
+input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1px solid var(--line-input); border-radius: 7px; background: var(--surface); color: var(--text); font-size: 12px; }
 .side-card .group-member-row { gap: 6px; padding: 5px 0; flex-wrap: wrap; }
 .side-member-avatar { flex: 0 0 26px; width: 26px; height: 26px; border-radius: 8px; font-size: 11px; }
 .side-member-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5c5046; font-size: 12px; }
@@ -4291,18 +4299,24 @@ body.ws-open .shell {
 }
 .member-tile.member-add {
   cursor: pointer;
-  width: 44px;
-  height: 44px;
-  margin: 0 auto;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+.member-tile.member-add .member-add-box {
   display: grid;
   place-items: center;
+  width: 36px;
+  height: 36px;
   border: 1px dashed var(--accent-soft);
-  border-radius: 10px;
+  border-radius: 9px;
+  color: var(--accent);
+  font-size: 18px;
+  line-height: 1;
   background: var(--accent-wash);
+  transition: background .15s ease;
 }
-.member-tile.member-add b { font-size: 18px; line-height: 1; font-weight: 500; color: var(--accent); }
-.member-tile.member-add:hover { border-style: solid; background: var(--accent-soft); }
-.member-tile.member-add:hover b { color: #fff; }
+.member-tile.member-add:hover .member-add-box { background: var(--accent-soft); color: #fff; border-style: solid; }
 .member-detail { margin: 0 0 10px; padding-top: 8px; border-top: 1px dashed var(--line-input); }
 
 /* ── QQ-style attach row + secondary history dialog ── */
@@ -4339,7 +4353,8 @@ body.ws-open .shell {
 .group-history-overlay { z-index: 60; }
 .group-history-modal { max-width: 520px; width: 76%; max-height: 70vh; display: flex; flex-direction: column; }
 .group-history-modal .side-card-head { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
-.group-history-modal .group-history-list { flex: 1; min-height: 0; overflow-y: auto; }
+.group-history-modal .group-history-list { flex: 1; min-height: 0; overflow-y: auto; max-height: none; }
+.group-history-modal { max-height: 82vh; }
 .group-history-actions {
   display: flex;
   align-items: center;
@@ -4574,8 +4589,12 @@ body.ws-open .shell {
 .group-pick-row.locked, .group-pick-row.locked input { color: var(--text-3); cursor: default; }
 .group-pick-row input[type="checkbox"] { flex: none; margin: 0; }
 .group-pick-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.group-pick-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .group-pick-foot .group-members-hint { margin: 0; }
-.group-pick-confirm { margin: 0; padding: 6px 14px; }
+.group-pick-confirm { margin: 0; padding: 8px 18px; font-weight: 600; }
+.group-pick-foot button,
+.group-history-actions button { white-space: nowrap; min-width: 76px; }
+.group-history-actions .group-pick-cancel { min-width: 64px; }
 
 .conversation-row.pinned { background: var(--accent-wash); }
 .conversation-row.pinned strong::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 2px; background: var(--accent-soft); vertical-align: 1px; }
@@ -4620,3 +4639,89 @@ body.ws-open .shell {
 #direct-info-search { margin-top: 8px; }
 #direct-info-search .search-results { max-height: 180px; overflow-y: auto; }
 #direct-info-search[hidden] { display: none; }
+
+/* ── QQ-style ＋ menu dialogs: quick group creation & add friend ── */
+.side-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(60, 45, 30, 0.35);
+  display: grid;
+  place-items: center;
+}
+.side-modal {
+  width: 640px;
+  max-width: 92vw;
+  max-height: 82vh;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 18px 50px rgba(60, 45, 30, 0.25);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.side-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.side-modal-close {
+  border: 0;
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--text-3);
+  cursor: pointer;
+  padding: 2px 6px;
+}
+.side-modal-columns { display: flex; align-items: stretch; flex: 1; min-height: 0; }
+.side-modal-left {
+  flex: 1.2;
+  min-width: 0;
+  padding: 14px;
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+.side-modal-right { flex: 1; min-width: 0; padding: 14px; display: flex; flex-direction: column; }
+.side-modal-body { padding: 14px 18px; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.side-modal-search {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line-input);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.side-modal-list { flex: 1; min-height: 0; overflow-y: auto; max-height: none; margin-bottom: 0; }
+.side-modal-namewrap { margin-bottom: 8px; }
+.side-modal-namewrap input {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line-input);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.side-modal-searchbar { display: flex; gap: 8px; margin-bottom: 10px; }
+.side-modal-searchbar input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line-input);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.side-modal-friends { flex: 1; min-height: 0; overflow-y: auto; max-height: 56vh; margin: 0; }
+.side-modal .group-pick-chosen { flex: 1; min-height: 80px; }

@@ -1495,14 +1495,15 @@ export class GroupChat {
       tile.append(avatar, name);
       grid.append(tile);
     }
-    // QQ-style: every member sees the add tile; invites are confirmed by the
-    // invited peers, so opening the picker is safe for everyone.
+    // QQ-style: every member sees the add tile — a dashed square matching the
+    // avatar size with the ＋ inside and the 添加 label below, like a member.
     const add = document.createElement('button');
     add.type = 'button';
     add.className = 'member-tile member-add';
     add.dataset.action = 'open-group-pick';
     add.setAttribute('aria-label', t('邀请成员'));
-    const plus = document.createElement('b');
+    const plus = document.createElement('span');
+    plus.className = 'member-add-box';
     plus.textContent = '＋';
     const label = document.createElement('small');
     label.textContent = t('添加');
@@ -1568,7 +1569,7 @@ export class GroupChat {
     cancel.className = 'outline group-pick-cancel';
     cancel.textContent = t('取消');
     cancel.dataset.action = 'close-group-pick';
-    foot.append(cancel);
+    foot.querySelector('.group-pick-actions')?.append(cancel);
     right.append(foot);
     modal.append(right);
 
@@ -1718,12 +1719,14 @@ export class GroupChat {
     counter.textContent = over
       ? t('超出群成员上限，请减少邀请人数。')
       : `${t('已选择')} ${this.picked.size}/${seats}`;
+    const buttons = document.createElement('div'); buttons.className = 'group-pick-actions';
     const confirm = document.createElement('button');
     confirm.className = 'outline group-pick-confirm';
     confirm.textContent = t('邀请进群');
     confirm.dataset.action = 'add-group-members';
     confirm.disabled = this.picked.size === 0 || over;
-    foot.append(counter, confirm);
+    buttons.append(confirm);
+    foot.append(counter, buttons);
     return foot;
   }
 

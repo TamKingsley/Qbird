@@ -76,8 +76,8 @@ test("styles for the new pieces exist", () => {
   assert.match(style, /\.detail-row \{/);
   assert.match(style, /\.qq-switch/);
   // the add tile must be high-contrast (accent), not near-invisible
-  assert.match(style, /\.member-tile\.member-add \{[\s\S]{0,220}var\(--accent/);
-  assert.match(style, /\.member-tile\.member-add b \{[\s\S]{0,80}color: var\(--accent\)/);
+  assert.match(style, /\.member-tile\.member-add \{[\s\S]{0,220}cursor: pointer/);
+  assert.match(style, /\.member-add-box \{[\s\S]{0,220}color: var\(--accent\)/);
 });
 
 test("new labels are localized", () => {

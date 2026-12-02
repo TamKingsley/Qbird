@@ -1371,6 +1371,17 @@ impl Store {
         ).optional()
     }
 
+    /// Verified contacts together with their last known address; used for
+    /// profile-name announcements after a rename.
+    pub fn verified_contact_addresses(&self) -> Result<Vec<(String, String)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT c.fingerprint, a.address FROM contacts c
+             JOIN contact_addresses a ON a.peer = c.fingerprint
+             WHERE c.trust_state = 'verified' LIMIT 1000")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
     /// The caller wraps to None after reaching the end of the peer-key order.
     pub fn next_pending_delivery(&self, after: Option<&str>) -> Result<Option<PendingDelivery>> {
         if after.is_some_and(|peer| !valid_fingerprint(peer)) { return Err(rusqlite::Error::InvalidQuery); }
