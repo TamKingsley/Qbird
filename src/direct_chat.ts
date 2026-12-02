@@ -84,6 +84,9 @@ export class DirectChat {
   peer = "";
   private name = "";
   private infoOpen = true;
+  /// Last known presence label for the sidebar identity card; kept in sync by
+  /// main.ts's paintPresenceHeader so the card survives full re-renders.
+  presenceLabel: string | null = null;
   private infoWidth = 280;
   private infoMuted = false;
   private infoPinned = false;
@@ -146,7 +149,7 @@ export class DirectChat {
     return `<section class="self-chat has-info" aria-label="${t("单聊")}">
       <div class="chat-columns">
       <div class="chat-main">
-      <header class="chat-header"><div><strong id="direct-name"></strong><span id="direct-presence" class="presence-dot" hidden></span><span id="direct-presence-text" class="presence-text"></span><small>${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
+      <header class="chat-header"><div><strong id="direct-name"></strong><small>${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
       <div class="chat-history" id="direct-history" aria-label="${t("单聊记录")}"><button class="load-older" data-action="direct-older" hidden>${t("加载更早消息")}</button><div id="direct-messages"></div><div id="direct-offers" class="direct-offers" hidden></div></div>
       <div class="chat-compose"><div class="reply-bar" id="direct-reply-bar" hidden><span id="direct-reply-text"></span><button class="outline" data-action="direct-cancel-reply">${t("取消引用")}</button></div><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><div id="direct-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></div>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"))}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
       </div>
@@ -295,8 +298,7 @@ export class DirectChat {
     const pinned = this.root.querySelector<HTMLInputElement>("#direct-info-pinned");
     if (pinned) pinned.checked = this.infoPinned;
     const presence = this.root.querySelector<HTMLElement>("#direct-info-presence");
-    const header = this.root.querySelector<HTMLElement>("#direct-presence-text");
-    if (presence && header) presence.textContent = header.textContent || "";
+    if (presence) presence.textContent = this.presenceLabel ?? "";
   }
 
   private async setInfoFlag(kind: "muted" | "pinned", value: boolean): Promise<void> {
