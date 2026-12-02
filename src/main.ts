@@ -945,9 +945,9 @@ function toggleSelfSide(): void {
 
 function selfChatView(): string {
   return `<section class="self-chat has-info" aria-label="${escapeText(t("自聊"))}">
-    <header class="chat-header"><div><strong>自己</strong><small>仅保存在本机</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="self" aria-label="${escapeText(t("会话菜单"))}" title="${escapeText(t("会话菜单"))}">⋯</button></div></header>
     <div class="chat-columns">
     <div class="chat-main">
+    <header class="chat-header"><div><strong>自己</strong><small>仅保存在本机</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="self" aria-label="${escapeText(t("会话菜单"))}" title="${escapeText(t("会话菜单"))}">⋯</button></div></header>
     <div class="chat-history" id="self-history" aria-label="${escapeText(t("自聊记录"))}"><button class="load-older" data-action="self-older" hidden>加载更早消息</button><div id="self-messages"></div></div>
     <div class="chat-compose"><label for="self-input">消息</label><textarea id="self-input" rows="3" maxlength="32768" placeholder="${escapeText(t("写点什么…"))}"></textarea>${composerTools("self", "Enter 发送 · Shift+Enter 换行", false)}<p id="self-error" role="status"></p></div>
     </div>

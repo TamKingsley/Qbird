@@ -12,7 +12,7 @@ const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
 const style = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
 const i18n = readFileSync(new URL("../src/i18n.ts", import.meta.url), "utf8");
 
-test("the chat header spans the full width and the sidebar sits below it", () => {
+test("group: header spans full width, sidebar sits below it", () => {
   const view = group.slice(group.indexOf("view(): string"), group.indexOf("  clear(): void"));
   const headerAt = view.indexOf("<header class=\"chat-header\"");
   const columnsAt = view.indexOf("<div class=\"chat-columns\">");
@@ -21,7 +21,19 @@ test("the chat header spans the full width and the sidebar sits below it", () =>
     "header must come before .chat-columns, which wraps .chat-main and the aside");
   assert.match(style, /\.self-chat\.has-info \{ display: flex; flex-direction: column; \}/);
   assert.match(style, /\.chat-columns \{ flex: 1; min-height: 0; display: flex; align-items: stretch; \}/);
-  assert.match(direct, /<div class="chat-columns">/);
+});
+
+test("direct/self: header lives in the chat column, sidebar reaches the window top", () => {
+  const self = main.slice(main.indexOf("selfChatView(): string"));
+  for (const [src, name] of [[direct, "direct"], [self, "self"]]) {
+    const columnsAt = src.indexOf("<div class=\"chat-columns\">");
+    const mainAt = src.indexOf("<div class=\"chat-main\">");
+    const headerAt = src.indexOf("<header class=\"chat-header\"");
+    assert.ok(columnsAt >= 0 && mainAt > columnsAt && headerAt > mainAt,
+      `${name}: header must be inside .chat-main, before the aside`);
+  }
+  assert.match(style, /\.chat-main \{ flex: 1; min-width: 320px; min-height: 0; display: flex; flex-direction: column; \}/);
+  assert.match(style, /\.chat-main > \.chat-history \{ flex: 1 1 auto; \}/);
 });
 
 test("the ⋯ button toggles panels per conversation kind, no dropdown", () => {
@@ -47,11 +59,13 @@ test("the group detail panel uses the QQ-style member tile grid", () => {
 });
 
 test("the direct-chat sidebar follows the QQ layout", () => {
-  const view = direct.slice(direct.indexOf("view(): string"));
+  const view = direct.slice(direct.indexOf("view(): string"), direct.indexOf("  /// A saved remark"));
   assert.match(view, /data-action="direct-find"[\s\S]{0,120}row-chev/);
   assert.match(view, /data-action="direct-clear-history"/);
-  assert.match(view, /<details class="side-card side-advanced">/);
   assert.match(view, /id="direct-info-prefs"/);
+  // address editor removed per review — no advanced fold in the sidebar
+  assert.doesNotMatch(view, /side-advanced/);
+  assert.doesNotMatch(view, /direct-info-address/);
 });
 
 test("the self chat has the same sidebar UX", () => {
@@ -66,7 +80,9 @@ test("styles for the new pieces exist", () => {
   assert.match(style, /\.member-grid \{/);
   assert.match(style, /\.detail-row \{/);
   assert.match(style, /\.qq-switch/);
-  assert.match(style, /\.side-advanced/);
+  // the add tile must be high-contrast (accent), not near-invisible
+  assert.match(style, /\.member-tile\.member-add \{[\s\S]{0,220}var\(--accent/);
+  assert.match(style, /\.member-tile\.member-add b \{[\s\S]{0,80}color: var\(--accent\)/);
 });
 
 test("new labels are localized", () => {
