@@ -786,6 +786,7 @@ const bySource: Record<string, Entry> = {
   '群文件引用实验功能未开启（设置 → 实验功能）': { zh: '群文件引用实验功能未开启（设置 → 实验功能）', tw: '群檔案引用實驗功能未開啟（設定 → 實驗功能）', en: 'Group file quoting is off (Settings → Experimental)' },
   '群消息': { zh: '群消息', tw: '群訊息', en: 'Group messages' },
   '群聊': { zh: '群聊', tw: '群聊', en: 'Group chat' },
+  '群聊会话': { zh: '群聊会话', tw: '群組聊天', en: 'Group conversation' },
   '群聊已创建；邀请会在对方在线时送达。': { zh: '群聊已创建；邀请会在对方在线时送达。', tw: '群聊已創建；邀請會在對方線上時送達。', en: 'Group created; invites deliver when members are online.' },
   '群聊已解散 · 仅可查看历史': { zh: '群聊已解散 · 仅可查看历史', tw: '群聊已解散 · 僅可查看歷史', en: 'Group dissolved · history only' },
   '群聊接收目录': { zh: '群聊接收目录', tw: '群聊接收目錄', en: 'Group-chat folder' },
