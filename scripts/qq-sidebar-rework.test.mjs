@@ -97,3 +97,14 @@ test("review round 4: avatar gate, invite-for-all, self-open fix, compose spacin
   assert.match(main, /async function openSelf\(\)[\s\S]{0,300}groupChat\.clear\(\);/);
   assert.match(style, /\.chat-compose label \{\s*display: block;\s*margin-bottom: 6px;/);
 });
+
+test("review round 6: picker footer buttons and history dialog header are not clipped", () => {
+  // evenly sized footer buttons with a real gap (no crowding / edge hugging)
+  const buttons = style.slice(style.indexOf(".group-pick-actions button,"));
+  assert.match(buttons, /min-width: 86px;[\s\S]{0,80}white-space: nowrap;/);
+  assert.match(style, /\.group-pick-actions \{ gap: 10px; \}/);
+  // the history header owns its layer so message rows cannot paint over the title
+  assert.match(style, /\.group-history-modal \{\s*position: relative;\s*isolation: isolate;/);
+  assert.match(style, /\.group-history-modal \.side-card-head \{[\s\S]{0,120}z-index: 2;[\s\S]{0,120}background: var\(--surface\);/);
+  assert.match(style, /\.group-history-modal \.group-history-list \{[\s\S]{0,120}overflow-y: auto;/);
+});
