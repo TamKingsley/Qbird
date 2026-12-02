@@ -207,6 +207,8 @@ export class GroupChat {
       }
       if (target.checked) this.picked.add(fingerprint); else this.picked.delete(fingerprint);
       this.repaintPickFoot();
+      const chosen = this.root.querySelector<HTMLElement>('.group-pick-chosen');
+      if (chosen) this.renderPickChosen(chosen);
     });
     this.root.addEventListener('pointerdown', (event) => this.startSideResize(event));
   }
@@ -243,7 +245,7 @@ export class GroupChat {
             <div class="side-section-head"><span>${t('群设置')}</span></div>
             <div class="settings-block">
               <div class="side-section-head"><span>${t('群成员')}</span></div>
-              <div class="setting-actions"><button class="outline" data-action="add-group-members">${t('邀请成员')}</button></div>
+              <div class="setting-actions"><button class="outline" data-action="open-group-pick">${t('邀请成员')}</button></div>
             </div>
             <div class="settings-block">
               <div class="side-section-head"><span>${t('群资料')}</span></div>
@@ -289,6 +291,7 @@ export class GroupChat {
       </div>
       </div>
       <aside class="chat-side${this.sideOpen ? '' : ' collapsed'}" id="group-side" style="--side-width:${this.sideWidth}px" aria-label="${t('群信息')}">
+        <button class="side-handle" data-action="toggle-group-side" aria-label="${t('收起群信息')}" title="${t('收起群信息')}">‹</button>
         <div class="side-resizer" aria-hidden="true"></div>
         <div class="side-body">
           <section class="side-card">
@@ -304,6 +307,7 @@ export class GroupChat {
           ${settingsCard}
         </div>
       </aside>
+      <div class="side-edge-zone" aria-hidden="true"><button class="side-float" data-action="toggle-group-side" aria-label="${t('展开群信息')}" title="${t('展开群信息')}">‹</button></div>
     </section>`;
   }
 
@@ -944,6 +948,7 @@ export class GroupChat {
       }
       if (generation === this.generation) {
         this.picked.clear(); this.pickFilter = '';
+        this.closePickModal();
         await this.loadMembers();
       }
     } catch (error) { if (generation === this.generation) this.notify(trError(error, t('无法添加成员'))); }
@@ -1448,8 +1453,15 @@ export class GroupChat {
       }
       box.append(row);
     }
-    // Inviting is a browse action; hiding it while filtering keeps the results list honest.
-    if (!query) this.paintAddMember(box, new Set(active.map(member => member.member)));
+    // Inviting opens the centered picker modal; hiding the entry while
+    // filtering keeps the results list honest.
+    if (!query && this.canManage) {
+      const entry = document.createElement('button');
+      entry.className = 'outline side-invite-entry';
+      entry.textContent = t('邀请成员');
+      entry.dataset.action = 'open-group-pick';
+      box.append(entry);
+    }
     if (this.isOwner) {
       const danger = document.createElement('button');
       danger.className = 'outline danger side-dissolve'; danger.textContent = t('解散群聊');
@@ -1458,23 +1470,32 @@ export class GroupChat {
     }
   }
 
-  /// The multi-select picker: verified contacts with checkboxes, locked rows
-  /// for people already in the group, a filter box, and one confirm action
-  /// for the whole batch.
-  private paintAddMember(box: HTMLElement, inGroup: Set<string>): void {
-    if (!this.canManage) return;
-    const panel = document.createElement('div'); panel.className = 'group-pick-panel';
+  /// The multi-select picker modal: a centered dialog with the contact
+  /// checklist on the left (locked rows for people already in the group),
+  /// the chosen members on the right, and the history attachment controls
+  /// above one confirm action for the whole batch.
+  private paintAddMember(inGroup: Set<string>): void {
+    this.closePickModal(true);
+    const overlay = document.createElement('div');
+    overlay.className = 'group-pick-overlay';
+    const modal = document.createElement('div');
+    modal.className = 'group-pick-modal';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', t('邀请联系人'));
+
+    const left = document.createElement('div');
+    left.className = 'group-pick-left';
     const head = document.createElement('div'); head.className = 'side-card-head'; head.textContent = t('邀请联系人');
-    panel.append(head);
+    left.append(head);
     const search = document.createElement('input');
     search.className = 'side-search'; search.type = 'search'; search.maxLength = 64;
     search.placeholder = t('搜索联系人'); search.value = this.pickFilter;
     search.id = 'group-pick-filter';
-    panel.append(search);
+    left.append(search);
     const list = document.createElement('div'); list.className = 'group-pick-list';
     this.renderPickRows(list, inGroup);
-    panel.append(list);
-    panel.append(this.buildPickFoot(inGroup));
+    left.append(list);
 
     const toggle = document.createElement('label'); toggle.className = 'group-sync-toggle';
     const toggleBox = document.createElement('input');
@@ -1488,19 +1509,80 @@ export class GroupChat {
     }
     limit.value = String(this.syncLimit);
     toggle.append(toggleBox, toggleText, limit);
-    panel.append(toggle);
+    left.append(toggle);
     const details = document.createElement('details'); details.className = 'group-history-pick'; details.open = this.syncEnabled;
     const summary = document.createElement('summary'); summary.textContent = t('选择要同步的消息');
     const historyList = document.createElement('div'); historyList.className = 'group-history-list';
     this.renderHistoryRows(historyList);
     const historyFoot = this.buildHistoryFoot();
     details.append(summary, historyList, historyFoot);
-    panel.append(details);
+    left.append(details);
+    modal.append(left);
 
+    const right = document.createElement('div');
+    right.className = 'group-pick-right';
+    const chosenHead = document.createElement('div'); chosenHead.className = 'side-card-head'; chosenHead.textContent = t('添加成员');
+    right.append(chosenHead);
+    const chosen = document.createElement('div'); chosen.className = 'group-pick-chosen';
+    this.renderPickChosen(chosen);
+    right.append(chosen);
     const hint = document.createElement('small'); hint.className = 'group-members-hint';
     hint.textContent = t('邀请会在对方在线时送达；勾选的记录会一并复制给新成员。');
-    panel.append(hint);
-    box.append(panel);
+    right.append(hint);
+    const foot = this.buildPickFoot(inGroup);
+    const cancel = document.createElement('button');
+    cancel.className = 'outline group-pick-cancel';
+    cancel.textContent = t('取消');
+    cancel.dataset.action = 'close-group-pick';
+    foot.append(cancel);
+    right.append(foot);
+    modal.append(right);
+
+    overlay.append(modal);
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) { this.picked.clear(); this.closePickModal(); }
+    });
+    this.root.append(overlay);
+    search.focus();
+  }
+
+  /// Refills the chosen-members column of the picker modal.
+  private renderPickChosen(host: HTMLElement): void {
+    host.replaceChildren();
+    if (!this.picked.size) {
+      const empty = document.createElement('p'); empty.className = 'side-empty';
+      empty.textContent = t('在左侧勾选要邀请的联系人');
+      host.append(empty);
+      return;
+    }
+    for (const fingerprint of this.picked) {
+      const contact = this.contacts.find((item) => item.fingerprint === fingerprint);
+      const row = document.createElement('div'); row.className = 'group-pick-chosen-row';
+      const name = document.createElement('span');
+      name.textContent = contact ? contact.display_name : fingerprint.slice(0, 8);
+      const remove = document.createElement('button');
+      remove.className = 'linkish'; remove.textContent = '✕';
+      remove.setAttribute('aria-label', t('移除'));
+      remove.addEventListener('click', () => {
+        this.picked.delete(fingerprint);
+        row.remove();
+        this.renderPickChosen(host);
+        this.repaintPickFoot();
+        const box = this.root.querySelector<HTMLInputElement>(`input[data-pick="${fingerprint}"]`);
+        if (box) box.checked = false;
+      });
+      row.append(name, remove);
+      host.append(row);
+    }
+  }
+
+  openPickModal(): void {
+    this.paintAddMember(this.pickInGroup());
+  }
+
+  closePickModal(keepPicked = false): void {
+    if (!keepPicked) this.picked.clear();
+    this.root.querySelector<HTMLElement>('.group-pick-overlay')?.remove();
   }
 
   private renderPickRows(list: HTMLElement, inGroup: Set<string>): void {

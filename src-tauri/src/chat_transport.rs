@@ -168,11 +168,21 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 })?;
             }
             Payload::GroupUpdate { id, group_id, name, owner, members } => {
+                // Members-list updates reuse this payload; only a first invite
+                // (we are not an active member yet) should raise a notice.
+                let first_invite = store.lock().map_err(|_| invalid("store unavailable"))?
+                    .group_membership(&group_id, &self_id).ok().flatten() != Some(true);
                 let payload = serde_json::json!({ "name": name, "owner": owner, "members": members }).to_string();
                 let result = store.lock().map_err(|_| invalid("store unavailable"))?
                     .receive_group_control(&self_id, &peer, "invite", &group_id, &payload, unix_now())?;
                 if !matches!(result, IncomingResult::Inserted | IncomingResult::Duplicate | IncomingResult::NotMember) {
                     return Err(invalid("group update rejected").into());
+                }
+                // A first invite leaves a pending group_invitations row instead of
+                // joining immediately; without a notice the invitee never learns
+                // that anything arrived unless they happen to open Contacts.
+                if first_invite && result == IncomingResult::Inserted {
+                    crate::notice::incoming("invite", &group_id, crate::notice::preview(&name));
                 }
                 acknowledge(&mut stream, &mut gate, &id)?;
             }

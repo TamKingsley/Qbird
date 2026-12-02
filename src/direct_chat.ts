@@ -146,7 +146,7 @@ export class DirectChat {
     return `<section class="self-chat has-info" aria-label="${t("单聊")}">
       <div class="chat-main">
       <header class="chat-header"><div><strong id="direct-name"></strong><span id="direct-presence" class="presence-dot" hidden></span><span id="direct-presence-text" class="presence-text"></span><small>${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
-      <div class="chat-history" id="direct-history" aria-label="${t("单聊记录")}"><div class="direct-address"><label for="direct-address">${t("联系人地址（仅连接提示）")}</label><div class="probe-row"><input id="direct-address" type="text" placeholder="192.168.1.8:42853"><button class="outline" data-action="save-direct-address">${t("保存地址")}</button></div><small>${t("地址不代表身份，连接时仍核对指纹。请在发现页面启动聊天服务；离线消息与文件须双方同时在线才能补发或续传。")}</small><p id="direct-address-status" role="status"></p></div><button class="load-older" data-action="direct-older" hidden>${t("加载更早消息")}</button><div id="direct-messages"></div><div id="direct-offers" class="direct-offers" hidden></div></div>
+      <div class="chat-history" id="direct-history" aria-label="${t("单聊记录")}"><button class="load-older" data-action="direct-older" hidden>${t("加载更早消息")}</button><div id="direct-messages"></div><div id="direct-offers" class="direct-offers" hidden></div></div>
       <div class="chat-compose"><div class="reply-bar" id="direct-reply-bar" hidden><span id="direct-reply-text"></span><button class="outline" data-action="direct-cancel-reply">${t("取消引用")}</button></div><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><div id="direct-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></div>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"))}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
       </div>
       <aside class="chat-side${this.infoOpen ? "" : " collapsed"}" id="direct-side" style="--side-width:${this.infoWidth}px" aria-label="${t("联系人信息")}">
@@ -156,6 +156,10 @@ export class DirectChat {
             <div class="side-card-head"><span>${t("联系人")}</span><button class="linkish" data-action="open-contact-card">${t("查看名片")}</button></div>
             <div class="direct-info-identity"><span class="av av-44" id="direct-info-avatar"></span><div><strong id="direct-info-name"></strong><small id="direct-info-presence"></small></div></div>
             <button class="outline info-action" data-action="direct-find">${t("查找聊天内容")}</button>
+          </section>
+          <section class="side-card">
+            <div class="side-section-head"><span>${t("联系人地址（仅连接提示）")}</span></div>
+            <div class="direct-info-address"><div class="probe-row"><input id="direct-info-address" type="text" placeholder="192.168.1.8:42853" aria-label="${t("联系人地址（仅连接提示）")}"><button class="outline" data-action="save-direct-address">${t("保存地址")}</button></div><small>${t("地址不代表身份，连接时仍核对指纹。请在发现页面启动聊天服务；离线消息与文件须双方同时在线才能补发或续传。")}</small><p id="direct-info-address-status" role="status"></p></div>
           </section>
           <section class="side-card"><div class="side-section-head"><span>${t("偏好")}</span></div><div id="direct-info-prefs"></div></section>
           <section class="side-card"><div class="side-section-head"><span>${t("操作")}</span></div><div id="direct-info-actions"></div></section>
@@ -469,7 +473,7 @@ export class DirectChat {
   }
 
   async saveAddress(): Promise<void> {
-    const input = this.root.querySelector<HTMLInputElement>("#direct-address");
+    const input = this.root.querySelector<HTMLInputElement>("#direct-info-address");
     if (!this.peer || !input) return;
     const peer = this.peer,
       generation = this.generation,
@@ -479,7 +483,7 @@ export class DirectChat {
       if (generation === this.generation) {
         this.address = address;
         if (input.value.trim() === address) this.addressDrafts.delete(peer);
-        this.status("#direct-address-status", t("地址已保存，正在尝试发送待发送消息…"));
+        this.status("#direct-info-address-status", t("地址已保存，正在尝试发送待发送消息…"));
       }
       let sent = 0;
       let failure = "";
@@ -490,7 +494,7 @@ export class DirectChat {
       }
       if (generation === this.generation) {
         this.status(
-          "#direct-address-status",
+          "#direct-info-address-status",
           failure
             ? `${failure}${t("。地址已保存，可稍后重试。")}`
             : sent > 0
@@ -501,7 +505,7 @@ export class DirectChat {
       }
     } catch (error) {
       if (generation === this.generation)
-        this.status("#direct-address-status", trError(error, t("无法保存地址")));
+        this.status("#direct-info-address-status", trError(error, t("无法保存地址")));
     }
   }
 
@@ -1034,17 +1038,17 @@ export class DirectChat {
       const address = await invoke<string | null>("v1_contact_address", { peer });
       if (generation === this.generation) {
         this.address = address ?? "";
-        const input = this.root.querySelector<HTMLInputElement>("#direct-address");
+        const input = this.root.querySelector<HTMLInputElement>("#direct-info-address");
         if (input && document.activeElement !== input)
           input.value = this.addressDrafts.get(peer) ?? this.address;
       }
     } catch {
-      this.status("#direct-address-status", t("无法读取联系人地址"));
+      this.status("#direct-info-address-status", t("无法读取联系人地址"));
     }
     await this.load(false, true);
     if (!this.address)
       this.status(
-        "#direct-address-status",
+        "#direct-info-address-status",
         t("尚未记录对方地址：消息会一直显示“待发送”，请填入对方 IP:端口并保存地址。"),
       );
     void this.loadOffers();
@@ -1138,7 +1142,7 @@ export class DirectChat {
       const address = await invoke<string | null>("v1_contact_address", { peer });
       if (generation !== this.generation || peer !== this.peer) return;
       this.address = address ?? "";
-      const input = this.root.querySelector<HTMLInputElement>("#direct-address");
+      const input = this.root.querySelector<HTMLInputElement>("#direct-info-address");
       if (input && document.activeElement !== input && !this.addressDrafts.has(peer))
         input.value = this.address;
     } catch {
@@ -1497,7 +1501,7 @@ export class DirectChat {
   render(): void {
     const name = this.root.querySelector<HTMLElement>("#direct-name");
     const input = this.root.querySelector<HTMLTextAreaElement>("#direct-input");
-    const address = this.root.querySelector<HTMLInputElement>("#direct-address");
+    const address = this.root.querySelector<HTMLInputElement>("#direct-info-address");
     if (name) name.textContent = this.name;
     if (input) input.value = this.drafts.get(this.peer) ?? "";
     if (address) address.value = this.addressDrafts.get(this.peer) ?? this.address;
