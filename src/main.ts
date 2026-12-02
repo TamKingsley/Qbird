@@ -700,37 +700,14 @@ async function hideConversation(conversation: Conversation, label: string): Prom
   }
 }
 
-/// WeChat-style "⋯" menu for the open conversation: chat records, export and hide.
-function openChatMenu(button: HTMLElement, event: MouseEvent): void {
+/// The "⋯" button no longer opens a dropdown: it toggles the info sidebar
+/// directly (QQ-style). Groups flip between the brief and detail panels;
+/// direct/self chats show or hide the sidebar.
+function toggleChatSidebar(button: HTMLElement): void {
   const kind = button.dataset.kind as "self" | "direct" | "group";
-  const items: ContextItem[] = [
-    // Find content always opens the standalone records window; the sidebars no
-    // longer embed a second, competing search surface.
-    { label: t('查找聊天内容'), run: () => { void openRecordsWindow(kind); } },
-    ...(kind === 'group' ? [
-      { label: groupChat.sideMode === 'brief' ? t('详细信息') : t('简要信息'), run: () => { groupChat.toggleSideMode(); } },
-      { label: t('群设置'), run: () => { groupChat.openSettings(); } },
-      { label: t('群公告'), run: () => { groupChat.toggleNoticeEditor(); } },
-      { label: groupChat.sideVisible ? t('隐藏群信息') : t('显示群信息'), run: () => { groupChat.toggleSide(); } },
-      ...(groupChat.isGroupOwner ? [
-        { label: t('群头像'), run: () => { void chooseGroupAvatar(); } },
-        { label: t('移除群头像'), run: () => { void clearGroupAvatar(); } },
-      ] : []),
-      { label: groupChat.isGroupOwner ? t('解散群聊') : t('退出群聊'), danger: true, run: () => { void groupChat.leave(); } },
-    ] : kind === 'direct' ? [
-      { label: t('查看名片'), run: () => { app.querySelector<HTMLElement>('[data-action="open-contact-card"]')?.click(); } },
-      { label: t('消息免打扰'), run: () => { app.querySelector<HTMLElement>('#direct-info-muted')?.click(); } },
-      { label: t('置顶会话'), run: () => { app.querySelector<HTMLElement>('#direct-info-pinned')?.click(); } },
-      { label: direct.infoVisible ? t('隐藏联系人信息') : t('显示联系人信息'), run: () => { direct.toggleInfo(); } },
-      { label: t('清空聊天记录'), danger: true, run: () => { void direct.clearHistory(); } },
-    ] : []),
-    { label: t('不显示此会话'), danger: true, run: () => {
-      if (kind === 'direct') void direct.hide();
-      else if (kind === 'group') void groupChat.hide();
-      else void hideSelf();
-    } },
-  ];
-  showContextMenu(event, items);
+  if (kind === "group") groupChat.toggleSideMode();
+  else if (kind === "direct") direct.toggleInfo();
+  else toggleSelfSide();
 }
 
 /// Opens (or focuses) the standalone chat-records window for the open conversation.
@@ -952,11 +929,39 @@ async function loadSelfMessages(older: boolean): Promise<void> {
   }
 }
 
+/// The self-chat info sidebar mirrors the QQ-style direct-chat sidebar
+/// (identity card, find-in-history row). Session-scoped: it defaults to open.
+let selfSideOpen = true;
+
+function applySelfSide(): void {
+  const side = app.querySelector<HTMLElement>("#self-side");
+  if (side) side.classList.toggle("collapsed", !selfSideOpen);
+}
+
+function toggleSelfSide(): void {
+  selfSideOpen = !selfSideOpen;
+  applySelfSide();
+}
+
 function selfChatView(): string {
-  return `<section class="self-chat" aria-label="${escapeText(t("自聊"))}">
+  return `<section class="self-chat has-info" aria-label="${escapeText(t("自聊"))}">
     <header class="chat-header"><div><strong>自己</strong><small>仅保存在本机</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="self" aria-label="${escapeText(t("会话菜单"))}" title="${escapeText(t("会话菜单"))}">⋯</button></div></header>
+    <div class="chat-columns">
+    <div class="chat-main">
     <div class="chat-history" id="self-history" aria-label="${escapeText(t("自聊记录"))}"><button class="load-older" data-action="self-older" hidden>加载更早消息</button><div id="self-messages"></div></div>
     <div class="chat-compose"><label for="self-input">消息</label><textarea id="self-input" rows="3" maxlength="32768" placeholder="${escapeText(t("写点什么…"))}"></textarea>${composerTools("self", "Enter 发送 · Shift+Enter 换行", false)}<p id="self-error" role="status"></p></div>
+    </div>
+    <aside class="chat-side${selfSideOpen ? "" : " collapsed"}" id="self-side" style="--side-width:280px" aria-label="${escapeText(t("自聊"))}">
+      <div class="side-body">
+        <section class="side-card">
+          <div class="direct-info-identity"><span class="chat-avatar">我</span><div><strong>自己</strong><small>仅保存在本机</small></div></div>
+        </section>
+        <section class="side-card">
+          <button class="detail-row" data-action="self-find"><span>${t("查找聊天内容")}</span><small class="row-chev">›</small></button>
+        </section>
+      </div>
+    </aside>
+    </div>
   </section>`;
 }
 
@@ -5565,7 +5570,9 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'unlock') { void unlockApp(); return; }
   if (action?.dataset.action === 'save-lock-password') { void saveLockPassword(); return; }
   if (action?.dataset.action === 'save-lock-idle') { void saveLockIdle(); return; }
-  if (action?.dataset.action === 'chat-menu') { openChatMenu(action as HTMLElement, event); return; }
+  if (action?.dataset.action === 'chat-menu') { toggleChatSidebar(action as HTMLElement); return; }
+  if (action?.dataset.action === 'self-find') { void openRecordsWindow('self'); return; }
+  if (action?.dataset.action === 'toggle-member-grid') { groupChat.toggleMemberDetail(); return; }
   if (action?.dataset.action === 'open-hit' && action.dataset.kind && action.dataset.id && action.dataset.message) {
     void openSearchHit(action.dataset.kind, action.dataset.id, action.dataset.message, action.dataset.name || '');
     return;

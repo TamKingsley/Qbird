@@ -22,16 +22,13 @@ test("inline search is gone from the sidebars", () => {
 test("find-chat actions pop the standalone records window", () => {
   assert.match(main, /action\?\.dataset\.action === ['"]direct-find['"][\s\S]{0,160}openRecordsWindow\('direct'/);
   assert.match(main, /action\?\.dataset\.action === ['"]group-settings-search['"][\s\S]{0,160}openRecordsWindow\('group'/);
-  const menu = main.slice(main.indexOf("function openChatMenu"), main.indexOf("/// Opens (or focuses)"));
-  assert.doesNotMatch(menu, /toggleSearch\(\)/);
-  assert.match(menu, /openRecordsWindow/);
+  assert.match(main, /action\?\.dataset\.action === ['"]self-find['"][\s\S]{0,80}openRecordsWindow\('self'/);
 });
 
-test("both conversation menus expose an explicit sidebar toggle", () => {
-  const menu = main.slice(main.indexOf("function openChatMenu"), main.indexOf("/// Opens (or focuses)"));
-  assert.match(menu, /toggle-direct-info|toggleInfo\(\)/);
-  assert.match(menu, /toggle-group-side|toggleSide\(\)/);
-  assert.match(menu, /clearHistory\(\)/);
+test("the ⋯ button toggles the sidebar directly instead of a dropdown menu", () => {
+  assert.doesNotMatch(main, /function openChatMenu/);
+  assert.match(main, /function toggleChatSidebar/);
+  assert.match(main, /toggleChatSidebar\(action as HTMLElement\)/);
 });
 
 test("sidebar open state is still persisted through the KV pref", () => {

@@ -1703,30 +1703,30 @@ body.ws-open .shell {
 
 .side-search {
   display: flex;
-  gap: 6px;
-  padding: 0 14px 8px;
+  gap: 8px;
+  padding: 2px 12px 10px;
 }
 
 .side-search input {
   flex: 1;
   min-width: 0;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border: 1px solid var(--line-input);
-  border-radius: var(--r-sm);
+  border-radius: 8px;
   background: var(--surface);
   color: var(--text);
   font: inherit;
-  font-size: var(--fs-body);
+  font-size: 12px;
 }
 .side-search .side-add {
   flex: none;
-  width: 34px;
+  width: 32px;
   align-self: stretch;
   border: 1px solid var(--line-input);
-  border-radius: var(--r-sm);
+  border-radius: 8px;
   background: var(--surface);
   color: var(--text-2);
-  font-size: 16px;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
 }
@@ -4200,7 +4200,11 @@ body.ws-open .shell {
 /* `.self-chat` stays untouched for direct and self chats; only a group adds
    `.has-info`, which turns the section into a row and hands the original grid
    to `.chat-main`. Width comes from `--side-width`, set inline from prefs. */
-.self-chat.has-info { display: flex; align-items: stretch; }
+/* The info sidebar sits below the chat header, never on top of it: the
+   header spans the full window width, and the columns row holds the chat
+   and the sidebar side by side (squeeze, not overlap). */
+.self-chat.has-info { display: flex; flex-direction: column; }
+.chat-columns { flex: 1; min-height: 0; display: flex; align-items: stretch; }
 .chat-main { flex: 1; min-width: 320px; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 .chat-side { position: relative; flex: none; display: flex; flex-direction: column; width: var(--side-width, 280px); min-height: 0; background: var(--surface); border-left: 1px solid var(--line); box-shadow: -12px 0 30px rgba(80, 60, 40, .10); }
 .chat-side.collapsed { width: 0; border-left: 0; box-shadow: none; }
@@ -4244,6 +4248,157 @@ body.ws-open .shell {
   cursor: pointer;
 }
 .side-handle:hover { color: var(--accent); background: var(--accent-wash); }
+
+/* ── QQ-style group detail panel ── */
+.member-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px 6px;
+  padding: 4px 0 10px;
+}
+.member-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+.member-tile small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--text-2);
+}
+.member-tile .member-tile-avatar,
+.member-tile .av {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+}
+.member-tile.member-add {
+  cursor: pointer;
+  color: var(--text-3);
+  border: 1px dashed var(--line-input);
+  border-radius: 9px;
+  justify-content: center;
+  width: 36px;
+  margin: 0 auto;
+}
+.member-tile.member-add b { font-size: 16px; font-weight: 500; }
+.member-tile.member-add:hover { border-color: var(--accent-soft); color: var(--accent); background: var(--accent-wash); }
+.member-tile.member-add small { font-size: 10px; }
+.member-detail { margin: 0 0 10px; padding-top: 8px; border-top: 1px dashed var(--line-input); }
+
+.detail-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.detail-line span small { display: block; color: var(--text-3); font-size: 10px; }
+.detail-line input[type="text"] {
+  width: 140px;
+  padding: 5px 8px;
+  border: 1px solid var(--line-input);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: right;
+}
+
+.detail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 9px 6px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.detail-row:hover { background: var(--accent-wash); }
+.detail-row .row-chev { color: var(--text-3); font-size: 14px; }
+.detail-row.danger, .detail-row.danger span { color: #c0392b; }
+.detail-row:last-child { border-bottom: 0; }
+
+/* QQ-style pill switch for boolean prefs */
+.qq-switch,
+#direct-info-prefs .info-check input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 34px;
+  height: 19px;
+  margin: 0;
+  border-radius: 10px;
+  background: var(--line-input);
+  position: relative;
+  cursor: pointer;
+  transition: background .15s ease;
+}
+.qq-switch:checked,
+#direct-info-prefs .info-check input[type="checkbox"]:checked {
+  background: var(--accent);
+}
+.qq-switch::after,
+#direct-info-prefs .info-check input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  transition: left .15s ease;
+}
+.qq-switch:checked::after,
+#direct-info-prefs .info-check input[type="checkbox"]:checked::after {
+  left: 17px;
+}
+
+/* Switch rows: label + switch on one line (direct-chat prefs) */
+#direct-info-prefs .info-check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 9px 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+#direct-info-prefs .info-check label { cursor: pointer; }
+
+.info-action-link { font-size: 12px; padding: 4px 2px; }
+
+.side-advanced { margin-top: 8px; }
+.side-advanced summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-3);
+  padding: 2px 0 6px;
+}
+.side-advanced[open] summary { color: var(--text-2); }
 .chat-side.collapsed .side-handle { display: none; }
 /* Floating expand button revealed by hovering the window's right edge */
 .side-edge-zone { position: absolute; right: 0; top: 0; bottom: 0; width: 14px; z-index: 5; }

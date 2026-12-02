@@ -827,6 +827,7 @@ const bySource: Record<string, Entry> = {
   '暂无成员': { zh: '暂无成员', tw: '暫無成員', en: 'No members yet' },
   '展开': { zh: '展开', tw: '展開', en: 'Show more' },
   '收起': { zh: '收起', tw: '收起', en: 'Show less' },
+  '查看更多': { zh: '查看更多', tw: '查看更多', en: 'See more' },
   '群公告': { zh: '群公告', tw: '群公告', en: 'Group notice' },
   '群头像': { zh: '群头像', tw: '群頭像', en: 'Group avatar' },
   '简要信息': { zh: '简要信息', tw: '簡要資訊', en: 'Brief info' },
