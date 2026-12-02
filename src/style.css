@@ -4725,3 +4725,55 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
 }
 .side-modal-friends { flex: 1; min-height: 0; overflow-y: auto; max-height: 56vh; margin: 0; }
 .side-modal .group-pick-chosen { flex: 1; min-height: 80px; }
+
+/* ── Round 6: picker footer buttons + history dialog header clipping ── */
+/* Invite footer: keep the count on the left and a tidy, evenly sized button
+   group on the right; space the group away from the card edge. */
+.group-pick-modal .group-pick-foot {
+  margin-top: 12px;
+  padding: 10px 2px 2px;
+  gap: 12px;
+}
+.group-pick-actions { gap: 10px; }
+.group-pick-actions button,
+.group-history-actions button {
+  min-width: 86px;
+  padding: 7px 14px;
+  white-space: nowrap;
+}
+.group-pick-modal .group-pick-confirm:not(:disabled),
+.group-history-actions .group-pick-confirm {
+  background: var(--accent);
+  color: var(--surface);
+  border-color: var(--accent);
+}
+/* History dialog: the title must own its own layer and the list must never
+   bleed over it — the checkbox circles were rendering above the header. */
+.group-history-modal {
+  position: relative;
+  isolation: isolate;
+  padding: 14px 18px 16px;
+}
+.group-history-modal .side-card-head {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  padding: 0 0 10px;
+  margin-bottom: 0;
+  background: var(--surface);
+}
+.group-history-modal .group-history-list {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 10px 2px;
+  overflow-y: auto;
+}
+.group-history-actions {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  padding-top: 12px;
+  gap: 10px;
+}
