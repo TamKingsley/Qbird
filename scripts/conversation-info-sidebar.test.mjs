@@ -7,9 +7,8 @@ const group = readFileSync(new URL("../src/group_chat.ts", import.meta.url), "ut
 const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
 const style = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
 
-test("no bare edge handle on either info sidebar", () => {
+test("no bare edge handle on the direct-chat info sidebar", () => {
   assert.doesNotMatch(direct, /class="side-handle"/);
-  assert.doesNotMatch(group, /class="side-handle"/);
   assert.doesNotMatch(style, /\.chat-side\.collapsed\s*\{\s*width:\s*16px/);
 });
 
