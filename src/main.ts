@@ -1,7 +1,7 @@
 import './style.css';
 import './profile_card.css';
 import { openProfileCard } from './profile_card';
-import { formatStamp, loadChatDisplay, setShowSeconds, getShowSeconds } from './chat_prefs';
+import { formatStamp, loadChatDisplay, setShowSeconds, getShowSeconds, readCaptureHideMain, writeCaptureHideMain } from './chat_prefs';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -164,6 +164,9 @@ let noticeNotice = '';
 let invitesNotice = '';
 let autoJoinGroups = false;
 let autoAcceptContacts = true;
+/// Mirrors the persisted screenshot preference so the settings checkbox can
+/// render synchronously; loaded once at startup alongside the chat display prefs.
+let captureHideMain = true;
 let contactSyncNotice = "";
 type JoinRequest = {
   id: string;
@@ -1666,6 +1669,10 @@ function generalSettingsHtml(): string {
       <p><label><input id="chat-show-seconds" type="checkbox" ${getShowSeconds() ? "checked" : ""}> ${t("settings.showSeconds")}</label></p>
       <small>${t("settings.showSecondsHint")}</small>
     </div>
+    <div class="probe-box"><h3>${t("settings.capture")}</h3>
+      <p><label><input id="capture-hide-main" type="checkbox" ${captureHideMain ? "checked" : ""}> ${t("settings.captureHideMain")}</label></p>
+      <small>${t("settings.captureHideMainHint")}</small>
+    </div>
     <div class="probe-box"><h3>${t("general.storage")}</h3>
       <p>${t("general.storageUsed")} <strong id="storage-used">${used}</strong>，${t("general.quotaLimit")} <strong id="storage-quota">${quota}</strong>。</p>
       <label for="storage-quota-mib">${t("general.quotaLabel")}</label>
@@ -2166,7 +2173,8 @@ async function takeScreenshot(): Promise<void> {
     return;
   }
   try {
-    await invoke("v1_begin_capture");
+    const hideMain = await readCaptureHideMain();
+    await invoke("v1_begin_capture", { hideMain });
   } catch (error) {
     groupChat.notify(displayError(error));
   }
@@ -5433,6 +5441,11 @@ app.addEventListener("change", (event) => {
     render();
     return;
   }
+  if (target instanceof HTMLInputElement && target.id === "capture-hide-main") {
+    captureHideMain = target.checked;
+    void writeCaptureHideMain(target.checked);
+    return;
+  }
   if (target instanceof HTMLInputElement && target.id === "auto-accept-contacts") {
     void (async () => {
       try {
@@ -5903,7 +5916,10 @@ app.addEventListener("click", (event) => {
   }
 });
 render();
-if (isTauri()) void loadChatDisplay().then(() => render());
+if (isTauri()) void Promise.all([
+  loadChatDisplay(),
+  readCaptureHideMain().then((value) => { captureHideMain = value; }),
+]).then(() => render());
 void refreshOnboarding();
 // One-time notice after an install migrated legacy data, so old records are
 // not mistaken for pre-seeded content.
