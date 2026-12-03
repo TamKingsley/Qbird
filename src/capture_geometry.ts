@@ -59,3 +59,59 @@ export function physicalSize(rect: Pick<Rect, "w" | "h">, scale: Scale): string 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
+
+/// A top-level window as reported by the backend, in virtual-desktop physical
+/// pixels. `x` / `y` can be negative on monitors left of or above the primary.
+export type WindowRect = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  title: string;
+};
+
+/// Converts a backend window rectangle into overlay CSS pixels so it can be
+/// drawn on top of the captured image. `origin` is the capture's virtual-desktop
+/// origin and `scale` the image→viewport ratio from `captureScale`.
+export function windowToCss(
+  win: WindowRect,
+  origin: { x: number; y: number },
+  scale: Scale,
+): Rect {
+  return {
+    x: (win.x - origin.x) / scale.x,
+    y: (win.y - origin.y) / scale.y,
+    w: win.width / scale.x,
+    h: win.height / scale.y,
+  };
+}
+
+/// Converts an overlay CSS point into a virtual-desktop physical point, the
+/// coordinate space the backend window list uses.
+export function cssPointToPhysical(
+  point: { x: number; y: number },
+  origin: { x: number; y: number },
+  scale: Scale,
+): { x: number; y: number } {
+  return { x: origin.x + point.x * scale.x, y: origin.y + point.y * scale.y };
+}
+
+/// Topmost window containing the given physical point, or null. `windows` must be
+/// ordered front-to-back, which is how `v1_capture_windows` returns them.
+export function windowAtPhysical(
+  point: { x: number; y: number },
+  windows: WindowRect[],
+): WindowRect | null {
+  for (const win of windows) {
+    if (
+      point.x >= win.x &&
+      point.x < win.x + win.width &&
+      point.y >= win.y &&
+      point.y < win.y + win.height
+    ) {
+      return win;
+    }
+  }
+  return null;
+}
+

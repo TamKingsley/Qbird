@@ -1457,6 +1457,14 @@ pub fn v1_capture_current(state: tauri::State<'_, AppState>) -> Result<CaptureIm
     })
 }
 
+/// Visible top-level windows for the overlay's window-picking mode, ordered
+/// front-to-back in virtual-desktop physical pixels. Qbird's own windows are
+/// excluded so the overlay never highlights itself.
+#[tauri::command]
+pub fn v1_capture_windows() -> Vec<crate::window_pick::WindowRect> {
+    crate::window_pick::windows()
+}
+
 /// Closes the overlay, restores the main window and hands the cropped temp file
 /// (if any) back to the chat window. `None` means the user cancelled.
 #[tauri::command]

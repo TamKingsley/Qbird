@@ -3,8 +3,11 @@ import test from "node:test";
 import {
   captureScale,
   clamp,
+  cssPointToPhysical,
   physicalSize,
   rectToPhysical,
+  windowAtPhysical,
+  windowToCss,
 } from "../src/capture_geometry.ts";
 
 test("capture scale uses the image/viewport ratio, not a single system DPI", () => {
@@ -67,4 +70,43 @@ test("selection bounds are clamped to the overlay viewport", () => {
 
 test("physical size label rounds the physical dimensions", () => {
   assert.equal(physicalSize({ w: 101, h: 49 }, { x: 1.5, y: 1.5 }), "152 × 74");
+});
+
+test("window hit-test returns the topmost window containing the point", () => {
+  // The backend returns front-to-back order, so the first containing match wins.
+  const windows = [
+    { x: 100, y: 100, width: 400, height: 300, title: "front" },
+    { x: 0, y: 0, width: 1920, height: 1080, title: "back" },
+  ];
+  assert.equal(windowAtPhysical({ x: 200, y: 200 }, windows)?.title, "front");
+  assert.equal(windowAtPhysical({ x: 900, y: 900 }, windows)?.title, "back");
+  assert.equal(windowAtPhysical({ x: 3000, y: 3000 }, windows), null);
+});
+
+test("window hit-test handles a monitor with negative origin", () => {
+  // A display left of the primary one has negative x on the virtual desktop.
+  const windows = [{ x: -1920, y: 0, width: 1920, height: 1080, title: "left" }];
+  assert.equal(windowAtPhysical({ x: -1000, y: 400 }, windows)?.title, "left");
+  assert.equal(windowAtPhysical({ x: -1921, y: 400 }, windows), null);
+});
+
+test("window rectangle maps to overlay CSS pixels through the capture scale", () => {
+  const win = { x: -1920, y: 0, width: 1920, height: 1080, title: "left" };
+  assert.deepEqual(windowToCss(win, { x: -1920, y: 0 }, { x: 2, y: 2 }), {
+    x: 0,
+    y: 0,
+    w: 960,
+    h: 540,
+  });
+});
+
+test("css and physical points round-trip through the origin and scale", () => {
+  const origin = { x: -1920, y: 120 };
+  const scale = { x: 1.5, y: 1.5 };
+  const physical = cssPointToPhysical({ x: 640, y: 360 }, origin, scale);
+  assert.deepEqual(physical, { x: -960, y: 660 });
+  assert.deepEqual(
+    windowToCss({ x: physical.x, y: physical.y, width: 150, height: 150, title: "" }, origin, scale),
+    { x: 640, y: 360, w: 100, h: 100 },
+  );
 });
