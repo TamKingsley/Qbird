@@ -1,35 +1,8 @@
+@import "./theme.css";
+
 :root {
-  --bg: #f4eee7;
-  --surface: #fffdfa;
-  --surface-warm: #fffaf5;
-  --surface-sunken: #f8f1e9;
-  --surface-hover: #efe4d8;
-  --line: #e6dccf;
-  --line-input: #ddcbbb;
-  --text: #3f352f;
-  --text-2: #6f6257;
-  --text-3: #9a8c7e;
-  --accent: #a35d42;
-  --accent-soft: #c98868;
-  --accent-wash: #f0e4d8;
-  --accent-tint: #f8f1e9;
-  --warn-bg: #f5e9df;
-  --r-xl: 16px;
-  --r-lg: 12px;
-  --r-md: 10px;
-  --r-sm: 8px;
-  --fs-title: 22px;
-  --fs-h3: 15px;
-  --fs-body: 13px;
-  --fs-meta: 12px;
-  --fs-mini: 11px;
-  font-family:
-    system-ui,
-    -apple-system,
-    "Microsoft YaHei",
-    sans-serif;
-  color: #3f352f;
-  background: #f4eee7;
+  color: var(--text);
+  background: var(--bg);
   font-synthesis: none;
   letter-spacing: 0.02em;
   line-height: 1.5;
