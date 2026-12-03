@@ -1351,6 +1351,32 @@ pub async fn v1_capture_screen() -> Result<ScreenCaptureResult, String> {
     }).await.map_err(|_| "截图任务异常".to_owned())?
 }
 
+/// Validates a Save As target: absolute path, .png extension, real PNG bytes.
+/// Split out from the command so the rules are testable without a Tauri handle.
+pub fn validate_save_as_png(bytes: &[u8], path: &std::path::Path) -> Result<(), String> {
+    if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 { return Err("图片大小无效".into()); }
+    let is_png = bytes.len() > 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    if !is_png { return Err("图片内容与格式不符".into()); }
+    if !path.is_absolute() { return Err("保存路径必须为绝对路径".into()); }
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("png") => {}
+        _ => return Err("保存路径必须以 .png 结尾".into()),
+    }
+    Ok(())
+}
+
+/// Saves the edited screenshot to a user-chosen PNG path (Save as…). The overlay
+/// stays open on failure so the user can retry with another location.
+#[tauri::command]
+pub fn v1_save_capture_as(bytes: Vec<u8>, path: String) -> Result<(), String> {
+    let target = std::path::Path::new(&path);
+    validate_save_as_png(&bytes, target)?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| "无法创建保存目录".to_owned())?;
+    }
+    std::fs::write(target, &bytes).map_err(|_| "无法保存图片".to_owned())
+}
+
 /// Saves a cropped PNG/BMP into the app temp folder and returns its path.
 #[tauri::command]
 pub fn v1_save_temp_image(state: tauri::State<'_, AppState>, bytes: Vec<u8>, extension: String) -> Result<String, String> {
@@ -3360,6 +3386,37 @@ pub fn v1_set_notice_settings(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn save_as_png_accepts_valid_png_and_absolute_path() {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&[0; 16]);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("out.png");
+        assert!(validate_save_as_png(&bytes, &path).is_ok());
+    }
+
+    #[test]
+    fn save_as_png_rejects_bad_bytes_and_paths() {
+        let png = b"\x89PNG\r\n\x1a\nxxxx";
+        assert!(validate_save_as_png(png, Path::new("relative.png")).is_err());
+        assert!(validate_save_as_png(png, Path::new("C:/tmp/shot.jpg")).is_err());
+        assert!(validate_save_as_png(b"not png", Path::new("C:/tmp/shot.png")).is_err());
+        assert!(validate_save_as_png(&[], Path::new("C:/tmp/shot.png")).is_err());
+    }
+
+    #[test]
+    fn save_as_png_writes_the_file_it_validated() {
+        let dir = test_dir("save-as");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("nested/shot.png");
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&[7; 32]);
+        validate_save_as_png(&bytes, &target).unwrap();
+        if let Some(parent) = target.parent() { std::fs::create_dir_all(parent).unwrap(); }
+        std::fs::write(&target, &bytes).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn test_dir(label: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("state-tests")

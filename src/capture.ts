@@ -1,9 +1,11 @@
-// PixPin-style simplified region capture.
-// The Rust side hides the main window, grabs the whole virtual desktop and opens
-// this frameless window covering every monitor at physical-pixel size. A region
-// can be drawn, moved and resized before it is cropped and handed back to the
-// chat as a staged attachment (never sent directly).
+// PixPin-style screenshot editor.
+// The Rust side hides the main window, grabs the whole virtual desktop in
+// physical pixels and opens this frameless window covering every monitor at that
+// exact physical size. A region can be drawn, moved and resized; annotations are
+// rendered on a canvas above the shot and baked into the export. The result is
+// handed back to the chat as a staged attachment (never sent directly).
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   captureScale,
   clamp,
@@ -12,8 +14,18 @@ import {
   rectToPhysical,
   windowAtPhysical,
   windowToCss,
+  type Scale,
   type WindowRect,
 } from "./capture_geometry";
+import { createEditorState, type EditOp, type ToolId } from "./capture_editor";
+import { getTool, registerTool, TOOL_ORDER, type ToolContext, type ToolDescriptor } from "./capture_tools";
+import "./capture_tool_shapes";
+import "./capture_tool_pen";
+import "./capture_tool_mosaic";
+import "./capture_tool_eraser";
+import { isEditingText, resetSequence } from "./capture_tool_text";
+import { detectTextRegions, pixelateRegion, type MosaicData } from "./capture_mosaic_geometry";
+import { erasedIndices, visibleOps } from "./capture_erase_geometry";
 import "./capture.css";
 
 type Capture = {
@@ -30,10 +42,25 @@ type Mode = "idle" | "draw" | "move" | "resize";
 const root = document.querySelector<HTMLDivElement>("#capture-root");
 if (!root) throw new Error("capture root missing");
 
+// --- Layers --------------------------------------------------------------
+//
+// Stacking order matters. The dim layer must sit above the annotations so a
+// region outside the selection stays dimmed even while drawing, and the
+// selection is above both so its box-shadow can punch a bright hole through.
+//   shot < annotations < scrim / hole < toolbar < loading
+
 const image = document.createElement("img");
 image.className = "shot";
 image.alt = "Screen capture";
 root.append(image);
+
+const annotation = document.createElement("canvas");
+annotation.className = "annotation-layer";
+root.append(annotation);
+
+const scrim = document.createElement("div");
+scrim.className = "scrim";
+root.append(scrim);
 
 const selection = document.createElement("div");
 selection.className = "selection";
@@ -44,9 +71,9 @@ selection.innerHTML =
     .join("");
 root.append(selection);
 
-// Window-picking preview: hovering an application window outlines it so a single
-// click selects the whole window, like QQ / PixPin. It never intercepts pointer
-// events; hit-testing happens against the list from the backend.
+// Window-picking preview: hovering an application window outlines it and keeps
+// it bright while the rest of the screen stays dimmed, like QQ / PixPin. It
+// never intercepts pointer events; hit-testing runs against the backend list.
 const windowHover = document.createElement("div");
 windowHover.className = "window-hover";
 windowHover.innerHTML = '<span class="window-title"></span>';
@@ -54,11 +81,6 @@ root.append(windowHover);
 
 const toolbar = document.createElement("div");
 toolbar.className = "toolbar";
-toolbar.innerHTML =
-  '<span class="toolbar-grip" role="button" aria-label="Drag toolbar" title="Drag to move"></span>' +
-  '<span class="hint">Drag to select · Enter / Esc</span>' +
-  '<button type="button" data-act="cancel">Cancel</button>' +
-  '<button type="button" class="primary" data-act="confirm">Confirm and add to composer</button>';
 root.append(toolbar);
 
 const loading = document.createElement("div");
@@ -77,10 +99,18 @@ let baseRect: Rect = { ...rect };
 let handleDir = "";
 let windows: WindowRect[] = [];
 let hoverWin: Rect | null = null;
+let hoverWinTitle = "";
 
-// The toolbar can be dragged out of the way of the region being selected. Its
-// position is remembered per machine and re-clamped on restore, because the
-// viewport size changes with DPI scale and monitor layout.
+const editor = createEditorState();
+const ops: EditOp[] = [];
+let draft: EditOp | null = null;
+
+// --- Toolbar placement ---------------------------------------------------
+//
+// The toolbar is positioned with left/top (not a fixed flex row) so it can be
+// dragged clear of the region being selected. The position is remembered per
+// machine and re-clamped on restore, because viewport size changes with DPI
+// scale and monitor layout.
 const TOOLBAR_POS_KEY = "qbird.capture.toolbar";
 const TOOLBAR_MARGIN = 12;
 let toolbarDrag: { x: number; y: number; left: number; top: number } | null = null;
@@ -147,7 +177,9 @@ function onGripUp(): void {
   saveToolbarPosition();
 }
 
-function currentScale() {
+// --- Geometry ------------------------------------------------------------
+
+function currentScale(): Scale {
   return captureScale(
     shot ?? { width: window.innerWidth, height: window.innerHeight },
     { width: window.innerWidth, height: window.innerHeight },
@@ -155,11 +187,182 @@ function currentScale() {
   );
 }
 
-/// Shows the hover outline only while no selection exists: both layers use the
-/// same dimming shadow, so showing them together would darken the screen twice.
+// --- Annotation rendering -------------------------------------------------
+//
+// `select` is built in: it owns the selection rectangle and never enters `ops`.
+registerTool({ id: "select", label: "Select", icon: "↖" });
+
+function context2d(): CanvasRenderingContext2D | null {
+  return annotation.getContext("2d");
+}
+
+function activeTool(): ToolDescriptor | undefined {
+  return getTool(editor.tool);
+}
+
+function setDraft(op: EditOp | null): void {
+  draft = op;
+  renderAnnotations();
+}
+
+function commit(op: EditOp): void {
+  ops.push(op);
+  editor.history.push(op);
+  draft = null;
+  renderAnnotations();
+  renderToolbar();
+}
+
+function renderAnnotations(): void {
+  const ctx = context2d();
+  if (!ctx) return;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, annotation.width, annotation.height);
+  if (!shot) return;
+  const scale = currentScale();
+  ctx.setTransform(scale.x, 0, 0, scale.y, 0, 0);
+  for (const index of visibleOps(ops)) {
+    const op = ops[index];
+    // Mosaic is a destructive pixel operation on export; on screen it only
+    // needs to preview the covered area.
+    if (op.tool === "mosaic") {
+      const data = op.data as MosaicData;
+      ctx.save();
+      ctx.fillStyle = "rgba(90, 90, 90, 0.55)";
+      ctx.fillRect(data.x, data.y, data.w, data.h);
+      ctx.restore();
+      continue;
+    }
+    getTool(op.tool)?.render?.(ctx, op, scale);
+  }
+  if (draft) getTool(draft.tool)?.render?.(ctx, draft, scale);
+}
+
+function undo(): void {
+  if (!editor.history.undo()) return;
+  ops.pop();
+  renderAnnotations();
+  renderToolbar();
+}
+
+function redo(): void {
+  const op = editor.history.redo();
+  if (!op) return;
+  ops.push(op);
+  renderAnnotations();
+  renderToolbar();
+}
+
+function toolContext(): ToolContext | null {
+  const ctx = context2d();
+  if (!ctx) return null;
+  return {
+    canvas: annotation,
+    ctx,
+    scale: currentScale(),
+    selection: { ...rect },
+    commit,
+    setDraft,
+    draft,
+  };
+}
+
+// --- Toolbar -------------------------------------------------------------
+
+const FALLBACK_LABELS: Record<ToolId, string> = {
+  select: "Select",
+  rect: "Rectangle",
+  ellipse: "Ellipse",
+  pen: "Pen",
+  arrow: "Arrow",
+  text: "Text",
+  number: "Number",
+  mosaic: "Mosaic",
+  eraser: "Eraser",
+};
+const FALLBACK_ICONS: Record<ToolId, string> = {
+  select: "↖",
+  rect: "□",
+  ellipse: "○",
+  pen: "✎",
+  arrow: "↗",
+  text: "T",
+  number: "①",
+  mosaic: "▦",
+  eraser: "⌫",
+};
+const TOOL_SHORTCUTS: Partial<Record<ToolId, string>> = {
+  select: "V",
+  rect: "R",
+  ellipse: "O",
+  pen: "P",
+  arrow: "A",
+  text: "T",
+  number: "N",
+  mosaic: "M",
+  eraser: "E",
+};
+
+function renderToolbar(): void {
+  const toolButtons = TOOL_ORDER.map((id) => {
+    const descriptor = getTool(id);
+    const active = editor.tool === id;
+    const label = descriptor?.label ?? FALLBACK_LABELS[id];
+    const icon = descriptor?.icon ?? FALLBACK_ICONS[id];
+    const key = TOOL_SHORTCUTS[id];
+    const title = key ? `${label} (${key})` : label;
+    return (
+      `<button type="button" class="tool${active ? " active" : ""}" data-tool="${id}"` +
+      `${descriptor ? "" : " disabled"} title="${title}" aria-label="${label}">${icon}</button>`
+    );
+  }).join("");
+  toolbar.innerHTML =
+    '<span class="toolbar-grip" role="button" aria-label="Drag toolbar" title="Drag to move"></span>' +
+    `<div class="tool-group">${toolButtons}</div>` +
+    '<div class="tool-group">' +
+    `<button type="button" class="tool" data-act="undo" title="Undo (Ctrl+Z)"${editor.history.canUndo ? "" : " disabled"}>↶</button>` +
+    `<button type="button" class="tool" data-act="redo" title="Redo (Ctrl+Shift+Z)"${editor.history.canRedo ? "" : " disabled"}>↷</button>` +
+    "</div>" +
+    '<div class="properties" data-properties></div>' +
+    '<button type="button" data-act="cancel" title="Cancel (Esc)">Cancel</button>' +
+    '<button type="button" data-act="save" title="Save as PNG (Ctrl+S)">Save as…</button>' +
+    '<button type="button" class="primary" data-act="confirm" title="Copy to chat draft (Enter)">Confirm</button>';
+
+  const props = toolbar.querySelector<HTMLElement>("[data-properties]");
+  if (props) activeTool()?.properties?.(props);
+
+  // Re-render changes the toolbar size, so re-clamp it into the viewport.
+  placeToolbar(toolbar.offsetLeft, toolbar.offsetTop);
+}
+
+function setTool(id: ToolId): void {
+  if (!getTool(id)) return;
+  editor.tool = id;
+  // Keep the bright hole while annotating — only the handles and the size label
+  // get out of the way so they do not block drawing at the edges.
+  const annotating = id !== "select";
+  selection.classList.toggle("annotating", annotating);
+  windowHover.classList.remove("visible");
+  hoverWin = null;
+  renderToolbar();
+}
+
+// --- Selection painting --------------------------------------------------
+
+/// The dim layer is hidden while a hole exists: both the hole's box-shadow and
+/// the scrim are semi-transparent black, so showing them together would dim the
+/// outside of the selection twice.
+function updateScrim(): void {
+  const hole = selection.classList.contains("visible") || windowHover.classList.contains("visible");
+  scrim.classList.toggle("has-hole", hole);
+}
+
+/// Shows the hover outline only while no selection exists: both layers punch the
+/// same kind of hole, so showing them together would fight over the bright area.
 function paintHover(): void {
-  if (!hoverWin || rect.w >= 1) {
+  if (!hoverWin || rect.w >= 1 || editor.tool !== "select") {
     windowHover.classList.remove("visible");
+    updateScrim();
     return;
   }
   windowHover.classList.add("visible");
@@ -167,12 +370,18 @@ function paintHover(): void {
   windowHover.style.top = `${hoverWin.y}px`;
   windowHover.style.width = `${hoverWin.w}px`;
   windowHover.style.height = `${hoverWin.h}px`;
+  if (hoverTitle) {
+    const title = hoverWinTitle;
+    const size = physicalSize(hoverWin, currentScale());
+    hoverTitle.textContent = title ? `${title} · ${size}` : size;
+  }
+  updateScrim();
 }
 
 function paint(): void {
-  paintHover();
   if (rect.w < 1 || rect.h < 1) {
     selection.classList.remove("visible");
+    paintHover();
     return;
   }
   selection.classList.add("visible");
@@ -180,15 +389,14 @@ function paint(): void {
   selection.style.top = `${rect.y}px`;
   selection.style.width = `${rect.w}px`;
   selection.style.height = `${rect.h}px`;
-  if (sizeLabel && shot) {
-    sizeLabel.textContent = physicalSize(rect, currentScale());
-  }
+  if (sizeLabel && shot) sizeLabel.textContent = physicalSize(rect, currentScale());
+  paintHover();
 }
 
 /// Tracks which application window sits under the cursor. Called on idle pointer
 /// moves; the window list is fetched once per capture from the backend.
 function updateHover(event: PointerEvent): void {
-  if (!shot || mode !== "idle") return;
+  if (!shot || mode !== "idle" || editor.tool !== "select") return;
   if (windows.length === 0) {
     if (hoverWin) {
       hoverWin = null;
@@ -208,10 +416,11 @@ function updateHover(event: PointerEvent): void {
     return;
   }
   hoverWin = windowToCss(win, origin, scale);
-  const size = `${win.width} × ${win.height}`;
-  if (hoverTitle) hoverTitle.textContent = win.title ? `${win.title} · ${size}` : size;
+  hoverWinTitle = win.title;
   paintHover();
 }
+
+// --- Pointer routing -----------------------------------------------------
 
 function hit(event: PointerEvent): { type: Mode; dir: string } {
   const target = event.target as HTMLElement;
@@ -224,6 +433,13 @@ function hit(event: PointerEvent): { type: Mode; dir: string } {
 function onPointerDown(event: PointerEvent): void {
   if ((event.target as HTMLElement).closest(".toolbar")) return;
   if (event.button !== 0) return;
+  if (editor.tool !== "select") {
+    const context = toolContext();
+    if (!context) return;
+    activeTool()?.onDown?.(event, context);
+    (event.target as Element).setPointerCapture?.(event.pointerId);
+    return;
+  }
   const { type, dir } = hit(event);
   mode = type;
   handleDir = dir;
@@ -238,6 +454,11 @@ function onPointerDown(event: PointerEvent): void {
 
 function onPointerMove(event: PointerEvent): void {
   if (toolbarDrag) return;
+  if (editor.tool !== "select") {
+    const context = toolContext();
+    if (context) activeTool()?.onMove?.(event, context);
+    return;
+  }
   if (mode === "idle") {
     updateHover(event);
     return;
@@ -272,6 +493,11 @@ function onPointerMove(event: PointerEvent): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
+  if (editor.tool !== "select") {
+    const context = toolContext();
+    if (context) activeTool()?.onUp?.(event, context);
+    return;
+  }
   if (mode === "draw") {
     const moved = Math.abs(event.clientX - dragStart.x) + Math.abs(event.clientY - dragStart.y);
     if (moved < 4 && hoverWin) {
@@ -286,69 +512,286 @@ function onPointerUp(event: PointerEvent): void {
   handleDir = "";
 }
 
+// --- Export --------------------------------------------------------------
+
+/// Renders the selected region with annotations baked in, in annotation stack
+/// order: a mosaic redacts everything drawn before it, exactly as it looked on
+/// screen. Returns PNG bytes, or null when there is nothing to export.
+async function exportPng(): Promise<number[] | null> {
+  if (!shot || rect.w < 1 || rect.h < 1) return null;
+  const scale = currentScale();
+  const src = rectToPhysical(rect, scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(src.w));
+  canvas.height = Math.max(1, Math.round(src.h));
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.drawImage(image, src.x, src.y, src.w, src.h, 0, 0, canvas.width, canvas.height);
+
+  for (const index of visibleOps(ops)) {
+    const op = ops[index];
+    if (op.tool === "mosaic") {
+      const data = op.data as MosaicData;
+      // Pixelation works in device pixels on the flattened crop, so the source
+      // text is genuinely unrecoverable from the exported file.
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      pixelateRegion(
+        canvas,
+        context,
+        {
+          x: (data.x - rect.x) * scale.x,
+          y: (data.y - rect.y) * scale.y,
+          w: Math.max(1, data.w * scale.x),
+          h: Math.max(1, data.h * scale.y),
+          block: Math.max(2, data.block * scale.x),
+        },
+        1,
+      );
+      continue;
+    }
+    // Map CSS coordinates onto the crop: translate by the selection origin, then
+    // scale by the physical ratio so stroke widths match the preview.
+    context.setTransform(scale.x, 0, 0, scale.y, -rect.x * scale.x, -rect.y * scale.y);
+    getTool(op.tool)?.render?.(context, op, scale);
+  }
+  context.setTransform(1, 0, 0, 1, 0, 0);
+
+  const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
+  if (!blob) return null;
+  return Array.from(new Uint8Array(await blob.arrayBuffer()));
+}
+
+async function endCapture(path: string | null): Promise<void> {
+  try {
+    await invoke("v1_end_capture", { path });
+  } catch {
+    // The backend close failed; closing the window directly is the last resort
+    // so the overlay can never stay stuck on screen.
+    try {
+      await getCurrentWindow().close();
+    } catch {
+      /* nothing else to try */
+    }
+  }
+}
+
 let finishing = false;
+let saving = false;
 
 async function finish(confirm: boolean): Promise<void> {
   if (finishing) return;
   finishing = true;
-  if (!shot) {
-    void invoke("v1_end_capture", { path: null }).catch(() => undefined);
-    return;
-  }
-  if (!confirm || rect.w < 1 || rect.h < 1) {
-    await invoke("v1_end_capture", { path: null }).catch(() => undefined);
-    return;
-  }
+  // Safety net for #98: if the export or the backend close throws after
+  // `finishing` was set, the overlay would stay on screen with Esc dead. This
+  // re-arms the controls while the window is still alive.
+  window.setTimeout(() => {
+    finishing = false;
+  }, 6000);
   try {
-    const src = rectToPhysical(rect, currentScale());
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(src.w));
-    canvas.height = Math.max(1, Math.round(src.h));
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("Could not crop the screenshot");
-    context.drawImage(
-      image,
-      src.x,
-      src.y,
-      src.w,
-      src.h,
-      0,
-      0,
-      canvas.width,
-      canvas.height,
-    );
-    const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
-    if (!blob) throw new Error("Could not crop the screenshot");
-    const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
+    if (!confirm) {
+      await endCapture(null);
+      return;
+    }
+    const bytes = await exportPng();
+    if (!bytes) {
+      await endCapture(null);
+      return;
+    }
     const path = await invoke<string>("v1_save_temp_image", { bytes, extension: "png" });
-    await invoke("v1_end_capture", { path });
+    await endCapture(path);
   } catch {
-    await invoke("v1_end_capture", { path: null }).catch(() => undefined);
+    await endCapture(null);
   }
 }
+
+function suggestedName(): string {
+  const now = new Date();
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `screenshot-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(
+    now.getHours(),
+  )}${pad(now.getMinutes())}${pad(now.getSeconds())}.png`;
+}
+
+async function saveAs(): Promise<void> {
+  if (saving || !shot || rect.w < 1 || rect.h < 1) return;
+  saving = true;
+  try {
+    const bytes = await exportPng();
+    if (!bytes) return;
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const path = await save({
+      defaultPath: suggestedName(),
+      filters: [{ name: "PNG", extensions: ["png"] }],
+    });
+    if (!path) return;
+    await invoke("v1_save_capture_as", { bytes, path });
+  } catch {
+    // Keep the overlay open on failure so the user can retry or pick another path.
+  } finally {
+    saving = false;
+  }
+}
+
+// --- Automatic mosaic ----------------------------------------------------
+
+/// Detects text rows inside the selection and redacts each one. Detection runs
+/// on the captured pixels (not the annotation canvas), which is why the toolbar
+/// button only dispatches the request and the shell does the work.
+function autoMosaic(block: number): void {
+  if (!shot || rect.w < 4 || rect.h < 4) return;
+  const scale = currentScale();
+  const src = rectToPhysical(rect, scale);
+  const probe = document.createElement("canvas");
+  probe.width = Math.max(1, Math.round(src.w));
+  probe.height = Math.max(1, Math.round(src.h));
+  const ctx = probe.getContext("2d");
+  if (!ctx) return;
+  ctx.drawImage(image, src.x, src.y, src.w, src.h, 0, 0, probe.width, probe.height);
+  const pixels = ctx.getImageData(0, 0, probe.width, probe.height).data;
+  const regions = detectTextRegions(pixels, probe.width, probe.height);
+  if (regions.length === 0) return;
+  for (const region of regions) {
+    commit({
+      tool: "mosaic",
+      data: {
+        x: rect.x + region.x / scale.x,
+        y: rect.y + region.y / scale.y,
+        w: region.w / scale.x,
+        h: region.h / scale.y,
+        block,
+        automatic: true,
+      } as MosaicData & { automatic: boolean },
+    });
+  }
+}
+
+// --- Wiring --------------------------------------------------------------
 
 document.addEventListener("pointerdown", onPointerDown);
 document.addEventListener("pointermove", onPointerMove);
 document.addEventListener("pointermove", onGripMove);
 document.addEventListener("pointerup", onPointerUp);
 document.addEventListener("pointerup", onGripUp);
-toolbar.querySelector<HTMLElement>(".toolbar-grip")?.addEventListener("pointerdown", onGripDown);
 window.addEventListener("resize", () => placeToolbar(toolbar.offsetLeft, toolbar.offsetTop));
+
 document.addEventListener("dblclick", (event) => {
-  if (mode === "idle" && (event.target as HTMLElement).closest(".selection")) void finish(true);
+  if (editor.tool !== "select" || mode !== "idle") return;
+  if ((event.target as HTMLElement).closest(".selection")) void finish(true);
 });
+
 toolbar.addEventListener("click", (event) => {
-  const act = (event.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
+  if (!button || button.disabled) return;
+  const tool = button.dataset.tool as ToolId | undefined;
+  if (tool) {
+    setTool(tool);
+    return;
+  }
+  const act = button.dataset.act;
   if (act === "confirm") void finish(true);
   else if (act === "cancel") void finish(false);
+  else if (act === "save") void saveAs();
+  else if (act === "undo") undo();
+  else if (act === "redo") redo();
 });
+
+toolbar.addEventListener("pointerdown", (event) => {
+  if ((event.target as HTMLElement).closest(".toolbar-grip")) onGripDown(event);
+});
+
+toolbar.addEventListener("mosaic-auto", (event) => {
+  const detail = (event as CustomEvent<{ block: number }>).detail;
+  autoMosaic(detail?.block ?? 12);
+});
+
+// Eraser strokes remove whole annotation ops under the stroke. One stroke is one
+// undoable operation, and the base screenshot is never touched.
+let erasePoints: { x: number; y: number }[] = [];
+let eraseRadius = 18;
+toolbar.addEventListener("eraser-stroke", (event) => {
+  const detail = (
+    event as CustomEvent<{ x: number; y: number; radius: number; phase: "start" | "move" | "end" }>
+  ).detail;
+  if (detail.phase === "start") {
+    erasePoints = [];
+    eraseRadius = detail.radius;
+  }
+  erasePoints.push({ x: detail.x, y: detail.y });
+  if (detail.phase !== "end") return;
+  const indexSet = new Set<number>();
+  for (const point of erasePoints) {
+    for (const index of erasedIndices(ops, point, eraseRadius)) indexSet.add(index);
+  }
+  if (indexSet.size) {
+    commit({
+      tool: "eraser",
+      data: {
+        x: erasePoints[0].x,
+        y: erasePoints[0].y,
+        radius: eraseRadius,
+        indices: [...indexSet],
+        points: erasePoints,
+      },
+    });
+  }
+  erasePoints = [];
+});
+
+const TOOL_KEYS: Record<string, ToolId> = {
+  v: "select",
+  r: "rect",
+  o: "ellipse",
+  p: "pen",
+  a: "arrow",
+  t: "text",
+  n: "number",
+  m: "mosaic",
+  e: "eraser",
+};
+
 window.addEventListener("keydown", (event) => {
+  // Never steal keystrokes while the inline text box has focus.
+  if (isEditingText()) return;
+  const target = event.target as HTMLElement | null;
+  if (target && (target.tagName === "INPUT" || target.tagName === "SELECT")) return;
+
+  const key = event.key.toLowerCase();
+  if ((event.ctrlKey || event.metaKey) && key === "z") {
+    event.preventDefault();
+    if (event.shiftKey) redo();
+    else undo();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && key === "y") {
+    event.preventDefault();
+    redo();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && key === "s") {
+    event.preventDefault();
+    void saveAs();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && key === "c") {
+    event.preventDefault();
+    void finish(true);
+    return;
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key === "Escape") {
     event.preventDefault();
     void finish(false);
-  } else if (event.key === "Enter") {
+    return;
+  }
+  if (event.key === "Enter") {
     event.preventDefault();
     void finish(true);
+    return;
+  }
+  const tool = TOOL_KEYS[key];
+  if (tool && getTool(tool)) {
+    event.preventDefault();
+    setTool(tool);
   }
 });
 
@@ -364,11 +807,17 @@ async function start(): Promise<void> {
   }
   image.src = shot.data_url;
   await image.decode().catch(() => undefined);
+  annotation.width = shot.width;
+  annotation.height = shot.height;
+  resetSequence();
+  renderAnnotations();
+  renderToolbar();
+  restoreToolbarPosition();
   loading.remove();
   // Window list powers hover-to-highlight; a failure just disables that mode and
   // leaves free-hand selection working.
   windows = await invoke<WindowRect[]>("v1_capture_windows").catch(() => []);
 }
 
-restoreToolbarPosition();
+renderToolbar();
 void start();

@@ -285,6 +285,7 @@ pub fn run() {
             app_state::v1_capture_windows,
             app_state::v1_end_capture,
             app_state::v1_save_temp_image,
+            app_state::v1_save_capture_as,
             app_state::v1_experiment_settings,
             app_state::v1_set_experiment_settings,
             app_state::v1_scan_blacklist,
