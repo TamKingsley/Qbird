@@ -1,11 +1,29 @@
 // PixPin-style simplified region capture.
-// The Rust side hides the main window, grabs the screen and opens this frameless
-// fullscreen window. A region can be drawn, moved and resized before it is cropped
-// and handed back to the chat as a staged attachment (never sent directly).
+// The Rust side hides the main window, grabs the whole virtual desktop and opens
+// this frameless window covering every monitor at physical-pixel size. A region
+// can be drawn, moved and resized before it is cropped and handed back to the
+// chat as a staged attachment (never sent directly).
 import { invoke } from "@tauri-apps/api/core";
+import {
+  captureScale,
+  clamp,
+  cssPointToPhysical,
+  physicalSize,
+  rectToPhysical,
+  windowAtPhysical,
+  windowToCss,
+  type WindowRect,
+} from "./capture_geometry";
 import "./capture.css";
 
-type Capture = { data_url: string; width: number; height: number };
+type Capture = {
+  data_url: string;
+  width: number;
+  height: number;
+  origin_x: number;
+  origin_y: number;
+  dpi_scale: number;
+};
 type Rect = { x: number; y: number; w: number; h: number };
 type Mode = "idle" | "draw" | "move" | "resize";
 
@@ -26,10 +44,19 @@ selection.innerHTML =
     .join("");
 root.append(selection);
 
+// Window-picking preview: hovering an application window outlines it so a single
+// click selects the whole window, like QQ / PixPin. It never intercepts pointer
+// events; hit-testing happens against the list from the backend.
+const windowHover = document.createElement("div");
+windowHover.className = "window-hover";
+windowHover.innerHTML = '<span class="window-title"></span>';
+root.append(windowHover);
+
 const toolbar = document.createElement("div");
 toolbar.className = "toolbar";
 toolbar.innerHTML =
-  '<span class="hint">Drag to select · Drag edges to resize · Enter to confirm · Esc to cancel</span>' +
+  '<span class="toolbar-grip" role="button" aria-label="Drag toolbar" title="Drag to move"></span>' +
+  '<span class="hint">Drag to select · Enter / Esc</span>' +
   '<button type="button" data-act="cancel">Cancel</button>' +
   '<button type="button" class="primary" data-act="confirm">Confirm and add to composer</button>';
 root.append(toolbar);
@@ -40,6 +67,7 @@ loading.textContent = "Preparing screenshot…";
 root.append(loading);
 
 const sizeLabel = selection.querySelector<HTMLElement>(".size");
+const hoverTitle = windowHover.querySelector<HTMLElement>(".window-title");
 
 let shot: Capture | null = null;
 let rect: Rect = { x: 0, y: 0, w: 0, h: 0 };
@@ -47,11 +75,102 @@ let mode: Mode = "idle";
 let dragStart = { x: 0, y: 0 };
 let baseRect: Rect = { ...rect };
 let handleDir = "";
+let windows: WindowRect[] = [];
+let hoverWin: Rect | null = null;
 
-const clamp = (value: number, min: number, max: number): number =>
-  Math.min(Math.max(value, min), max);
+// The toolbar can be dragged out of the way of the region being selected. Its
+// position is remembered per machine and re-clamped on restore, because the
+// viewport size changes with DPI scale and monitor layout.
+const TOOLBAR_POS_KEY = "qbird.capture.toolbar";
+const TOOLBAR_MARGIN = 12;
+let toolbarDrag: { x: number; y: number; left: number; top: number } | null = null;
+
+function placeToolbar(left: number, top: number): void {
+  const maxLeft = Math.max(TOOLBAR_MARGIN, window.innerWidth - toolbar.offsetWidth - TOOLBAR_MARGIN);
+  const maxTop = Math.max(TOOLBAR_MARGIN, window.innerHeight - toolbar.offsetHeight - TOOLBAR_MARGIN);
+  toolbar.style.left = `${clamp(left, TOOLBAR_MARGIN, maxLeft)}px`;
+  toolbar.style.top = `${clamp(top, TOOLBAR_MARGIN, maxTop)}px`;
+}
+
+function restoreToolbarPosition(): void {
+  try {
+    const raw = localStorage.getItem(TOOLBAR_POS_KEY);
+    const pos = raw ? (JSON.parse(raw) as { left: number; top: number }) : null;
+    if (pos && Number.isFinite(pos.left) && Number.isFinite(pos.top)) {
+      placeToolbar(pos.left, pos.top);
+      return;
+    }
+  } catch {
+    /* fall through to the default position */
+  }
+  placeToolbar(
+    (window.innerWidth - toolbar.offsetWidth) / 2,
+    window.innerHeight - toolbar.offsetHeight - 28,
+  );
+}
+
+function saveToolbarPosition(): void {
+  try {
+    localStorage.setItem(
+      TOOLBAR_POS_KEY,
+      JSON.stringify({ left: toolbar.offsetLeft, top: toolbar.offsetTop }),
+    );
+  } catch {
+    /* the toolbar position is a convenience, never a requirement */
+  }
+}
+
+function onGripDown(event: PointerEvent): void {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  toolbarDrag = {
+    x: event.clientX,
+    y: event.clientY,
+    left: toolbar.offsetLeft,
+    top: toolbar.offsetTop,
+  };
+  (event.target as Element).setPointerCapture?.(event.pointerId);
+}
+
+function onGripMove(event: PointerEvent): void {
+  if (!toolbarDrag) return;
+  placeToolbar(
+    toolbarDrag.left + event.clientX - toolbarDrag.x,
+    toolbarDrag.top + event.clientY - toolbarDrag.y,
+  );
+}
+
+function onGripUp(): void {
+  if (!toolbarDrag) return;
+  toolbarDrag = null;
+  saveToolbarPosition();
+}
+
+function currentScale() {
+  return captureScale(
+    shot ?? { width: window.innerWidth, height: window.innerHeight },
+    { width: window.innerWidth, height: window.innerHeight },
+    shot?.dpi_scale ?? 0,
+  );
+}
+
+/// Shows the hover outline only while no selection exists: both layers use the
+/// same dimming shadow, so showing them together would darken the screen twice.
+function paintHover(): void {
+  if (!hoverWin || rect.w >= 1) {
+    windowHover.classList.remove("visible");
+    return;
+  }
+  windowHover.classList.add("visible");
+  windowHover.style.left = `${hoverWin.x}px`;
+  windowHover.style.top = `${hoverWin.y}px`;
+  windowHover.style.width = `${hoverWin.w}px`;
+  windowHover.style.height = `${hoverWin.h}px`;
+}
 
 function paint(): void {
+  paintHover();
   if (rect.w < 1 || rect.h < 1) {
     selection.classList.remove("visible");
     return;
@@ -62,10 +181,36 @@ function paint(): void {
   selection.style.width = `${rect.w}px`;
   selection.style.height = `${rect.h}px`;
   if (sizeLabel && shot) {
-    const sx = shot.width / window.innerWidth,
-      sy = shot.height / window.innerHeight;
-    sizeLabel.textContent = `${Math.round(rect.w * sx)} × ${Math.round(rect.h * sy)}`;
+    sizeLabel.textContent = physicalSize(rect, currentScale());
   }
+}
+
+/// Tracks which application window sits under the cursor. Called on idle pointer
+/// moves; the window list is fetched once per capture from the backend.
+function updateHover(event: PointerEvent): void {
+  if (!shot || mode !== "idle") return;
+  if (windows.length === 0) {
+    if (hoverWin) {
+      hoverWin = null;
+      paintHover();
+    }
+    return;
+  }
+  const scale = currentScale();
+  const origin = { x: shot.origin_x, y: shot.origin_y };
+  const point = cssPointToPhysical({ x: event.clientX, y: event.clientY }, origin, scale);
+  const win = windowAtPhysical(point, windows);
+  if (!win) {
+    if (hoverWin) {
+      hoverWin = null;
+      paintHover();
+    }
+    return;
+  }
+  hoverWin = windowToCss(win, origin, scale);
+  const size = `${win.width} × ${win.height}`;
+  if (hoverTitle) hoverTitle.textContent = win.title ? `${win.title} · ${size}` : size;
+  paintHover();
 }
 
 function hit(event: PointerEvent): { type: Mode; dir: string } {
@@ -92,7 +237,11 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
-  if (mode === "idle") return;
+  if (toolbarDrag) return;
+  if (mode === "idle") {
+    updateHover(event);
+    return;
+  }
   const dx = event.clientX - dragStart.x,
     dy = event.clientY - dragStart.y;
   if (mode === "draw") {
@@ -122,9 +271,15 @@ function onPointerMove(event: PointerEvent): void {
   paint();
 }
 
-function onPointerUp(): void {
-  if (mode === "draw" && (rect.w < 6 || rect.h < 6)) {
-    rect = { x: 0, y: 0, w: 0, h: 0 };
+function onPointerUp(event: PointerEvent): void {
+  if (mode === "draw") {
+    const moved = Math.abs(event.clientX - dragStart.x) + Math.abs(event.clientY - dragStart.y);
+    if (moved < 4 && hoverWin) {
+      // A click without dragging selects the whole window under the cursor.
+      rect = { ...hoverWin };
+    } else if (rect.w < 6 || rect.h < 6) {
+      rect = { x: 0, y: 0, w: 0, h: 0 };
+    }
     paint();
   }
   mode = "idle";
@@ -145,19 +300,18 @@ async function finish(confirm: boolean): Promise<void> {
     return;
   }
   try {
-    const scaleX = shot.width / window.innerWidth,
-      scaleY = shot.height / window.innerHeight;
+    const src = rectToPhysical(rect, currentScale());
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(rect.w * scaleX));
-    canvas.height = Math.max(1, Math.round(rect.h * scaleY));
+    canvas.width = Math.max(1, Math.round(src.w));
+    canvas.height = Math.max(1, Math.round(src.h));
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Could not crop the screenshot");
     context.drawImage(
       image,
-      rect.x * scaleX,
-      rect.y * scaleY,
-      rect.w * scaleX,
-      rect.h * scaleY,
+      src.x,
+      src.y,
+      src.w,
+      src.h,
       0,
       0,
       canvas.width,
@@ -175,7 +329,11 @@ async function finish(confirm: boolean): Promise<void> {
 
 document.addEventListener("pointerdown", onPointerDown);
 document.addEventListener("pointermove", onPointerMove);
+document.addEventListener("pointermove", onGripMove);
 document.addEventListener("pointerup", onPointerUp);
+document.addEventListener("pointerup", onGripUp);
+toolbar.querySelector<HTMLElement>(".toolbar-grip")?.addEventListener("pointerdown", onGripDown);
+window.addEventListener("resize", () => placeToolbar(toolbar.offsetLeft, toolbar.offsetTop));
 document.addEventListener("dblclick", (event) => {
   if (mode === "idle" && (event.target as HTMLElement).closest(".selection")) void finish(true);
 });
@@ -207,6 +365,10 @@ async function start(): Promise<void> {
   image.src = shot.data_url;
   await image.decode().catch(() => undefined);
   loading.remove();
+  // Window list powers hover-to-highlight; a failure just disables that mode and
+  // leaves free-hand selection working.
+  windows = await invoke<WindowRect[]>("v1_capture_windows").catch(() => []);
 }
 
+restoreToolbarPosition();
 void start();
