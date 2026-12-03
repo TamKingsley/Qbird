@@ -16,8 +16,9 @@ export type ToolContext = {
 
 export type ToolDescriptor = {
   id: ToolId;
+  /// i18n key; the toolbar resolves it through t() so the overlay follows the
+  /// app language instead of the webview locale.
   label: string;
-  icon: string;
   onDown?: (event: PointerEvent, context: ToolContext) => void;
   onMove?: (event: PointerEvent, context: ToolContext) => void;
   onUp?: (event: PointerEvent, context: ToolContext) => void;

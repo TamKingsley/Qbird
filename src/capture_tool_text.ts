@@ -10,6 +10,8 @@ import {
   type NumberData,
 } from "./capture_text_geometry";
 import { registerTool, type ToolContext } from "./capture_tools";
+import { bindColourPicker, colourPickerHtml, normaliseHex } from "./capture_color";
+import { t } from "./i18n";
 
 export { drawText, drawNumber, TEXT_COLORS, TEXT_FONTS };
 
@@ -20,6 +22,7 @@ const settings = {
   italic: false,
   font: "Microsoft YaHei",
 };
+const numberSettings = { color: "#ef4444", size: 20 };
 let numberValue = 1;
 let editor: HTMLInputElement | null = null;
 let editorPos = { x: 0, y: 0 };
@@ -71,7 +74,7 @@ function openTextEditor(event: PointerEvent, context: ToolContext): void {
   editor = document.createElement("input");
   editor.className = "text-tool-input";
   editor.type = "text";
-  editor.placeholder = "Type and press Enter";
+  editor.placeholder = t("capture.textPlaceholder");
   editor.style.left = `${editorPos.x}px`;
   editor.style.top = `${editorPos.y}px`;
   editor.style.font = `${settings.italic ? "italic " : ""}${settings.bold ? "bold " : ""}${settings.size}px ${settings.font}`;
@@ -99,16 +102,17 @@ function openTextEditor(event: PointerEvent, context: ToolContext): void {
 
 function properties(host: HTMLElement): void {
   host.innerHTML =
-    `<button type="button" data-text-bold class="prop-toggle${settings.bold ? " on" : ""}" title="Bold">B</button>` +
-    `<button type="button" data-text-italic class="prop-toggle${settings.italic ? " on" : ""}" title="Italic">I</button>` +
-    `<select data-text-font title="Font">${TEXT_FONTS.map(
+    `<button type="button" data-text-bold class="prop-toggle${settings.bold ? " on" : ""}" title="${t("capture.bold")}">B</button>` +
+    `<button type="button" data-text-italic class="prop-toggle${settings.italic ? " on" : ""}" title="${t("capture.italic")}">I</button>` +
+    `<select data-text-font title="${t("capture.font")}">${TEXT_FONTS.map(
       (font) => `<option value="${font}"${font === settings.font ? " selected" : ""}>${font}</option>`,
     ).join("")}</select>` +
-    `<input type="number" data-text-size min="8" max="96" value="${settings.size}" title="Font size">` +
+    `<input type="number" data-text-size min="8" max="96" value="${settings.size}" title="${t("capture.fontSize")}">` +
     TEXT_COLORS.map(
       (color) =>
-        `<button type="button" class="swatch" data-text-color="${color}" style="background:${color}" title="${color}"></button>`,
-    ).join("");
+        `<button type="button" class="swatch${color === settings.color ? " on" : ""}" data-text-color="${color}" style="background:${color}" title="${color}"></button>`,
+    ).join("") +
+    colourPickerHtml("text", settings.color);
   host.querySelector<HTMLButtonElement>("[data-text-bold]")?.addEventListener("click", (event) => {
     settings.bold = !settings.bold;
     (event.currentTarget as HTMLElement).classList.toggle("on", settings.bold);
@@ -123,19 +127,23 @@ function properties(host: HTMLElement): void {
   host.querySelector<HTMLInputElement>("[data-text-size]")?.addEventListener("input", (event) => {
     settings.size = Math.max(8, Math.min(96, Number((event.currentTarget as HTMLInputElement).value)));
   });
+  const applyColour = (hex: string): void => {
+    settings.color = hex;
+    for (const swatch of host.querySelectorAll(".swatch")) {
+      swatch.classList.toggle("on", swatch.getAttribute("data-text-color") === hex);
+    }
+    const input = host.querySelector<HTMLInputElement>("[data-text-colour-value]");
+    if (input) input.value = normaliseHex(hex, "#ffffff");
+  };
   for (const button of host.querySelectorAll<HTMLButtonElement>("[data-text-color]")) {
-    button.addEventListener("click", () => {
-      settings.color = button.dataset.textColor ?? "#ffffff";
-      for (const swatch of host.querySelectorAll(".swatch")) swatch.classList.remove("on");
-      button.classList.add("on");
-    });
+    button.addEventListener("click", () => applyColour(button.dataset.textColor ?? "#ffffff"));
   }
+  bindColourPicker(host, "text", applyColour);
 }
 
 registerTool({
   id: "text",
-  label: "Text",
-  icon: "T",
+  label: "capture.tool.text",
   onDown: (event, context) => openTextEditor(event, context),
   render: (ctx, op) => drawText(ctx, op),
   properties,
@@ -143,8 +151,7 @@ registerTool({
 
 registerTool({
   id: "number",
-  label: "Number",
-  icon: "①",
+  label: "capture.tool.number",
   onDown: (event, context) => {
     const op: EditOp = {
       tool: "number",
@@ -152,11 +159,37 @@ registerTool({
         x: event.clientX,
         y: event.clientY,
         value: nextSequence(),
-        color: "#ef4444",
-        size: 20,
+        color: numberSettings.color,
+        size: numberSettings.size,
       } satisfies NumberData,
     };
     context.commit(op);
   },
   render: (ctx, op) => drawNumber(ctx, op),
+  properties: (host) => {
+    host.innerHTML =
+      `<input type="number" data-number-size min="10" max="72" value="${numberSettings.size}" title="${t("capture.fontSize")}">` +
+      TEXT_COLORS.map(
+        (color) =>
+          `<button type="button" class="swatch${color === numberSettings.color ? " on" : ""}" data-number-color="${color}" style="background:${color}" title="${color}"></button>`,
+      ).join("") +
+      colourPickerHtml("number", numberSettings.color);
+    host
+      .querySelector<HTMLInputElement>("[data-number-size]")
+      ?.addEventListener("input", (event) => {
+        numberSettings.size = Math.max(10, Math.min(72, Number((event.currentTarget as HTMLInputElement).value)));
+      });
+    const applyColour = (hex: string): void => {
+      numberSettings.color = hex;
+      for (const swatch of host.querySelectorAll(".swatch")) {
+        swatch.classList.toggle("on", swatch.getAttribute("data-number-color") === hex);
+      }
+      const input = host.querySelector<HTMLInputElement>("[data-number-colour-value]");
+      if (input) input.value = normaliseHex(hex);
+    };
+    for (const button of host.querySelectorAll<HTMLButtonElement>("[data-number-color]")) {
+      button.addEventListener("click", () => applyColour(button.dataset.numberColor ?? "#ef4444"));
+    }
+    bindColourPicker(host, "number", applyColour);
+  },
 });

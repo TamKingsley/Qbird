@@ -264,11 +264,24 @@ canvas.annotation-layer {
   place-items: center;
   font-size: 15px;
   line-height: 1;
+  color: var(--text-2);
 }
 .toolbar button.tool.active {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
+}
+
+/* Icons come from ui_icons.ts (24-grid, 1.6 stroke) so the capture toolbar
+ * matches the composer toolbar instead of introducing emoji or glyphs. */
+.toolbar .tool-icon {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+.toolbar .eyedropper .tool-icon {
+  width: 14px;
+  height: 14px;
 }
 
 .toolbar button.primary {
@@ -314,6 +327,59 @@ canvas.annotation-layer {
 .toolbar .swatch.on {
   border-color: var(--surface);
   box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* Native colour input, drawn as one more round swatch in the palette row. */
+.toolbar .colour-input {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--line-input);
+  border-radius: 50%;
+  overflow: hidden;
+  cursor: pointer;
+}
+.toolbar .colour-input input[type="color"] {
+  width: 200%;
+  height: 200%;
+  margin: -25%;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.toolbar .colour-input input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+.toolbar .colour-input input[type="color"]::-webkit-color-swatch {
+  border: none;
+  border-radius: 50%;
+}
+.toolbar .eyedropper {
+  padding: 4px 6px;
+  font-size: var(--fs-mini);
+  line-height: 1;
+}
+
+/* Eyedropper mode: the whole overlay turns into a colour probe and a hint bar
+ * explains the next click, since nothing else on screen changes. */
+body.picking-colour,
+body.picking-colour * {
+  cursor: crosshair !important;
+}
+.picking-colour-hint {
+  position: fixed;
+  z-index: 40;
+  left: 50%;
+  top: 16px;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--surface);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  pointer-events: none;
 }
 .toolbar input[type="range"] {
   width: 70px;

@@ -1424,12 +1424,15 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
     // A fullscreen window only covers the primary monitor. Place a borderless
     // window at the virtual desktop origin with its exact physical size instead,
     // so secondary monitors (including ones at negative coordinates) are selectable.
+    // The window is created hidden: showing it before the shot is decoded painted
+    // a black frame over the whole desktop, which read as the screen flashing.
     let window = tauri::WebviewWindowBuilder::new(&app, "capture", tauri::WebviewUrl::App("capture.html".into()))
         .title("Qbird 截图")
         .decorations(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
+        .visible(false)
         .build();
     let window = match window {
         Ok(window) => window,
@@ -1463,7 +1466,18 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
             }
         }
     });
-    let _ = window.set_focus();
+    // The overlay stays hidden until its page has decoded the shot and painted it
+    // (see revealWindow in capture.ts), which is what removes the black flash.
+    // If the frontend never gets that far, show it anyway: an invisible always-on-top
+    // window would swallow every click with nothing on screen to explain why.
+    let reveal = window.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if !reveal.is_visible().unwrap_or(true) {
+            let _ = reveal.show();
+            let _ = reveal.set_focus();
+        }
+    });
     Ok(())
 }
 

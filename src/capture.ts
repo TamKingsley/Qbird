@@ -26,6 +26,15 @@ import "./capture_tool_eraser";
 import { isEditingText, resetSequence } from "./capture_tool_text";
 import { detectTextRegions, pixelateRegion, type MosaicData } from "./capture_mosaic_geometry";
 import { erasedIndices, visibleOps } from "./capture_erase_geometry";
+import {
+  cancelColourPick,
+  isPickingColour,
+  sampleColour,
+  setColourLabels,
+  setPixelSampler,
+} from "./capture_color";
+import { t } from "./i18n";
+import { toolIcon } from "./ui_icons";
 import "./capture.css";
 
 type Capture = {
@@ -41,6 +50,14 @@ type Mode = "idle" | "draw" | "move" | "resize";
 
 const root = document.querySelector<HTMLDivElement>("#capture-root");
 if (!root) throw new Error("capture root missing");
+
+// The overlay is its own webview, so the colour picker's labels are pushed in
+// from the shared dictionary rather than read inside the tool modules.
+setColourLabels({
+  custom: t("capture.customColor"),
+  pick: t("capture.pickColor"),
+  hint: t("capture.picking"),
+});
 
 // --- Layers --------------------------------------------------------------
 //
@@ -85,7 +102,7 @@ root.append(toolbar);
 
 const loading = document.createElement("div");
 loading.className = "loading";
-loading.textContent = "Preparing screenshot…";
+loading.textContent = t("capture.loading");
 root.append(loading);
 
 const sizeLabel = selection.querySelector<HTMLElement>(".size");
@@ -104,6 +121,10 @@ let hoverWinTitle = "";
 const editor = createEditorState();
 const ops: EditOp[] = [];
 let draft: EditOp | null = null;
+/// True between pointerdown and pointerup while an annotation tool is active.
+/// Tools must not react to hover: without this guard the pen kept drawing a
+/// trail whenever the cursor moved, no button held.
+let toolDown = false;
 
 // --- Toolbar placement ---------------------------------------------------
 //
@@ -187,10 +208,36 @@ function currentScale(): Scale {
   );
 }
 
+// --- Colour sampling ------------------------------------------------------
+//
+// The eyedropper reads one pixel straight out of the captured image, so what the
+// user sees is what they get: no second screen grab, no colour management drift.
+
+const probe = document.createElement("canvas");
+probe.width = 1;
+probe.height = 1;
+
+function sampleShotPixel(cssX: number, cssY: number): string | null {
+  if (!shot) return null;
+  const scale = currentScale();
+  const x = Math.floor(cssX * scale.x);
+  const y = Math.floor(cssY * scale.y);
+  if (x < 0 || y < 0 || x >= shot.width || y >= shot.height) return null;
+  const ctx = probe.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, 1, 1);
+  ctx.drawImage(image, x, y, 1, 1, 0, 0, 1, 1);
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  const hex = (value: number): string => value.toString(16).padStart(2, "0");
+  return `#${hex(r)}${hex(g)}${hex(b)}`;
+}
+
+setPixelSampler(sampleShotPixel);
+
 // --- Annotation rendering -------------------------------------------------
 //
 // `select` is built in: it owns the selection rectangle and never enters `ops`.
-registerTool({ id: "select", label: "Select", icon: "↖" });
+registerTool({ id: "select", label: "capture.tool.select" });
 
 function context2d(): CanvasRenderingContext2D | null {
   return annotation.getContext("2d");
@@ -270,26 +317,15 @@ function toolContext(): ToolContext | null {
 // --- Toolbar -------------------------------------------------------------
 
 const FALLBACK_LABELS: Record<ToolId, string> = {
-  select: "Select",
-  rect: "Rectangle",
-  ellipse: "Ellipse",
-  pen: "Pen",
-  arrow: "Arrow",
-  text: "Text",
-  number: "Number",
-  mosaic: "Mosaic",
-  eraser: "Eraser",
-};
-const FALLBACK_ICONS: Record<ToolId, string> = {
-  select: "↖",
-  rect: "□",
-  ellipse: "○",
-  pen: "✎",
-  arrow: "↗",
-  text: "T",
-  number: "①",
-  mosaic: "▦",
-  eraser: "⌫",
+  select: "capture.tool.select",
+  rect: "capture.tool.rect",
+  ellipse: "capture.tool.ellipse",
+  pen: "capture.tool.pen",
+  arrow: "capture.tool.arrow",
+  text: "capture.tool.text",
+  number: "capture.tool.number",
+  mosaic: "capture.tool.mosaic",
+  eraser: "capture.tool.eraser",
 };
 const TOOL_SHORTCUTS: Partial<Record<ToolId, string>> = {
   select: "V",
@@ -307,8 +343,8 @@ function renderToolbar(): void {
   const toolButtons = TOOL_ORDER.map((id) => {
     const descriptor = getTool(id);
     const active = editor.tool === id;
-    const label = descriptor?.label ?? FALLBACK_LABELS[id];
-    const icon = descriptor?.icon ?? FALLBACK_ICONS[id];
+    const label = t(descriptor?.label ?? FALLBACK_LABELS[id]);
+    const icon = toolIcon(id);
     const key = TOOL_SHORTCUTS[id];
     const title = key ? `${label} (${key})` : label;
     return (
@@ -317,16 +353,16 @@ function renderToolbar(): void {
     );
   }).join("");
   toolbar.innerHTML =
-    '<span class="toolbar-grip" role="button" aria-label="Drag toolbar" title="Drag to move"></span>' +
+    `<span class="toolbar-grip" role="button" aria-label="${t("capture.dragToolbar")}" title="${t("capture.dragToolbar")}"></span>` +
     `<div class="tool-group">${toolButtons}</div>` +
     '<div class="tool-group">' +
-    `<button type="button" class="tool" data-act="undo" title="Undo (Ctrl+Z)"${editor.history.canUndo ? "" : " disabled"}>↶</button>` +
-    `<button type="button" class="tool" data-act="redo" title="Redo (Ctrl+Shift+Z)"${editor.history.canRedo ? "" : " disabled"}>↷</button>` +
+    `<button type="button" class="tool" data-act="undo" title="${t("capture.undo")} (Ctrl+Z)" aria-label="${t("capture.undo")}"${editor.history.canUndo ? "" : " disabled"}>${toolIcon("undo")}</button>` +
+    `<button type="button" class="tool" data-act="redo" title="${t("capture.redo")} (Ctrl+Shift+Z)" aria-label="${t("capture.redo")}"${editor.history.canRedo ? "" : " disabled"}>${toolIcon("redo")}</button>` +
     "</div>" +
     '<div class="properties" data-properties></div>' +
-    '<button type="button" data-act="cancel" title="Cancel (Esc)">Cancel</button>' +
-    '<button type="button" data-act="save" title="Save as PNG (Ctrl+S)">Save as…</button>' +
-    '<button type="button" class="primary" data-act="confirm" title="Copy to chat draft (Enter)">Confirm</button>';
+    `<button type="button" data-act="cancel" title="${t("capture.cancel")} (Esc)">${t("capture.cancel")}</button>` +
+    `<button type="button" data-act="save" title="${t("capture.saveAs")} (Ctrl+S)">${t("capture.saveAs")}</button>` +
+    `<button type="button" class="primary" data-act="confirm" title="${t("capture.confirmHint")} (Enter)">${t("capture.confirm")}</button>`;
 
   const props = toolbar.querySelector<HTMLElement>("[data-properties]");
   if (props) activeTool()?.properties?.(props);
@@ -337,6 +373,9 @@ function renderToolbar(): void {
 
 function setTool(id: ToolId): void {
   if (!getTool(id)) return;
+  // Switching tools abandons a half-finished stroke and any armed eyedropper.
+  toolDown = false;
+  if (isPickingColour()) cancelColourPick();
   editor.tool = id;
   // Keep the bright hole while annotating — only the handles and the size label
   // get out of the way so they do not block drawing at the edges.
@@ -434,11 +473,17 @@ function hit(event: PointerEvent): { type: Mode; dir: string } {
 }
 
 function onPointerDown(event: PointerEvent): void {
-  if ((event.target as HTMLElement).closest(".toolbar")) return;
+  const target = event.target as HTMLElement;
+  if (target.closest(".toolbar")) return;
+  // Clicking inside the inline text box is caret placement, not a new annotation.
+  if (target.closest(".text-tool-input")) return;
   if (event.button !== 0) return;
+  // The eyedropper owns the next click so it cannot start a stroke as well.
+  if (sampleColour(event.clientX, event.clientY)) return;
   if (editor.tool !== "select") {
     const context = toolContext();
     if (!context) return;
+    toolDown = true;
     activeTool()?.onDown?.(event, context);
     (event.target as Element).setPointerCapture?.(event.pointerId);
     return;
@@ -458,6 +503,8 @@ function onPointerDown(event: PointerEvent): void {
 function onPointerMove(event: PointerEvent): void {
   if (toolbarDrag) return;
   if (editor.tool !== "select") {
+    // Hovering must never paint: only a held button continues a stroke.
+    if (!toolDown) return;
     const context = toolContext();
     if (context) activeTool()?.onMove?.(event, context);
     return;
@@ -497,6 +544,8 @@ function onPointerMove(event: PointerEvent): void {
 
 function onPointerUp(event: PointerEvent): void {
   if (editor.tool !== "select") {
+    if (!toolDown) return;
+    toolDown = false;
     const context = toolContext();
     if (context) activeTool()?.onUp?.(event, context);
     return;
@@ -690,6 +739,7 @@ document.addEventListener("pointerdown", onPointerDown);
 document.addEventListener("pointermove", onPointerMove);
 document.addEventListener("pointermove", onGripMove);
 document.addEventListener("pointerup", onPointerUp);
+document.addEventListener("pointercancel", onPointerUp);
 document.addEventListener("pointerup", onGripUp);
 window.addEventListener("resize", () => placeToolbar(toolbar.offsetLeft, toolbar.offsetTop));
 
@@ -799,6 +849,11 @@ window.addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key === "Escape") {
     event.preventDefault();
+    // Esc backs out of the eyedropper first; only a second press closes the overlay.
+    if (isPickingColour()) {
+      cancelColourPick();
+      return;
+    }
     void finish(false);
     return;
   }
@@ -814,11 +869,24 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
+/// The window is created hidden by the backend; this is what puts it on screen.
+/// Called only after the shot is painted, so the user never sees a black frame.
+async function revealWindow(): Promise<void> {
+  try {
+    const win = getCurrentWindow();
+    await win.show();
+    await win.setFocus();
+  } catch {
+    // Showing is best effort; the backend also reveals the window after a delay.
+  }
+}
+
 async function start(): Promise<void> {
   try {
     shot = await invoke<Capture>("v1_capture_current");
   } catch {
-    loading.textContent = "Screenshot expired. Click the capture button again.";
+    loading.textContent = t("capture.expired");
+    await revealWindow();
     window.setTimeout(() => {
       void invoke("v1_end_capture", { path: null }).catch(() => undefined);
     }, 1200);
@@ -833,6 +901,10 @@ async function start(): Promise<void> {
   renderToolbar();
   restoreToolbarPosition();
   loading.remove();
+  await revealWindow();
+  // Layout only exists once the window is visible, so re-clamp the remembered
+  // toolbar position now that offsetWidth / innerWidth are real numbers.
+  restoreToolbarPosition();
   // Window list powers hover-to-highlight; a failure just disables that mode and
   // leaves free-hand selection working.
   windows = await invoke<WindowRect[]>("v1_capture_windows").catch(() => []);
