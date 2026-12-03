@@ -17,7 +17,7 @@ const PATHS: Record<string, string> = {
   select: '<path d="M6.4 4.2 18.2 11.6l-5.3 1.3-2.3 5.1z"/>',
   rect: '<rect x="4.2" y="5.8" width="15.6" height="12.4" rx="2.2"/>',
   ellipse: '<ellipse cx="12" cy="12" rx="7.8" ry="6.2"/>',
-  pen: '<path d="M4.5 19.5l3.8-.9 9-9a2.1 2.1 0 0 0 0-3l-.9-.9a2.1 2.1 0 0 0-3 0l-9 9z"/><path d="M13.2 6.6l4.2 4.2"/>',
+  pen: '<path d="M4.6 19.4l1-3.8 9.1-9.1 2.8 2.8-9.1 9.1z"/><path d="M13.9 7.2l2.8 2.8"/>',
   arrow: '<path d="M4.8 19.2 19 5"/><path d="M11.4 5H19v7.6"/>',
   text: '<path d="M5.4 8.2V6.2h13.2v2"/><path d="M12 6.2v11.6"/><path d="M9.4 17.8h5.2"/>',
   number:
@@ -25,11 +25,11 @@ const PATHS: Record<string, string> = {
   mosaic:
     '<rect x="4" y="4" width="6.6" height="6.6" rx="1.4"/><rect x="13.4" y="4" width="6.6" height="6.6" rx="1.4"/><rect x="4" y="13.4" width="6.6" height="6.6" rx="1.4"/><rect x="13.4" y="13.4" width="6.6" height="6.6" rx="1.4"/>',
   eraser:
-    '<path d="M9.6 19.4h10"/><path d="M4.9 14.1 10.9 8.1a2 2 0 0 1 2.8 0l2.9 2.9a2 2 0 0 1 0 2.8l-4.3 4.3H8.3z"/><path d="M9.4 9.6 14.4 14.6"/>',
+    '<path d="M9.2 18.6h10.2"/><path d="M6.4 15.4l6.2-6.2a2 2 0 0 1 2.8 0l2 2a2 2 0 0 1 0 2.8l-4.6 4.6H9.2z"/>',
   undo: '<path d="M4.8 9.6h9.4a4.6 4.6 0 0 1 0 9.2H8.4"/><path d="M8 5.8 4.2 9.6 8 13.4"/>',
   redo: '<path d="M19.2 9.6H9.8a4.6 4.6 0 0 0 0 9.2h5.8"/><path d="M16 5.8l3.8 3.8L16 13.4"/>',
   eyedropper:
-    '<path d="M16.2 5.2a2.3 2.3 0 0 1 2.6 3.6l-1.7 1.7.9.9-1.2 1.2-.9-.9-6 6-2.8.7.7-2.8 6-6-.9-.9 1.2-1.2.9.9z"/>',
+    '<path d="M14.2 5.6a2.2 2.2 0 0 1 3.1 0l1.1 1.1a2.2 2.2 0 0 1 0 3.1l-1.6 1.6-4.2-4.2z"/><path d="M12.6 7.2 6.2 13.6l-.9 3.3 3.3-.9 6.4-6.4"/>',
 };
 
 export function toolIcon(name: string): string {
