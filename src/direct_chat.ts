@@ -1052,6 +1052,16 @@ export class DirectChat {
       this.status("#direct-info-address-status", t("无法读取联系人地址"));
     }
     await this.load(false, true);
+    // The first page can come back empty when the open call and the history query
+    // race the backend's session setup. One delayed retry fills the pane without
+    // touching genuinely empty conversations.
+    if (!this.messages.length && generation === this.generation) {
+      window.setTimeout(() => {
+        if (generation === this.generation && !this.messages.length) {
+          void this.load(false, true);
+        }
+      }, 300);
+    }
     if (!this.address)
       this.status(
         "#direct-info-address-status",
@@ -1117,7 +1127,11 @@ export class DirectChat {
     } catch {
       if (generation === this.generation) this.status("#direct-error", t("无法读取单聊记录"));
     } finally {
-      if (generation === this.generation) this.loading = false;
+      // Release the guard unconditionally. Reopening a conversation bumps
+      // `generation`, and the old `generation === this.generation` check then left
+      // `loading` stuck true for good: every later load returned immediately and
+      // the history pane stayed empty until the whole view was rebuilt.
+      this.loading = false;
     }
   }
 

@@ -358,6 +358,12 @@ export class GroupChat {
     if (!this.self) { try { this.self = await invoke<string>('identity_fingerprint'); } catch { this.self = ''; } }
     await this.loadSidePrefs();
     await Promise.all([this.load(false, true), this.loadMembers(), this.loadAvatar(), this.loadOffers()]);
+    // Same guard as the direct chat: retry once when the first page raced the backend.
+    if (!this.messages.length && generation === this.generation) {
+      window.setTimeout(() => {
+        if (generation === this.generation && !this.messages.length) void this.load(false, true);
+      }, 300);
+    }
     void this.loadNotice(); void this.loadHistoryPreview(); void this.loadSyncBanner();
     void this.loadLocalNotes(); void this.loadGroupFlags();
   }
@@ -410,7 +416,9 @@ export class GroupChat {
     } catch {
       if (generation === this.generation) this.status("#group-error", t("无法读取群聊记录"));
     } finally {
-      if (generation === this.generation) this.loading = false;
+      // Released unconditionally: a generation bump used to leave `loading` true
+      // forever, which blocked every later load and kept the pane empty.
+      this.loading = false;
     }
   }
 
