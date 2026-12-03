@@ -344,6 +344,9 @@ function setTool(id: ToolId): void {
   selection.classList.toggle("annotating", annotating);
   windowHover.classList.remove("visible");
   hoverWin = null;
+  // Dropping the hover hole can leave the scrim hidden with nothing bright to
+  // show for it, so re-evaluate which of the two layers owns the brightness.
+  updateScrim();
   renderToolbar();
 }
 
