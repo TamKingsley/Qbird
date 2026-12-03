@@ -3,6 +3,7 @@
 import type { EditOp } from "./capture_editor";
 import { detectTextRegions, type MosaicData } from "./capture_mosaic_geometry";
 import { registerTool, type ToolContext } from "./capture_tools";
+import { t } from "./i18n";
 
 export { detectTextRegions };
 
@@ -45,8 +46,7 @@ function drawDraft(ctx: CanvasRenderingContext2D, op: EditOp): void {
 
 registerTool({
   id: "mosaic",
-  label: "Mosaic",
-  icon: "▦",
+  label: "capture.tool.mosaic",
   onDown: (event, context) => {
     anchor = { x: event.clientX, y: event.clientY };
     context.setDraft({ tool: "mosaic", data: regionFrom(event, settings.block) });
@@ -64,9 +64,9 @@ registerTool({
   render: drawDraft,
   properties: (host) => {
     host.innerHTML =
-      `<label class="prop-label">Block</label>` +
-      `<input type="range" data-mosaic-block min="4" max="40" value="${settings.block}" title="Mosaic block size">` +
-      `<button type="button" data-mosaic-auto class="prop-toggle" title="Auto mosaic — redact detected text rows (${AUTO_MOSAIC_SHORTCUT})">Auto</button>`;
+      `<label class="prop-label">${t("capture.block")}</label>` +
+      `<input type="range" data-mosaic-block min="4" max="40" value="${settings.block}" title="${t("capture.block")}">` +
+      `<button type="button" data-mosaic-auto class="prop-toggle" title="${t("capture.autoHint")} (${AUTO_MOSAIC_SHORTCUT})">${t("capture.auto")}</button>`;
     host.querySelector<HTMLInputElement>("[data-mosaic-block]")?.addEventListener("input", (event) => {
       settings.block = Number((event.currentTarget as HTMLInputElement).value);
     });

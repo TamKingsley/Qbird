@@ -5,6 +5,8 @@ import type { EditOp } from "./capture_editor";
 import { drawPen, drawArrow, PEN_COLORS } from "./capture_pen_geometry";
 import type { PenData, ArrowData } from "./capture_pen_geometry";
 import { registerTool, type ToolContext } from "./capture_tools";
+import { bindColourPicker, colourPickerHtml, normaliseHex } from "./capture_color";
+import { t } from "./i18n";
 
 const settings = { stroke: "#3b82f6", width: 3, alpha: 1, dashed: false };
 let points: { x: number; y: number }[] = [];
@@ -40,12 +42,13 @@ function arrowOp(event: PointerEvent): EditOp {
 
 function properties(host: HTMLElement): void {
   host.innerHTML =
-    `<input type="range" data-pen-width min="1" max="16" value="${settings.width}" title="Width">` +
-    `<button type="button" data-pen-dash class="prop-toggle${settings.dashed ? " on" : ""}" title="Dashed">Dash</button>` +
+    `<input type="range" data-pen-width min="1" max="16" value="${settings.width}" title="${t("capture.width")}">` +
+    `<button type="button" data-pen-dash class="prop-toggle${settings.dashed ? " on" : ""}" title="${t("capture.dash")}">${t("capture.dash")}</button>` +
     PEN_COLORS.map(
       (color) =>
-        `<button type="button" class="swatch" data-pen-color="${color}" style="background:${color}" title="${color}"></button>`,
-    ).join("");
+        `<button type="button" class="swatch${color === settings.stroke ? " on" : ""}" data-pen-color="${color}" style="background:${color}" title="${color}"></button>`,
+    ).join("") +
+    colourPickerHtml("pen", settings.stroke);
   host.querySelector<HTMLInputElement>("[data-pen-width]")?.addEventListener("input", (event) => {
     settings.width = Number((event.currentTarget as HTMLInputElement).value);
   });
@@ -53,19 +56,23 @@ function properties(host: HTMLElement): void {
     settings.dashed = !settings.dashed;
     (event.currentTarget as HTMLElement).classList.toggle("on", settings.dashed);
   });
+  const applyColour = (hex: string): void => {
+    settings.stroke = hex;
+    for (const swatch of host.querySelectorAll(".swatch")) {
+      swatch.classList.toggle("on", swatch.getAttribute("data-pen-color") === hex);
+    }
+    const input = host.querySelector<HTMLInputElement>("[data-pen-colour-value]");
+    if (input) input.value = normaliseHex(hex);
+  };
   for (const button of host.querySelectorAll<HTMLButtonElement>("[data-pen-color]")) {
-    button.addEventListener("click", () => {
-      settings.stroke = button.dataset.penColor ?? "#3b82f6";
-      for (const swatch of host.querySelectorAll(".swatch")) swatch.classList.remove("on");
-      button.classList.add("on");
-    });
+    button.addEventListener("click", () => applyColour(button.dataset.penColor ?? "#3b82f6"));
   }
+  bindColourPicker(host, "pen", applyColour);
 }
 
 registerTool({
   id: "pen",
-  label: "Pen",
-  icon: "✎",
+  label: "capture.tool.pen",
   onDown: (event, context) => {
     points = [{ x: event.clientX, y: event.clientY }];
     context.setDraft(penOp());
@@ -87,8 +94,7 @@ registerTool({
 
 registerTool({
   id: "arrow",
-  label: "Arrow",
-  icon: "↗",
+  label: "capture.tool.arrow",
   onDown: (event, context) => {
     arrowStart = { x: event.clientX, y: event.clientY };
     context.setDraft(arrowOp(event));

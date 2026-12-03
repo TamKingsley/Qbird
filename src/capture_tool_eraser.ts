@@ -17,8 +17,7 @@ function emit(x: number, y: number, phase: "start" | "move" | "end"): void {
 
 registerTool({
   id: "eraser",
-  label: "Eraser",
-  icon: "⌫",
+  label: "capture.tool.eraser",
   onDown: (event) => {
     drawing = true;
     emit(event.clientX, event.clientY, "start");
