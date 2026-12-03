@@ -4,7 +4,16 @@
 // can be drawn, moved and resized before it is cropped and handed back to the
 // chat as a staged attachment (never sent directly).
 import { invoke } from "@tauri-apps/api/core";
-import { captureScale, clamp, physicalSize, rectToPhysical } from "./capture_geometry";
+import {
+  captureScale,
+  clamp,
+  cssPointToPhysical,
+  physicalSize,
+  rectToPhysical,
+  windowAtPhysical,
+  windowToCss,
+  type WindowRect,
+} from "./capture_geometry";
 import "./capture.css";
 
 type Capture = {
@@ -35,6 +44,14 @@ selection.innerHTML =
     .join("");
 root.append(selection);
 
+// Window-picking preview: hovering an application window outlines it so a single
+// click selects the whole window, like QQ / PixPin. It never intercepts pointer
+// events; hit-testing happens against the list from the backend.
+const windowHover = document.createElement("div");
+windowHover.className = "window-hover";
+windowHover.innerHTML = '<span class="window-title"></span>';
+root.append(windowHover);
+
 const toolbar = document.createElement("div");
 toolbar.className = "toolbar";
 toolbar.innerHTML =
@@ -49,6 +66,7 @@ loading.textContent = "Preparing screenshot…";
 root.append(loading);
 
 const sizeLabel = selection.querySelector<HTMLElement>(".size");
+const hoverTitle = windowHover.querySelector<HTMLElement>(".window-title");
 
 let shot: Capture | null = null;
 let rect: Rect = { x: 0, y: 0, w: 0, h: 0 };
@@ -56,6 +74,8 @@ let mode: Mode = "idle";
 let dragStart = { x: 0, y: 0 };
 let baseRect: Rect = { ...rect };
 let handleDir = "";
+let windows: WindowRect[] = [];
+let hoverWin: Rect | null = null;
 
 function currentScale() {
   return captureScale(
@@ -65,7 +85,22 @@ function currentScale() {
   );
 }
 
+/// Shows the hover outline only while no selection exists: both layers use the
+/// same dimming shadow, so showing them together would darken the screen twice.
+function paintHover(): void {
+  if (!hoverWin || rect.w >= 1) {
+    windowHover.classList.remove("visible");
+    return;
+  }
+  windowHover.classList.add("visible");
+  windowHover.style.left = `${hoverWin.x}px`;
+  windowHover.style.top = `${hoverWin.y}px`;
+  windowHover.style.width = `${hoverWin.w}px`;
+  windowHover.style.height = `${hoverWin.h}px`;
+}
+
 function paint(): void {
+  paintHover();
   if (rect.w < 1 || rect.h < 1) {
     selection.classList.remove("visible");
     return;
@@ -78,6 +113,34 @@ function paint(): void {
   if (sizeLabel && shot) {
     sizeLabel.textContent = physicalSize(rect, currentScale());
   }
+}
+
+/// Tracks which application window sits under the cursor. Called on idle pointer
+/// moves; the window list is fetched once per capture from the backend.
+function updateHover(event: PointerEvent): void {
+  if (!shot || mode !== "idle") return;
+  if (windows.length === 0) {
+    if (hoverWin) {
+      hoverWin = null;
+      paintHover();
+    }
+    return;
+  }
+  const scale = currentScale();
+  const origin = { x: shot.origin_x, y: shot.origin_y };
+  const point = cssPointToPhysical({ x: event.clientX, y: event.clientY }, origin, scale);
+  const win = windowAtPhysical(point, windows);
+  if (!win) {
+    if (hoverWin) {
+      hoverWin = null;
+      paintHover();
+    }
+    return;
+  }
+  hoverWin = windowToCss(win, origin, scale);
+  const size = `${win.width} × ${win.height}`;
+  if (hoverTitle) hoverTitle.textContent = win.title ? `${win.title} · ${size}` : size;
+  paintHover();
 }
 
 function hit(event: PointerEvent): { type: Mode; dir: string } {
@@ -104,7 +167,10 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
-  if (mode === "idle") return;
+  if (mode === "idle") {
+    updateHover(event);
+    return;
+  }
   const dx = event.clientX - dragStart.x,
     dy = event.clientY - dragStart.y;
   if (mode === "draw") {
@@ -134,9 +200,15 @@ function onPointerMove(event: PointerEvent): void {
   paint();
 }
 
-function onPointerUp(): void {
-  if (mode === "draw" && (rect.w < 6 || rect.h < 6)) {
-    rect = { x: 0, y: 0, w: 0, h: 0 };
+function onPointerUp(event: PointerEvent): void {
+  if (mode === "draw") {
+    const moved = Math.abs(event.clientX - dragStart.x) + Math.abs(event.clientY - dragStart.y);
+    if (moved < 4 && hoverWin) {
+      // A click without dragging selects the whole window under the cursor.
+      rect = { ...hoverWin };
+    } else if (rect.w < 6 || rect.h < 6) {
+      rect = { x: 0, y: 0, w: 0, h: 0 };
+    }
     paint();
   }
   mode = "idle";
@@ -218,6 +290,9 @@ async function start(): Promise<void> {
   image.src = shot.data_url;
   await image.decode().catch(() => undefined);
   loading.remove();
+  // Window list powers hover-to-highlight; a failure just disables that mode and
+  // leaves free-hand selection working.
+  windows = await invoke<WindowRect[]>("v1_capture_windows").catch(() => []);
 }
 
 void start();

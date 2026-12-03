@@ -28,6 +28,32 @@ img.shot {
 .selection.visible {
   display: block;
 }
+.window-hover {
+  position: absolute;
+  display: none;
+  border: 1px dashed var(--accent-soft);
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+.window-hover.visible {
+  display: block;
+}
+.window-hover .window-title {
+  position: absolute;
+  left: 0;
+  top: -24px;
+  max-width: 60vw;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .selection .size {
   position: absolute;
   left: 0;
