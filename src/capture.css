@@ -1,3 +1,12 @@
+@import "./theme.css";
+
+/*
+ * Colours that stay literal on purpose: the #111 backdrop, the black/white
+ * contrast ring around the selection and the --text-derived translucent
+ * shadows. They must read correctly over an arbitrary screenshot, so they are
+ * independent of the app theme. Everything else comes from theme.css.
+ */
+
 * {
   box-sizing: border-box;
 }
@@ -6,9 +15,12 @@ body {
   margin: 0;
   height: 100%;
   overflow: hidden;
+  /* Functional, not themed: the overlay sits on top of an arbitrary screenshot,
+     so the backdrop stays dark regardless of the app theme. */
   background: #111;
   cursor: crosshair;
   user-select: none;
+  font-family: var(--font-ui);
 }
 img.shot {
   position: fixed;
@@ -20,8 +32,10 @@ img.shot {
 }
 .selection {
   position: absolute;
-  border: 1px solid #fff;
-  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45);
+  border: 1px solid var(--accent-soft);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.75),
+    0 0 0 100vmax rgba(0, 0, 0, 0.45);
   cursor: move;
   display: none;
 }
@@ -33,22 +47,21 @@ img.shot {
   left: 0;
   top: -26px;
   padding: 2px 8px;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.7);
-  color: #fff;
-  font:
-    12px/1.6 system-ui,
-    "Microsoft YaHei",
-    sans-serif;
+  border-radius: var(--r-sm);
+  background: var(--text);
+  color: var(--surface);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  line-height: 1.6;
   white-space: nowrap;
 }
 .handle {
   position: absolute;
   width: 10px;
   height: 10px;
-  border: 1px solid #7a5b3f;
+  border: 1px solid var(--accent);
   border-radius: 2px;
-  background: #fff;
+  background: var(--surface);
 }
 .handle[data-dir="nw"] {
   left: -5px;
@@ -95,12 +108,10 @@ img.shot {
   inset: 0;
   display: grid;
   place-items: center;
-  background: rgba(10, 8, 6, 0.65);
-  color: #fff;
-  font:
-    14px system-ui,
-    "Microsoft YaHei",
-    sans-serif;
+  background: rgba(63, 53, 47, 0.72);
+  color: var(--surface);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
 }
 .toolbar {
   position: fixed;
@@ -111,35 +122,32 @@ img.shot {
   gap: 10px;
   align-items: center;
   padding: 10px 14px;
-  border-radius: 12px;
-  background: rgba(32, 26, 21, 0.92);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: 0 12px 30px rgba(63, 53, 47, 0.18);
 }
 .toolbar .hint {
-  font:
-    12px system-ui,
-    "Microsoft YaHei",
-    sans-serif;
-  color: #d8cbbd;
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  color: var(--text-2);
   margin-right: 6px;
 }
 .toolbar button {
-  border: 1px solid #6c5a4b;
-  border-radius: 8px;
+  border: 1px solid var(--line-input);
+  border-radius: var(--r-sm);
   padding: 7px 14px;
-  background: transparent;
-  color: #f4ece3;
-  font:
-    13px system-ui,
-    "Microsoft YaHei",
-    sans-serif;
+  background: var(--surface-warm);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
   cursor: pointer;
 }
 .toolbar button.primary {
-  background: #a35d42;
-  border-color: #a35d42;
-  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
 }
 .toolbar button:hover {
-  filter: brightness(1.1);
+  filter: brightness(1.06);
 }
