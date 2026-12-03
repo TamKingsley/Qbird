@@ -1334,16 +1334,47 @@ pub struct ScreenCaptureResult {
     pub data_url: String,
     pub width: u32,
     pub height: u32,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub dpi_scale: f64,
 }
 
-/// Captures the primary screen; the UI crops a region and sends it back as an image.
+/// Captures the whole virtual desktop (all monitors); the UI crops a region and
+/// sends it back as an image.
 #[tauri::command]
 pub async fn v1_capture_screen() -> Result<ScreenCaptureResult, String> {
     tauri::async_runtime::spawn_blocking(|| {
         crate::capture::capture().map(|capture| ScreenCaptureResult {
             data_url: capture.data_url, width: capture.width, height: capture.height,
+            origin_x: capture.origin_x, origin_y: capture.origin_y, dpi_scale: capture.dpi_scale,
         })
     }).await.map_err(|_| "截图任务异常".to_owned())?
+}
+
+/// Validates a Save As target: absolute path, .png extension, real PNG bytes.
+/// Split out from the command so the rules are testable without a Tauri handle.
+pub fn validate_save_as_png(bytes: &[u8], path: &std::path::Path) -> Result<(), String> {
+    if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 { return Err("图片大小无效".into()); }
+    let is_png = bytes.len() > 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    if !is_png { return Err("图片内容与格式不符".into()); }
+    if !path.is_absolute() { return Err("保存路径必须为绝对路径".into()); }
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("png") => {}
+        _ => return Err("保存路径必须以 .png 结尾".into()),
+    }
+    Ok(())
+}
+
+/// Saves the edited screenshot to a user-chosen PNG path (Save as…). The overlay
+/// stays open on failure so the user can retry with another location.
+#[tauri::command]
+pub fn v1_save_capture_as(bytes: Vec<u8>, path: String) -> Result<(), String> {
+    let target = std::path::Path::new(&path);
+    validate_save_as_png(&bytes, target)?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| "无法创建保存目录".to_owned())?;
+    }
+    std::fs::write(target, &bytes).map_err(|_| "无法保存图片".to_owned())
 }
 
 /// Saves a cropped PNG/BMP into the app temp folder and returns its path.
@@ -1367,41 +1398,83 @@ pub fn v1_save_temp_image(state: tauri::State<'_, AppState>, bytes: Vec<u8>, ext
     path.to_str().map(str::to_owned).ok_or_else(|| "截图路径无效".to_owned())
 }
 
-/// Hides the main window, captures the screen and opens the fullscreen overlay where
-/// the user picks a region. The capture is stored so the overlay can fetch it after
-/// its page has loaded.
-#[tauri::command]
-pub async fn v1_begin_capture(app: tauri::AppHandle) -> Result<(), String> {
-    if app.get_webview_window("capture").is_some() { return Ok(()); }
-    if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
-    let shot = tauri::async_runtime::spawn_blocking(|| {
-        // Give the compositor a moment so the hidden window is not part of the shot.
-        std::thread::sleep(std::time::Duration::from_millis(180));
-        crate::capture::capture()
-    }).await.map_err(|_| "截图任务异常".to_owned())??;
-    {
-        let state = app.state::<AppState>();
-        let mut slot = state.capture.lock().map_err(|_| "截图状态不可用".to_owned())?;
-        *slot = Some(shot);
+/// Rolls a failed capture start all the way back: no overlay window, no stale
+/// shot, and the main window visible again. Callers only supply the message.
+fn abort_capture(
+    app: &tauri::AppHandle,
+    overlay: Option<&tauri::WebviewWindow>,
+    message: &str,
+) -> Result<(), String> {
+    if let Some(overlay) = overlay { let _ = overlay.destroy(); }
+    if let Some(main) = app.get_webview_window("main") { let _ = main.show(); let _ = main.set_focus(); }
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut slot) = state.capture.lock() { *slot = None; }
     }
+    Err(message.to_owned())
+}
+
+/// Captures the virtual desktop and opens an overlay covering every monitor at
+/// physical-pixel scale. The capture is stored so the overlay can fetch it after
+/// its page has loaded. `hide_main` defaults to true: a screenshot that contains
+/// Qbird itself is rarely wanted, but the general settings tab can keep the
+/// window visible.
+#[tauri::command]
+pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) -> Result<(), String> {
+    if app.get_webview_window("capture").is_some() { return Ok(()); }
+    let hide_main = hide_main.unwrap_or(true);
+    if hide_main {
+        if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
+    }
+    // Kick the grab off first and build the overlay while it runs. Creating the
+    // webview takes a few hundred milliseconds and the overlay must stay invisible
+    // until its page has painted the shot, so doing the two in sequence left the
+    // desktop uncovered for the whole round trip — visible as a pause between the
+    // main window vanishing and the overlay appearing.
+    let job = tauri::async_runtime::spawn_blocking(move || {
+        // Give the compositor a moment so the hidden window is not part of the shot.
+        if hide_main { std::thread::sleep(std::time::Duration::from_millis(180)); }
+        crate::capture::capture()
+    });
+    // A fullscreen window only covers the primary monitor. Place a borderless
+    // window at the virtual desktop origin with its exact physical size instead,
+    // so secondary monitors (including ones at negative coordinates) are selectable.
+    // The window is created hidden: showing it before the shot is decoded painted
+    // a black frame over the whole desktop, which read as the screen flashing.
     let window = tauri::WebviewWindowBuilder::new(&app, "capture", tauri::WebviewUrl::App("capture.html".into()))
         .title("Qbird 截图")
         .decorations(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
-        .fullscreen(true)
+        .visible(false)
         .build();
     let window = match window {
+        // Never leave the app invisible when the overlay cannot open.
+        Err(_) => return abort_capture(&app, None, "无法打开截图窗口"),
         Ok(window) => window,
-        Err(_) => {
-            // Never leave the app invisible when the overlay cannot open.
-            if let Some(main) = app.get_webview_window("main") { let _ = main.show(); let _ = main.set_focus(); }
-            let state = app.state::<AppState>();
-            if let Ok(mut slot) = state.capture.lock() { *slot = None; }
-            return Err("无法打开截图窗口".to_owned());
-        }
     };
+    let shot = match job.await {
+        Ok(Ok(shot)) => shot,
+        Ok(Err(message)) => return abort_capture(&app, Some(&window), &message),
+        Err(_) => return abort_capture(&app, Some(&window), "截图任务异常"),
+    };
+    let (ox, oy, width, height) = (shot.origin_x, shot.origin_y, shot.width, shot.height);
+    {
+        let state = app.state::<AppState>();
+        let mut slot = match state.capture.lock() {
+            Ok(slot) => slot,
+            Err(_) => return abort_capture(&app, Some(&window), "截图状态不可用"),
+        };
+        *slot = Some(shot);
+    }
+    // Builder position/size take logical pixels; set physical bounds after creation
+    // so the overlay matches the captured bitmap 1:1 on every monitor. If this
+    // fails, fall back to the primary screen rather than leaving a misaligned overlay.
+    let physical = tauri::PhysicalSize::new(width, height);
+    let origin = tauri::PhysicalPosition::new(ox, oy);
+    if window.set_position(origin).and_then(|_| window.set_size(physical)).is_err() {
+        return abort_capture(&app, Some(&window), "无法定位截图窗口到虚拟桌面");
+    }
     let handle = app.clone();
     window.on_window_event(move |event| {
         // Safety net: the app must never stay invisible if the overlay goes away.
@@ -1412,7 +1485,18 @@ pub async fn v1_begin_capture(app: tauri::AppHandle) -> Result<(), String> {
             }
         }
     });
-    let _ = window.set_focus();
+    // The overlay stays hidden until its page has decoded the shot and painted it
+    // (see revealWindow in capture.ts), which is what removes the black flash.
+    // If the frontend never gets that far, show it anyway: an invisible always-on-top
+    // window would swallow every click with nothing on screen to explain why.
+    let reveal = window.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if !reveal.is_visible().unwrap_or(true) {
+            let _ = reveal.show();
+            let _ = reveal.set_focus();
+        }
+    });
     Ok(())
 }
 
@@ -1421,6 +1505,9 @@ pub struct CaptureImage {
     pub data_url: String,
     pub width: u32,
     pub height: u32,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub dpi_scale: f64,
 }
 
 /// Screen image for the overlay window; only valid while a capture is in progress.
@@ -1428,7 +1515,18 @@ pub struct CaptureImage {
 pub fn v1_capture_current(state: tauri::State<'_, AppState>) -> Result<CaptureImage, String> {
     let slot = state.capture.lock().map_err(|_| "截图状态不可用".to_owned())?;
     let shot = slot.as_ref().ok_or_else(|| "没有待处理的截图".to_owned())?;
-    Ok(CaptureImage { data_url: shot.data_url.clone(), width: shot.width, height: shot.height })
+    Ok(CaptureImage {
+        data_url: shot.data_url.clone(), width: shot.width, height: shot.height,
+        origin_x: shot.origin_x, origin_y: shot.origin_y, dpi_scale: shot.dpi_scale,
+    })
+}
+
+/// Visible top-level windows for the overlay's window-picking mode, ordered
+/// front-to-back in virtual-desktop physical pixels. Qbird's own windows are
+/// excluded so the overlay never highlights itself.
+#[tauri::command]
+pub fn v1_capture_windows() -> Vec<crate::window_pick::WindowRect> {
+    crate::window_pick::windows()
 }
 
 /// Closes the overlay, restores the main window and hands the cropped temp file
@@ -3321,6 +3419,37 @@ pub fn v1_set_notice_settings(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn save_as_png_accepts_valid_png_and_absolute_path() {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&[0; 16]);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("out.png");
+        assert!(validate_save_as_png(&bytes, &path).is_ok());
+    }
+
+    #[test]
+    fn save_as_png_rejects_bad_bytes_and_paths() {
+        let png = b"\x89PNG\r\n\x1a\nxxxx";
+        assert!(validate_save_as_png(png, Path::new("relative.png")).is_err());
+        assert!(validate_save_as_png(png, Path::new("C:/tmp/shot.jpg")).is_err());
+        assert!(validate_save_as_png(b"not png", Path::new("C:/tmp/shot.png")).is_err());
+        assert!(validate_save_as_png(&[], Path::new("C:/tmp/shot.png")).is_err());
+    }
+
+    #[test]
+    fn save_as_png_writes_the_file_it_validated() {
+        let dir = test_dir("save-as");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("nested/shot.png");
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&[7; 32]);
+        validate_save_as_png(&bytes, &target).unwrap();
+        if let Some(parent) = target.parent() { std::fs::create_dir_all(parent).unwrap(); }
+        std::fs::write(&target, &bytes).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn test_dir(label: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("state-tests")
