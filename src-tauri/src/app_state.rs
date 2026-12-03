@@ -1334,14 +1334,19 @@ pub struct ScreenCaptureResult {
     pub data_url: String,
     pub width: u32,
     pub height: u32,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub dpi_scale: f64,
 }
 
-/// Captures the primary screen; the UI crops a region and sends it back as an image.
+/// Captures the whole virtual desktop (all monitors); the UI crops a region and
+/// sends it back as an image.
 #[tauri::command]
 pub async fn v1_capture_screen() -> Result<ScreenCaptureResult, String> {
     tauri::async_runtime::spawn_blocking(|| {
         crate::capture::capture().map(|capture| ScreenCaptureResult {
             data_url: capture.data_url, width: capture.width, height: capture.height,
+            origin_x: capture.origin_x, origin_y: capture.origin_y, dpi_scale: capture.dpi_scale,
         })
     }).await.map_err(|_| "截图任务异常".to_owned())?
 }
@@ -1367,9 +1372,9 @@ pub fn v1_save_temp_image(state: tauri::State<'_, AppState>, bytes: Vec<u8>, ext
     path.to_str().map(str::to_owned).ok_or_else(|| "截图路径无效".to_owned())
 }
 
-/// Hides the main window, captures the screen and opens the fullscreen overlay where
-/// the user picks a region. The capture is stored so the overlay can fetch it after
-/// its page has loaded.
+/// Hides the main window, captures the virtual desktop and opens an overlay that
+/// covers every monitor at physical-pixel scale. The capture is stored so the
+/// overlay can fetch it after its page has loaded.
 #[tauri::command]
 pub async fn v1_begin_capture(app: tauri::AppHandle) -> Result<(), String> {
     if app.get_webview_window("capture").is_some() { return Ok(()); }
@@ -1379,18 +1384,21 @@ pub async fn v1_begin_capture(app: tauri::AppHandle) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(180));
         crate::capture::capture()
     }).await.map_err(|_| "截图任务异常".to_owned())??;
+    let (ox, oy, width, height) = (shot.origin_x, shot.origin_y, shot.width, shot.height);
     {
         let state = app.state::<AppState>();
         let mut slot = state.capture.lock().map_err(|_| "截图状态不可用".to_owned())?;
         *slot = Some(shot);
     }
+    // A fullscreen window only covers the primary monitor. Place a borderless
+    // window at the virtual desktop origin with its exact physical size instead,
+    // so secondary monitors (including ones at negative coordinates) are selectable.
     let window = tauri::WebviewWindowBuilder::new(&app, "capture", tauri::WebviewUrl::App("capture.html".into()))
         .title("Qbird 截图")
         .decorations(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
-        .fullscreen(true)
         .build();
     let window = match window {
         Ok(window) => window,
@@ -1402,6 +1410,18 @@ pub async fn v1_begin_capture(app: tauri::AppHandle) -> Result<(), String> {
             return Err("无法打开截图窗口".to_owned());
         }
     };
+    // Builder position/size take logical pixels; set physical bounds after creation
+    // so the overlay matches the captured bitmap 1:1 on every monitor. If this
+    // fails, fall back to the primary screen rather than leaving a misaligned overlay.
+    let physical = tauri::PhysicalSize::new(width, height);
+    let origin = tauri::PhysicalPosition::new(ox, oy);
+    if window.set_position(origin).and_then(|_| window.set_size(physical)).is_err() {
+        let _ = window.destroy();
+        if let Some(main) = app.get_webview_window("main") { let _ = main.show(); let _ = main.set_focus(); }
+        let state = app.state::<AppState>();
+        if let Ok(mut slot) = state.capture.lock() { *slot = None; }
+        return Err("无法定位截图窗口到虚拟桌面".to_owned());
+    }
     let handle = app.clone();
     window.on_window_event(move |event| {
         // Safety net: the app must never stay invisible if the overlay goes away.
@@ -1421,6 +1441,9 @@ pub struct CaptureImage {
     pub data_url: String,
     pub width: u32,
     pub height: u32,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub dpi_scale: f64,
 }
 
 /// Screen image for the overlay window; only valid while a capture is in progress.
@@ -1428,7 +1451,10 @@ pub struct CaptureImage {
 pub fn v1_capture_current(state: tauri::State<'_, AppState>) -> Result<CaptureImage, String> {
     let slot = state.capture.lock().map_err(|_| "截图状态不可用".to_owned())?;
     let shot = slot.as_ref().ok_or_else(|| "没有待处理的截图".to_owned())?;
-    Ok(CaptureImage { data_url: shot.data_url.clone(), width: shot.width, height: shot.height })
+    Ok(CaptureImage {
+        data_url: shot.data_url.clone(), width: shot.width, height: shot.height,
+        origin_x: shot.origin_x, origin_y: shot.origin_y, dpi_scale: shot.dpi_scale,
+    })
 }
 
 /// Closes the overlay, restores the main window and hands the cropped temp file
