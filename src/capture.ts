@@ -561,17 +561,33 @@ async function exportPng(): Promise<number[] | null> {
   return Array.from(new Uint8Array(await blob.arrayBuffer()));
 }
 
+/// Closes the overlay. The backend removes the capture from the overlay and
+/// re-shows the main window; closing the capture window from inside its own IPC
+/// handler can race the reply, so the invoke is raced against a timeout and the
+/// window is closed directly as a fallback. Either way the overlay goes away —
+/// this is the #98 guarantee that Esc, Cancel and Confirm always close it.
 async function endCapture(path: string | null): Promise<void> {
-  try {
-    await invoke("v1_end_capture", { path });
-  } catch {
-    // The backend close failed; closing the window directly is the last resort
-    // so the overlay can never stay stuck on screen.
+  const closeDirectly = async (): Promise<void> => {
     try {
       await getCurrentWindow().close();
     } catch {
       /* nothing else to try */
     }
+  };
+  try {
+    await Promise.race([
+      invoke("v1_end_capture", { path }),
+      new Promise((_resolve, reject) => {
+        window.setTimeout(() => reject(new Error("capture close timed out")), 1500);
+      }),
+    ]);
+  } catch {
+    // The reply never arrived. Ask the backend to restore the main window one
+    // more time (the handler is idempotent) and then close this overlay
+    // ourselves, so the screen cannot stay covered.
+    void invoke("v1_end_capture", { path: null }).catch(() => undefined);
+    await new Promise((resolve) => window.setTimeout(resolve, 150));
+    await closeDirectly();
   }
 }
 
