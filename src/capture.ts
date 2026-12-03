@@ -33,7 +33,7 @@ import {
   setColourLabels,
   setPixelSampler,
 } from "./capture_color";
-import { t } from "./i18n";
+import { setLang, t, type Lang } from "./i18n";
 import { toolIcon } from "./ui_icons";
 import "./capture.css";
 
@@ -53,11 +53,14 @@ if (!root) throw new Error("capture root missing");
 
 // The overlay is its own webview, so the colour picker's labels are pushed in
 // from the shared dictionary rather than read inside the tool modules.
-setColourLabels({
-  custom: t("capture.customColor"),
-  pick: t("capture.pickColor"),
-  hint: t("capture.picking"),
-});
+function applyStrings(): void {
+  loading.textContent = t("capture.loading");
+  setColourLabels({
+    custom: t("capture.customColor"),
+    pick: t("capture.pickColor"),
+    hint: t("capture.picking"),
+  });
+}
 
 // --- Layers --------------------------------------------------------------
 //
@@ -102,8 +105,10 @@ root.append(toolbar);
 
 const loading = document.createElement("div");
 loading.className = "loading";
-loading.textContent = t("capture.loading");
 root.append(loading);
+// Needs `loading` to exist, so the call lives here rather than next to the
+// definition above.
+applyStrings();
 
 const sizeLabel = selection.querySelector<HTMLElement>(".size");
 const hoverTitle = windowHover.querySelector<HTMLElement>(".window-title");
@@ -882,6 +887,13 @@ async function revealWindow(): Promise<void> {
 }
 
 async function start(): Promise<void> {
+  // The overlay is a second webview with its own storage, so its language is read
+  // from the same setting the main window writes instead of guessed from the OS
+  // locale. Nothing has been shown yet, so this cannot flash the wrong language.
+  const saved = await invoke<string>("v1_get_language").catch(() => null);
+  if (saved === "zh-CN" || saved === "zh-TW" || saved === "en") setLang(saved as Lang);
+  applyStrings();
+  renderToolbar();
   try {
     shot = await invoke<Capture>("v1_capture_current");
   } catch {
