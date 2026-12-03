@@ -1,0 +1,52 @@
+/*
+ * Shared design tokens for every Qbird window.
+ *
+ * style.css (main window) and capture.css (capture overlay) both import this
+ * file, so a theme change only has to touch these variables. Keep this file to
+ * tokens only: no element selectors, no layout rules.
+ *
+ * Future themes: add a `[data-theme="dark"]` block below that overrides the same
+ * variable names. The capture overlay is a separate WebView, so whatever sets
+ * the theme attribute on the main window must set it on capture.html as well.
+ */
+:root {
+  /* surfaces */
+  --bg: #f4eee7;
+  --surface: #fffdfa;
+  --surface-warm: #fffaf5;
+  --surface-sunken: #f8f1e9;
+  --surface-hover: #efe4d8;
+
+  /* lines */
+  --line: #e6dccf;
+  --line-input: #ddcbbb;
+
+  /* text */
+  --text: #3f352f;
+  --text-2: #6f6257;
+  --text-3: #9a8c7e;
+
+  /* accent */
+  --accent: #a35d42;
+  --accent-soft: #c98868;
+  --accent-wash: #f0e4d8;
+  --accent-tint: #f8f1e9;
+  --on-accent: #ffffff;
+  --warn-bg: #f5e9df;
+
+  /* radii */
+  --r-xl: 16px;
+  --r-lg: 12px;
+  --r-md: 10px;
+  --r-sm: 8px;
+
+  /* typography */
+  --font-ui: system-ui, -apple-system, "Microsoft YaHei", sans-serif;
+  --fs-title: 22px;
+  --fs-h3: 15px;
+  --fs-body: 13px;
+  --fs-meta: 12px;
+  --fs-mini: 11px;
+
+  font-family: var(--font-ui);
+}
