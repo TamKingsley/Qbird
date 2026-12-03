@@ -18,7 +18,13 @@ import {
   type WindowRect,
 } from "./capture_geometry";
 import { createEditorState, type EditOp, type ToolId } from "./capture_editor";
-import { getTool, registerTool, TOOL_ORDER, type ToolContext, type ToolDescriptor } from "./capture_tools";
+import {
+  getTool,
+  registerTool,
+  TOOL_ORDER,
+  type ToolContext,
+  type ToolDescriptor,
+} from "./capture_tools";
 import "./capture_tool_shapes";
 import "./capture_tool_pen";
 import "./capture_tool_mosaic";
@@ -142,8 +148,14 @@ const TOOLBAR_MARGIN = 12;
 let toolbarDrag: { x: number; y: number; left: number; top: number } | null = null;
 
 function placeToolbar(left: number, top: number): void {
-  const maxLeft = Math.max(TOOLBAR_MARGIN, window.innerWidth - toolbar.offsetWidth - TOOLBAR_MARGIN);
-  const maxTop = Math.max(TOOLBAR_MARGIN, window.innerHeight - toolbar.offsetHeight - TOOLBAR_MARGIN);
+  const maxLeft = Math.max(
+    TOOLBAR_MARGIN,
+    window.innerWidth - toolbar.offsetWidth - TOOLBAR_MARGIN,
+  );
+  const maxTop = Math.max(
+    TOOLBAR_MARGIN,
+    window.innerHeight - toolbar.offsetHeight - TOOLBAR_MARGIN,
+  );
   toolbar.style.left = `${clamp(left, TOOLBAR_MARGIN, maxLeft)}px`;
   toolbar.style.top = `${clamp(top, TOOLBAR_MARGIN, maxTop)}px`;
 }
@@ -265,6 +277,37 @@ function commit(op: EditOp): void {
   renderToolbar();
 }
 
+/// Pixelation preview for the mosaic tool. The exported file is pixelated for
+/// real by the export step; on screen the region must *look* pixelated too,
+/// otherwise the tool reads as a grey box rather than a redaction. The blocks are
+/// sampled from the captured image itself, so what the user approves is what
+/// gets exported.
+const mosaicBuffer = document.createElement("canvas");
+function paintMosaic(ctx: CanvasRenderingContext2D, data: MosaicData, scale: Scale): void {
+  if (!shot || data.w < 1 || data.h < 1) return;
+  // Device-pixel geometry, rounded so blocks line up on the physical grid.
+  const dx = Math.round(data.x * scale.x);
+  const dy = Math.round(data.y * scale.y);
+  const dw = Math.max(1, Math.round(data.w * scale.x));
+  const dh = Math.max(1, Math.round(data.h * scale.y));
+  const block = Math.max(2, Math.round(data.block * scale.x));
+  const cols = Math.max(1, Math.ceil(dw / block));
+  const rows = Math.max(1, Math.ceil(dh / block));
+  mosaicBuffer.width = cols;
+  mosaicBuffer.height = rows;
+  const bufferCtx = mosaicBuffer.getContext("2d");
+  if (!bufferCtx) return;
+  bufferCtx.imageSmoothingEnabled = true;
+  bufferCtx.drawImage(image, dx, dy, dw, dh, 0, 0, cols, rows);
+  ctx.save();
+  // Block sampling needs no interpolation, and the buffer is in device pixels,
+  // so the annotation transform is dropped for the duration of the blit.
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(mosaicBuffer, 0, 0, cols, rows, dx, dy, dw, dh);
+  ctx.restore();
+}
+
 function renderAnnotations(): void {
   const ctx = context2d();
   if (!ctx) return;
@@ -275,19 +318,16 @@ function renderAnnotations(): void {
   ctx.setTransform(scale.x, 0, 0, scale.y, 0, 0);
   for (const index of visibleOps(ops)) {
     const op = ops[index];
-    // Mosaic is a destructive pixel operation on export; on screen it only
-    // needs to preview the covered area.
     if (op.tool === "mosaic") {
-      const data = op.data as MosaicData;
-      ctx.save();
-      ctx.fillStyle = "rgba(90, 90, 90, 0.55)";
-      ctx.fillRect(data.x, data.y, data.w, data.h);
-      ctx.restore();
+      paintMosaic(ctx, op.data as MosaicData, scale);
       continue;
     }
     getTool(op.tool)?.render?.(ctx, op, scale);
   }
-  if (draft) getTool(draft.tool)?.render?.(ctx, draft, scale);
+  if (draft) {
+    if (draft.tool === "mosaic") paintMosaic(ctx, draft.data as MosaicData, scale);
+    else getTool(draft.tool)?.render?.(ctx, draft, scale);
+  }
 }
 
 function undo(): void {
@@ -886,6 +926,20 @@ async function revealWindow(): Promise<void> {
   }
 }
 
+/// The overlay window is created in parallel with the desktop grab so the webview
+/// boot overlaps the capture instead of following it. That means this page can be
+/// ready before the shot exists: poll briefly rather than declaring it expired.
+async function waitForShot(): Promise<Capture | null> {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    try {
+      return await invoke<Capture>("v1_capture_current");
+    } catch {
+      await new Promise((resolve) => window.setTimeout(resolve, 50));
+    }
+  }
+  return null;
+}
+
 async function start(): Promise<void> {
   // The overlay is a second webview with its own storage, so its language is read
   // from the same setting the main window writes instead of guessed from the OS
@@ -894,9 +948,8 @@ async function start(): Promise<void> {
   if (saved === "zh-CN" || saved === "zh-TW" || saved === "en") setLang(saved as Lang);
   applyStrings();
   renderToolbar();
-  try {
-    shot = await invoke<Capture>("v1_capture_current");
-  } catch {
+  const captured = await waitForShot();
+  if (!captured) {
     loading.textContent = t("capture.expired");
     await revealWindow();
     window.setTimeout(() => {
@@ -904,6 +957,7 @@ async function start(): Promise<void> {
     }, 1200);
     return;
   }
+  shot = captured;
   image.src = shot.data_url;
   await image.decode().catch(() => undefined);
   annotation.width = shot.width;

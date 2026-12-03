@@ -5,7 +5,7 @@ import type { EditOp } from "./capture_editor";
 import { drawPen, drawArrow, PEN_COLORS } from "./capture_pen_geometry";
 import type { PenData, ArrowData } from "./capture_pen_geometry";
 import { registerTool, type ToolContext } from "./capture_tools";
-import { bindColourPicker, colourPickerHtml, normaliseHex } from "./capture_color";
+import { bindColourPicker, colourPickerHtml, normaliseHex, paintSwatches } from "./capture_color";
 import { t } from "./i18n";
 
 const settings = { stroke: "#3b82f6", width: 3, alpha: 1, dashed: false };
@@ -46,9 +46,10 @@ function properties(host: HTMLElement): void {
     `<button type="button" data-pen-dash class="prop-toggle${settings.dashed ? " on" : ""}" title="${t("capture.dash")}">${t("capture.dash")}</button>` +
     PEN_COLORS.map(
       (color) =>
-        `<button type="button" class="swatch${color === settings.stroke ? " on" : ""}" data-pen-color="${color}" style="background:${color}" title="${color}"></button>`,
+        `<button type="button" class="swatch${color === settings.stroke ? " on" : ""}" data-pen-color="${color}" data-swatch="${color}" title="${color}"></button>`,
     ).join("") +
     colourPickerHtml("pen", settings.stroke);
+  paintSwatches(host);
   host.querySelector<HTMLInputElement>("[data-pen-width]")?.addEventListener("input", (event) => {
     settings.width = Number((event.currentTarget as HTMLInputElement).value);
   });

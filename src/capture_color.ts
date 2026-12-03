@@ -71,6 +71,19 @@ export function sampleColour(cssX: number, cssY: number): boolean {
   return true;
 }
 
+/// Paints the palette swatches after their markup lands.
+///
+/// The overlay's CSP is `style-src 'self'`, which drops inline style attributes
+/// parsed from markup: a swatch that carried its colour in the HTML string stayed
+/// an empty circle. The CSSOM is outside CSP, so the colour is carried in
+/// `data-swatch` and applied here instead.
+export function paintSwatches(host: HTMLElement): void {
+  for (const swatch of host.querySelectorAll<HTMLElement>("[data-swatch]")) {
+    const colour = swatch.dataset.swatch;
+    if (colour) swatch.style.background = colour;
+  }
+}
+
 /// Markup for the two colour entries appended after a tool's palette.
 export function colourPickerHtml(prefix: string, current: string): string {
   return (

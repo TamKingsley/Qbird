@@ -34,15 +34,9 @@ function regionFrom(event: PointerEvent, block: number): MosaicData {
   };
 }
 
-/// On-screen preview while dragging. The exported image is pixelated for real
-/// in the shell's export step so the source pixels are not recoverable.
-function drawDraft(ctx: CanvasRenderingContext2D, op: EditOp): void {
-  const data = op.data as MosaicData;
-  ctx.save();
-  ctx.fillStyle = "rgba(90, 90, 90, 0.55)";
-  ctx.fillRect(data.x, data.y, data.w, data.h);
-  ctx.restore();
-}
+/// The preview and the exported pixels are both produced by the shell
+/// (`paintMosaic` / `pixelateRegion`), because only it owns the captured image.
+/// This module therefore deliberately registers no `render`.
 
 registerTool({
   id: "mosaic",
@@ -61,21 +55,24 @@ registerTool({
     if (data.w >= 4 && data.h >= 4) context.commit({ tool: "mosaic", data });
     else context.setDraft(null);
   },
-  render: drawDraft,
   properties: (host) => {
     host.innerHTML =
       `<label class="prop-label">${t("capture.block")}</label>` +
       `<input type="range" data-mosaic-block min="4" max="40" value="${settings.block}" title="${t("capture.block")}">` +
       `<button type="button" data-mosaic-auto class="prop-toggle" title="${t("capture.autoHint")} (${AUTO_MOSAIC_SHORTCUT})">${t("capture.auto")}</button>`;
-    host.querySelector<HTMLInputElement>("[data-mosaic-block]")?.addEventListener("input", (event) => {
-      settings.block = Number((event.currentTarget as HTMLInputElement).value);
-    });
-    host.querySelector<HTMLButtonElement>("[data-mosaic-auto]")?.addEventListener("click", (event) => {
-      // The shell owns the screenshot pixels, so it performs the detection and
-      // commits one mosaic op per detected row.
-      (event.currentTarget as HTMLElement).dispatchEvent(
-        new CustomEvent("mosaic-auto", { bubbles: true, detail: { block: settings.block } }),
-      );
-    });
+    host
+      .querySelector<HTMLInputElement>("[data-mosaic-block]")
+      ?.addEventListener("input", (event) => {
+        settings.block = Number((event.currentTarget as HTMLInputElement).value);
+      });
+    host
+      .querySelector<HTMLButtonElement>("[data-mosaic-auto]")
+      ?.addEventListener("click", (event) => {
+        // The shell owns the screenshot pixels, so it performs the detection and
+        // commits one mosaic op per detected row.
+        (event.currentTarget as HTMLElement).dispatchEvent(
+          new CustomEvent("mosaic-auto", { bubbles: true, detail: { block: settings.block } }),
+        );
+      });
   },
 });
