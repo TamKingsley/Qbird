@@ -1372,16 +1372,21 @@ pub fn v1_save_temp_image(state: tauri::State<'_, AppState>, bytes: Vec<u8>, ext
     path.to_str().map(str::to_owned).ok_or_else(|| "截图路径无效".to_owned())
 }
 
-/// Hides the main window, captures the virtual desktop and opens an overlay that
-/// covers every monitor at physical-pixel scale. The capture is stored so the
-/// overlay can fetch it after its page has loaded.
+/// Captures the virtual desktop and opens an overlay covering every monitor at
+/// physical-pixel scale. The capture is stored so the overlay can fetch it after
+/// its page has loaded. `hide_main` defaults to true: a screenshot that contains
+/// Qbird itself is rarely wanted, but the general settings tab can keep the
+/// window visible.
 #[tauri::command]
-pub async fn v1_begin_capture(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) -> Result<(), String> {
     if app.get_webview_window("capture").is_some() { return Ok(()); }
-    if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
-    let shot = tauri::async_runtime::spawn_blocking(|| {
+    let hide_main = hide_main.unwrap_or(true);
+    if hide_main {
+        if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
+    }
+    let shot = tauri::async_runtime::spawn_blocking(move || {
         // Give the compositor a moment so the hidden window is not part of the shot.
-        std::thread::sleep(std::time::Duration::from_millis(180));
+        if hide_main { std::thread::sleep(std::time::Duration::from_millis(180)); }
         crate::capture::capture()
     }).await.map_err(|_| "截图任务异常".to_owned())??;
     let (ox, oy, width, height) = (shot.origin_x, shot.origin_y, shot.width, shot.height);
