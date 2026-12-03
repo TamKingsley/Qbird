@@ -5,7 +5,7 @@ import type { EditOp } from "./capture_editor";
 import { drawShape, SHAPE_COLORS } from "./capture_shape_geometry";
 import type { ShapeData, ShapeKind } from "./capture_shape_geometry";
 import { registerTool, type ToolContext } from "./capture_tools";
-import { bindColourPicker, colourPickerHtml, normaliseHex } from "./capture_color";
+import { bindColourPicker, colourPickerHtml, normaliseHex, paintSwatches } from "./capture_color";
 import { t } from "./i18n";
 
 export { SHAPE_COLORS };
@@ -64,17 +64,22 @@ function bind(kind: ShapeKind): void {
         `<input type="range" data-shape-width min="1" max="12" value="${settings.width}" title="${t("capture.width")}">` +
         SHAPE_COLORS.map(
           (color) =>
-            `<button type="button" class="swatch${color === settings.stroke ? " on" : ""}" data-shape-color="${color}" style="background:${color}" title="${color}"></button>`,
+            `<button type="button" class="swatch${color === settings.stroke ? " on" : ""}" data-shape-color="${color}" data-swatch="${color}" title="${color}"></button>`,
         ).join("") +
         colourPickerHtml("shape", settings.stroke);
-      host.querySelector<HTMLButtonElement>("[data-shape-fill]")?.addEventListener("click", (event) => {
-        settings.fill = !settings.fill;
-        (event.currentTarget as HTMLElement).classList.toggle("on", settings.fill);
-      });
-      host.querySelector<HTMLButtonElement>("[data-shape-dash]")?.addEventListener("click", (event) => {
-        settings.dashed = !settings.dashed;
-        (event.currentTarget as HTMLElement).classList.toggle("on", settings.dashed);
-      });
+      paintSwatches(host);
+      host
+        .querySelector<HTMLButtonElement>("[data-shape-fill]")
+        ?.addEventListener("click", (event) => {
+          settings.fill = !settings.fill;
+          (event.currentTarget as HTMLElement).classList.toggle("on", settings.fill);
+        });
+      host
+        .querySelector<HTMLButtonElement>("[data-shape-dash]")
+        ?.addEventListener("click", (event) => {
+          settings.dashed = !settings.dashed;
+          (event.currentTarget as HTMLElement).classList.toggle("on", settings.dashed);
+        });
       host
         .querySelector<HTMLInputElement>("[data-shape-width]")
         ?.addEventListener("input", (event) => {

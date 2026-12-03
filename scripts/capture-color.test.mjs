@@ -30,6 +30,22 @@ test("normaliseHex falls back when the value cannot be used by input[type=color]
   assert.equal(normaliseHex("#12345", "#000000"), "#000000");
 });
 
+test("capture markup never relies on an inline style attribute", () => {
+  // The overlay's CSP is `style-src 'self'`, so a `style="background:#..."` parsed
+  // out of markup is dropped silently — that is how every palette swatch ended up
+  // blank. Colours must go through the CSSOM (see paintSwatches) or a class.
+  const files = readdirSync(srcDir).filter(
+    (name) => name.startsWith("capture") && name.endsWith(".ts"),
+  );
+  for (const name of files) {
+    const text = readFileSync(join(srcDir, name), "utf8");
+    assert.ok(
+      !/style="/.test(text),
+      `${name} builds markup with an inline style attribute, which the capture CSP discards`,
+    );
+  }
+});
+
 test("every capture.* key used by the overlay has zh / tw / en translations", () => {
   const dict = readFileSync(join(srcDir, "i18n.ts"), "utf8");
   const files = readdirSync(srcDir).filter(
@@ -43,7 +59,8 @@ test("every capture.* key used by the overlay has zh / tw / en translations", ()
     // Only real lookups count: t("capture.x") and label: "capture.x". A bare
     // string like "capture.html" in a comment must not be treated as a key.
     for (const match of text.matchAll(/t\(\s*["'](capture\.[a-zA-Z.]+)["']/g)) used.add(match[1]);
-    for (const match of text.matchAll(/label:\s*["'](capture\.[a-zA-Z.]+)["']/g)) used.add(match[1]);
+    for (const match of text.matchAll(/label:\s*["'](capture\.[a-zA-Z.]+)["']/g))
+      used.add(match[1]);
     for (const match of text.matchAll(/FALLBACK_LABELS[\s\S]*?\};/g)) {
       for (const keyMatch of match[0].matchAll(/["'](capture\.[a-zA-Z.]+)["']/g)) {
         used.add(keyMatch[1]);

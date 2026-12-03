@@ -1398,6 +1398,21 @@ pub fn v1_save_temp_image(state: tauri::State<'_, AppState>, bytes: Vec<u8>, ext
     path.to_str().map(str::to_owned).ok_or_else(|| "截图路径无效".to_owned())
 }
 
+/// Rolls a failed capture start all the way back: no overlay window, no stale
+/// shot, and the main window visible again. Callers only supply the message.
+fn abort_capture(
+    app: &tauri::AppHandle,
+    overlay: Option<&tauri::WebviewWindow>,
+    message: &str,
+) -> Result<(), String> {
+    if let Some(overlay) = overlay { let _ = overlay.destroy(); }
+    if let Some(main) = app.get_webview_window("main") { let _ = main.show(); let _ = main.set_focus(); }
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut slot) = state.capture.lock() { *slot = None; }
+    }
+    Err(message.to_owned())
+}
+
 /// Captures the virtual desktop and opens an overlay covering every monitor at
 /// physical-pixel scale. The capture is stored so the overlay can fetch it after
 /// its page has loaded. `hide_main` defaults to true: a screenshot that contains
@@ -1410,17 +1425,16 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
     if hide_main {
         if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
     }
-    let shot = tauri::async_runtime::spawn_blocking(move || {
+    // Kick the grab off first and build the overlay while it runs. Creating the
+    // webview takes a few hundred milliseconds and the overlay must stay invisible
+    // until its page has painted the shot, so doing the two in sequence left the
+    // desktop uncovered for the whole round trip — visible as a pause between the
+    // main window vanishing and the overlay appearing.
+    let job = tauri::async_runtime::spawn_blocking(move || {
         // Give the compositor a moment so the hidden window is not part of the shot.
         if hide_main { std::thread::sleep(std::time::Duration::from_millis(180)); }
         crate::capture::capture()
-    }).await.map_err(|_| "截图任务异常".to_owned())??;
-    let (ox, oy, width, height) = (shot.origin_x, shot.origin_y, shot.width, shot.height);
-    {
-        let state = app.state::<AppState>();
-        let mut slot = state.capture.lock().map_err(|_| "截图状态不可用".to_owned())?;
-        *slot = Some(shot);
-    }
+    });
     // A fullscreen window only covers the primary monitor. Place a borderless
     // window at the virtual desktop origin with its exact physical size instead,
     // so secondary monitors (including ones at negative coordinates) are selectable.
@@ -1435,26 +1449,31 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
         .visible(false)
         .build();
     let window = match window {
+        // Never leave the app invisible when the overlay cannot open.
+        Err(_) => return abort_capture(&app, None, "无法打开截图窗口"),
         Ok(window) => window,
-        Err(_) => {
-            // Never leave the app invisible when the overlay cannot open.
-            if let Some(main) = app.get_webview_window("main") { let _ = main.show(); let _ = main.set_focus(); }
-            let state = app.state::<AppState>();
-            if let Ok(mut slot) = state.capture.lock() { *slot = None; }
-            return Err("无法打开截图窗口".to_owned());
-        }
     };
+    let shot = match job.await {
+        Ok(Ok(shot)) => shot,
+        Ok(Err(message)) => return abort_capture(&app, Some(&window), &message),
+        Err(_) => return abort_capture(&app, Some(&window), "截图任务异常"),
+    };
+    let (ox, oy, width, height) = (shot.origin_x, shot.origin_y, shot.width, shot.height);
+    {
+        let state = app.state::<AppState>();
+        let mut slot = match state.capture.lock() {
+            Ok(slot) => slot,
+            Err(_) => return abort_capture(&app, Some(&window), "截图状态不可用"),
+        };
+        *slot = Some(shot);
+    }
     // Builder position/size take logical pixels; set physical bounds after creation
     // so the overlay matches the captured bitmap 1:1 on every monitor. If this
     // fails, fall back to the primary screen rather than leaving a misaligned overlay.
     let physical = tauri::PhysicalSize::new(width, height);
     let origin = tauri::PhysicalPosition::new(ox, oy);
     if window.set_position(origin).and_then(|_| window.set_size(physical)).is_err() {
-        let _ = window.destroy();
-        if let Some(main) = app.get_webview_window("main") { let _ = main.show(); let _ = main.set_focus(); }
-        let state = app.state::<AppState>();
-        if let Ok(mut slot) = state.capture.lock() { *slot = None; }
-        return Err("无法定位截图窗口到虚拟桌面".to_owned());
+        return abort_capture(&app, Some(&window), "无法定位截图窗口到虚拟桌面");
     }
     let handle = app.clone();
     window.on_window_event(move |event| {

@@ -1,8 +1,12 @@
-//! Full-screen capture via GDI, returned as a BMP data URL.
+//! Full-screen capture via GDI, returned as a PNG data URL.
 //!
 //! The front end shows the capture in a selection overlay, crops the chosen
-//! rectangle on a canvas and sends the result back as a normal image file. BMP is
-//! used because it needs no encoder dependency; the bytes stay local.
+//! rectangle on a canvas and sends the result back as a normal image file.
+//!
+//! PNG (not BMP) is the wire format because the payload is a whole virtual
+//! desktop: 4K x 2 monitors is 33 MB raw, and base64-inflating that through the
+//! IPC bridge cost the better part of a second before the overlay could appear.
+//! Fast PNG compression brings the same screen down to a few hundred kilobytes.
 //!
 //! Multi-monitor: we capture the whole *virtual desktop*, not just the primary
 //! screen. Its origin can be negative when a monitor sits left of or above the
@@ -118,9 +122,13 @@ pub fn capture() -> Result<ScreenCapture, String> {
         DeleteDC(memory);
         ReleaseDC(null_mut(), screen);
         if lines == 0 || lines as i32 != h { return Err("无法读取截图像素".into()); }
-        let bmp = encode_bmp(&pixels, w as u32, h as u32);
+        // PNG keeps the IPC payload small; BMP stays as the dependency-free fallback.
+        let (encoded, mime) = match encode_png(&pixels, w as u32, h as u32) {
+            Ok(png) => (png, "image/png"),
+            Err(_) => (encode_bmp(&pixels, w as u32, h as u32), "image/bmp"),
+        };
         Ok(ScreenCapture {
-            data_url: format!("data:image/bmp;base64,{}", crate::files::base64_encode(&bmp)),
+            data_url: format!("data:{mime};base64,{}", crate::files::base64_encode(&encoded)),
             width: w as u32,
             height: h as u32,
             origin_x: ox,
@@ -154,6 +162,41 @@ pub fn encode_bmp(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
     data.extend_from_slice(&[0u8; 16]);
     data.extend_from_slice(&pixels[..image_size.min(pixels.len())]);
     data
+}
+
+/// Converts GDI's BGRA bottom-up pixels to RGBA top-down and encodes a PNG.
+///
+/// This is the format that actually crosses the IPC bridge, so the encode stays
+/// deliberately cheap: fast deflate with a Sub filter. The alpha channel is
+/// forced opaque because GDI leaves it zeroed, which would make the shot
+/// transparent in the webview.
+pub fn encode_png(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let (w, h) = (width as usize, height as usize);
+    let stride = w * 4;
+    if w == 0 || h == 0 || pixels.len() < stride * h {
+        return Err("截图像素尺寸不匹配".to_owned());
+    }
+    let mut rgba = vec![0u8; stride * h];
+    for row in 0..h {
+        let source = (h - 1 - row) * stride;
+        let target = row * stride;
+        for column in 0..w {
+            let s = source + column * 4;
+            let t = target + column * 4;
+            rgba[t] = pixels[s + 2];
+            rgba[t + 1] = pixels[s + 1];
+            rgba[t + 2] = pixels[s];
+            rgba[t + 3] = 255;
+        }
+    }
+    let mut encoded = Vec::new();
+    PngEncoder::new_with_quality(&mut encoded, CompressionType::Fast, FilterType::Sub)
+        .write_image(&rgba, width, height, ExtendedColorType::Rgba8)
+        .map_err(|_| "无法编码截图".to_owned())?;
+    Ok(encoded)
 }
 
 #[cfg(test)]
@@ -193,5 +236,21 @@ mod tests {
         assert_eq!(u32::from_le_bytes([bmp[2], bmp[3], bmp[4], bmp[5]]), 78);
         assert_eq!(i32::from_le_bytes([bmp[18], bmp[19], bmp[20], bmp[21]]), 2);
         assert_eq!(i32::from_le_bytes([bmp[22], bmp[23], bmp[24], bmp[25]]), 3);
+    }
+
+    #[test]
+    fn png_encoding_flips_rows_and_swaps_blue_into_red() {
+        // 1x2 BGRA bottom-up: the bottom pixel is blue, the top one is red.
+        let pixels = vec![255, 0, 0, 255, 0, 0, 255, 255];
+        let png = encode_png(&pixels, 1, 2).expect("png encode");
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let decoded = image::load_from_memory(&png).expect("png decode").to_rgba8();
+        assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255], "top row must be red");
+        assert_eq!(decoded.get_pixel(0, 1).0, [0, 0, 255, 255], "bottom row must be blue");
+    }
+
+    #[test]
+    fn png_encoding_rejects_a_short_buffer() {
+        assert!(encode_png(&[0u8; 4], 4, 4).is_err());
     }
 }
