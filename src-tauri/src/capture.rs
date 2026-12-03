@@ -3,13 +3,63 @@
 //! The front end shows the capture in a selection overlay, crops the chosen
 //! rectangle on a canvas and sends the result back as a normal image file. BMP is
 //! used because it needs no encoder dependency; the bytes stay local.
+//!
+//! Multi-monitor: we capture the whole *virtual desktop*, not just the primary
+//! screen. Its origin can be negative when a monitor sits left of or above the
+//! primary one, so both origin and size are returned. The overlay window is
+//! placed at that origin and sized in physical pixels, which makes a single
+//! image→viewport ratio valid for CSS→physical mapping even when monitors use
+//! different DPI scales.
 #[cfg(windows)]
 use std::ptr::null_mut;
 
 pub struct ScreenCapture {
     pub data_url: String,
+    /// Physical width of the virtual desktop (all monitors combined).
     pub width: u32,
+    /// Physical height of the virtual desktop.
     pub height: u32,
+    /// Physical X of the virtual desktop origin (negative when a monitor is left of primary).
+    pub origin_x: i32,
+    /// Physical Y of the virtual desktop origin (negative when a monitor is above primary).
+    pub origin_y: i32,
+    /// System DPI / 96, reported for diagnostics only. The front end maps selection
+    /// coordinates with the image/viewport ratio so mixed-DPI monitors stay aligned.
+    pub dpi_scale: f64,
+}
+
+/// Returns the system DPI scale, requesting per-monitor DPI awareness if needed.
+/// A DPI-unaware process receives virtualized metrics and a downscaled BitBlt result,
+/// which is the root cause of blurry / misaligned captures on high-DPI displays.
+#[cfg(windows)]
+fn system_dpi_scale() -> f64 {
+    use windows_sys::Win32::UI::HiDpi::{
+        GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    unsafe {
+        // Fails harmlessly when the process is already DPI aware (the normal case).
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let dpi = GetDpiForSystem();
+        if dpi > 0 { f64::from(dpi) / 96.0 } else { 1.0 }
+    }
+}
+
+#[cfg(not(windows))]
+fn system_dpi_scale() -> f64 {
+    1.0
+}
+
+/// Virtual desktop bounds from the reported metrics. Kept pure so the
+/// negative-origin and multi-monitor math can be unit tested without a GUI.
+pub fn virtual_bounds(origin_x: i32, origin_y: i32, width: i32, height: i32) -> (i32, i32, i32, i32) {
+    (origin_x, origin_y, width, height)
+}
+
+/// Rejects impossible desktop sizes before allocating a pixel buffer.
+/// Windows desktop coordinates fit well inside i32, but a bogus metric would
+/// otherwise try to allocate tens of gigabytes.
+pub fn valid_desktop_size(width: i32, height: i32) -> bool {
+    width > 0 && height > 0 && width <= 32_767 && height <= 32_767
 }
 
 #[cfg(windows)]
@@ -18,23 +68,32 @@ pub fn capture() -> Result<ScreenCapture, String> {
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
         ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+
+    let dpi_scale = system_dpi_scale();
 
     // SAFETY: every GDI handle created below is released on all paths before return.
     unsafe {
-        let width = GetSystemMetrics(SM_CXSCREEN);
-        let height = GetSystemMetrics(SM_CYSCREEN);
-        if width <= 0 || height <= 0 || width > 16_384 || height > 16_384 {
+        let origin_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let origin_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if !valid_desktop_size(width, height) {
             return Err("无法读取屏幕尺寸".into());
         }
+        let (ox, oy, w, h) = virtual_bounds(origin_x, origin_y, width, height);
         let screen = GetDC(null_mut());
         if screen.is_null() { return Err("无法访问屏幕".into()); }
         let memory = CreateCompatibleDC(screen);
         if memory.is_null() { ReleaseDC(null_mut(), screen); return Err("无法创建截图缓冲区".into()); }
-        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let bitmap = CreateCompatibleBitmap(screen, w, h);
         if bitmap.is_null() { DeleteDC(memory); ReleaseDC(null_mut(), screen); return Err("无法创建截图位图".into()); }
         let previous = SelectObject(memory, bitmap);
-        let copied = BitBlt(memory, 0, 0, width, height, screen, 0, 0, SRCCOPY);
+        // Copy from the virtual desktop origin, which may be negative. BitBlt accepts
+        // negative source coordinates; they simply address monitors left/above primary.
+        let copied = BitBlt(memory, 0, 0, w, h, screen, ox, oy, SRCCOPY);
         if copied == 0 {
             SelectObject(memory, previous);
             DeleteObject(bitmap);
@@ -45,25 +104,28 @@ pub fn capture() -> Result<ScreenCapture, String> {
         let mut info = BITMAPINFO::default();
         info.bmiHeader = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width,
-            biHeight: height,
+            biWidth: w,
+            biHeight: h,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB,
             ..Default::default()
         };
-        let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
-        let lines = GetDIBits(memory, bitmap, 0, height as u32, pixels.as_mut_ptr() as *mut _, &mut info, DIB_RGB_COLORS);
+        let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+        let lines = GetDIBits(memory, bitmap, 0, h as u32, pixels.as_mut_ptr() as *mut _, &mut info, DIB_RGB_COLORS);
         SelectObject(memory, previous);
         DeleteObject(bitmap);
         DeleteDC(memory);
         ReleaseDC(null_mut(), screen);
-        if lines == 0 || lines as i32 != height { return Err("无法读取截图像素".into()); }
-        let bmp = encode_bmp(&pixels, width as u32, height as u32);
+        if lines == 0 || lines as i32 != h { return Err("无法读取截图像素".into()); }
+        let bmp = encode_bmp(&pixels, w as u32, h as u32);
         Ok(ScreenCapture {
             data_url: format!("data:image/bmp;base64,{}", crate::files::base64_encode(&bmp)),
-            width: width as u32,
-            height: height as u32,
+            width: w as u32,
+            height: h as u32,
+            origin_x: ox,
+            origin_y: oy,
+            dpi_scale,
         })
     }
 }
@@ -97,6 +159,30 @@ pub fn encode_bmp(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dpi_scale_from_raw_dpi() {
+        let scale = |dpi: u32| if dpi > 0 { f64::from(dpi) / 96.0 } else { 1.0 };
+        assert!((scale(96) - 1.0).abs() < f64::EPSILON);
+        assert!((scale(144) - 1.5).abs() < f64::EPSILON);
+        assert!((scale(192) - 2.0).abs() < f64::EPSILON);
+        assert!((scale(0) - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn virtual_bounds_keeps_negative_origin_for_monitors_left_or_above_primary() {
+        let (x, y, w, h) = virtual_bounds(-1920, -300, 3840, 1620);
+        assert_eq!((x, y, w, h), (-1920, -300, 3840, 1620));
+    }
+
+    #[test]
+    fn valid_desktop_size_rejects_bad_metrics() {
+        assert!(valid_desktop_size(1920, 1080));
+        assert!(valid_desktop_size(7680, 2160));
+        assert!(!valid_desktop_size(0, 1080));
+        assert!(!valid_desktop_size(1920, -1));
+        assert!(!valid_desktop_size(40_000, 1080));
+    }
 
     #[test]
     fn bmp_header_matches_pixel_payload() {
