@@ -1899,11 +1899,16 @@ body.ws-open .shell {
   gap: 8px;
   font-size: 12px;
   color: var(--text-3);
+  /* Manage mode puts a ✕ badge above every thumbnail; keep it inside the panel. */
+  padding-top: 8px;
 }
 .sticker {
   position: relative;
 }
-.sticker > button {
+/* Only the thumbnail button: the manage-mode ✕ is a sibling and must keep its
+   own small round size (a bare `.sticker > button` rule beat it on specificity
+   and turned the badge into an invisible 52px white square). */
+.sticker .sticker-send {
   display: grid;
   place-items: center;
   width: 52px;
@@ -1914,24 +1919,79 @@ body.ws-open .shell {
   border-radius: 10px;
   background: var(--surface);
 }
+.sticker-send:hover {
+  border-color: var(--accent-soft);
+}
 .sticker img {
   max-width: 46px;
   max-height: 46px;
   object-fit: contain;
 }
+/* Manage mode stacks the group picker under the thumbnail instead of parking a
+   select on top of the image, so the sticker stays recognisable while filing. */
+.sticker-list.manage-mode .sticker {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 64px;
+}
+.sticker-list.manage-mode .sticker-move {
+  position: static;
+  width: 64px;
+  margin-top: 3px;
+}
 .sticker-remove {
   position: absolute;
-  top: -6px;
-  right: -6px;
+  top: -7px;
+  right: -7px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
   width: 20px;
   height: 20px;
   padding: 0;
-  border: 0;
+  border: 2px solid var(--surface-warm);
   border-radius: 50%;
-  background: var(--accent-soft);
+  background: #c0563d;
   color: #fff;
-  font-size: 12px;
+  font-size: 10px;
   line-height: 1;
+  box-shadow: 0 2px 6px rgba(70, 50, 35, 0.28);
+}
+.sticker-remove:hover {
+  background: #a8452f;
+}
+.sticker-group-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: -2px 0 8px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.sticker-group-tools .outline {
+  margin-top: 0;
+  padding: 3px 8px;
+  font-size: 11px;
+}
+.sticker-group-remove {
+  color: #a8452f;
+  border-color: rgba(192, 86, 61, 0.45);
+}
+.sticker-danger {
+  color: #fff !important;
+  background: #c0563d;
+  border-color: #c0563d;
+}
+.sticker-target-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.sticker-target-list .outline {
+  margin-top: 0;
 }
 .emoji-notice {
   margin: 8px 0 0;

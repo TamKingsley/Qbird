@@ -519,6 +519,18 @@ const dict: Record<string, Entry> = {
   '表情包已导出。': { zh: '表情包已导出。', tw: '表情包已匯出。', en: 'Sticker pack exported.' },
   '已导入 {added} 个表情，跳过 {skipped} 个。': { zh: '已导入 {added} 个表情，跳过 {skipped} 个。', tw: '已匯入 {added} 個表情，略過 {skipped} 個。', en: 'Imported {added} stickers, skipped {skipped}.' },
   '创建': { zh: '创建', tw: '建立', en: 'Create' },
+  // sticker picker: sending, per-sticker actions and group management
+  '发送此表情': { zh: '发送此表情', tw: '傳送此表情', en: 'Send this sticker' },
+  '移动到分组…': { zh: '移动到分组…', tw: '移動到分組…', en: 'Move to group…' },
+  '移回我的收藏': { zh: '移回我的收藏', tw: '移回我的收藏', en: 'Move back to favorites' },
+  '删除此表情': { zh: '删除此表情', tw: '刪除此表情', en: 'Delete this sticker' },
+  '自定义分组': { zh: '自定义分组', tw: '自訂分組', en: 'Custom groups' },
+  '选择一个分组，表情会立刻移动过去。': { zh: '选择一个分组，表情会立刻移动过去。', tw: '選擇一個分組，表情會立刻移動過去。', en: 'Pick a group; the sticker moves right away.' },
+  '还没有其他分组，先在管理模式下新建一个。': { zh: '还没有其他分组，先在管理模式下新建一个。', tw: '還沒有其他分組，先在管理模式下新增一個。', en: 'No other group yet; create one in manage mode first.' },
+  '删除分组': { zh: '删除分组', tw: '刪除分組', en: 'Delete group' },
+  '删除「{name}」后，组内表情会回到「我的收藏」，表情本身不会被删除。': { zh: '删除「{name}」后，组内表情会回到「我的收藏」，表情本身不会被删除。', tw: '刪除「{name}」後，組內表情會回到「我的收藏」，表情本身不會被刪除。', en: 'Deleting “{name}” moves its stickers back to favorites; the sticker files are kept.' },
+  '请先打开一个单聊或群聊，再发送表情。': { zh: '请先打开一个单聊或群聊，再发送表情。', tw: '請先打開一個單聊或群聊，再傳送表情。', en: 'Open a direct or group chat before sending a sticker.' },
+  '表情已插入输入框，点发送即可发出。': { zh: '表情已插入输入框，点发送即可发出。', tw: '表情已插入輸入框，點傳送即可發出。', en: 'Sticker added to the composer; press Send to deliver it.' },
 };
 
 

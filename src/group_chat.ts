@@ -1965,10 +1965,12 @@ export class GroupChat {
   async addStickerFrom(messageId: string): Promise<void> {
     if (!isTauri()) return;
     try {
-      await invoke("v1_add_group_sticker_from_message", {
+      const name = await invoke<string>("v1_add_group_sticker_from_message", {
         groupId: this.groupId,
         messageId,
       });
+      // Same cache hand-off as direct chat: the picker reloads from the folder.
+      this.root.dispatchEvent(new CustomEvent("stickers-changed", { detail: { name } }));
       workspace.notify(t("已加入我的表情。"));
     } catch (error) {
       workspace.notify(trError(error, t("无法添加到表情")));
