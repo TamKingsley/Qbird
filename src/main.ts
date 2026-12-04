@@ -1429,9 +1429,14 @@ async function sendSticker(name: string): Promise<void> {
   }
   try {
     const path = await invoke<string>("v1_sticker_path", { name });
-    if (inGroup) await groupChat.queuePaths([path]);
-    else await direct.queuePaths([path]);
-    emojiNotice = t("表情已插入输入框，点发送即可发出。");
+    // Stickers behave like built-in emoji: insert at the caret, can be repeated
+    // and interleaved with text, then sent together with the Send button.
+    // A dedicated insert method avoids the file-staging path de-duplicating by
+    // path (one sticker per chat) and rebuilds the inline node after a page
+    // render so the staged entry never outlives its DOM node.
+    if (inGroup) await groupChat.insertSticker(path, name);
+    else await direct.insertSticker(path, name);
+    emojiNotice = t("表情已插入输入框，可继续输入文字或其他表情，点发送一起发出。");
   } catch (error) {
     emojiNotice = displayError(error);
   }
@@ -5645,11 +5650,11 @@ app.addEventListener("pointerdown", (event) => {
 app.addEventListener("input", (event) => {
   const target = event.target;
   if (target instanceof HTMLElement && target.id === "direct-input") {
-    direct.draft(editorText(target));
+    direct.captureEditor(target);
     return;
   }
   if (target instanceof HTMLElement && target.id === "group-input") {
-    groupChat.draft(editorText(target), caretTextBefore(target));
+    groupChat.captureEditor(target);
     return;
   }
   if (target instanceof HTMLTextAreaElement && target.id === "self-input") {

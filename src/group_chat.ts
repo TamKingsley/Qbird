@@ -14,7 +14,7 @@ import { groupedMessage, invalidatePeerAvatars, messageAvatar } from './message_
 import { confirmGroupExit, groupExitCommand } from './group_exit';
 import { renderSyncBanner, type SyncBannerData } from './group_sync_banner';
 import { SpeedTracker, formatSpeed, remainingSeconds } from './file_speed';
-import { caretTextBefore, createImageNode, editorParts, editorQueueParts, editorText, insertImageNode, moveImageNode, removeImageNode, replaceCaretMention, setEditorText, stripImageMarkers, type MixedContentManifestPart, type StagedImageRef } from './mixed_content';
+import { caretTextBefore, createImageNode, editorParts, editorQueueParts, editorText, insertImageNode, moveImageNode, removeImageNode, replaceCaretMention, serializeEditor, setEditorFromSnapshot, setEditorText, stripImageMarkers, type MixedContentManifestPart, type StagedImageRef } from './mixed_content';
 
 type TextPreview = { name: string; kind: string; text: string };
 
@@ -149,6 +149,9 @@ export class GroupChat {
   /// Attachments picked, dropped or pasted but not sent yet, so text and files
   /// leave together only when the user presses Send.
   private staged: Staged[] = [];
+  /// Marker-preserving editor snapshot so page re-renders restore inline
+  /// sticker nodes at their original position among typed text.
+  private editorSnapshot = '';
   /// 'lightbox' keeps the in-app viewer; 'workspace' opens the right panel instead.
   imageOpenMode: "lightbox" | "workspace" = "lightbox";
   /// What clicking a file card does; the workspace previews it or the system app opens it.
@@ -315,6 +318,7 @@ export class GroupChat {
     this.thumbPending.clear();
     this.offers = [];
     this.staged = [];
+    this.editorSnapshot = '';
     this.paintStaging();
     this.mentionQuery = null;
     this.mentioned.clear();
@@ -330,10 +334,16 @@ export class GroupChat {
     this.paintMentionPicker();
   }
 
+  /// Called on every composer input so the snapshot tracks typed text as well.
+  captureEditor(input: HTMLElement): void {
+    this.editorSnapshot = serializeEditor(input);
+    this.draft(editorText(input), caretTextBefore(input));
+  }
+
   private imageRefs(staged = this.staged): StagedImageRef[] {
     return staged
       .filter((item): item is Staged & { token: string } => item.image && !!item.token)
-      .map((item) => ({ token: item.token, path: item.path }));
+      .map((item) => ({ token: item.token, path: item.path, name: item.name, preview: item.preview }));
   }
 
   async open(groupId: string, name: string, readOnly = false, dissolved = false): Promise<void> {
@@ -350,6 +360,7 @@ export class GroupChat {
     this.readOnly = readOnly;
     this.dissolved = dissolved;
     this.groupId = groupId; this.name = name; this.messages = []; this.hasOlder = false;
+    this.editorSnapshot = '';
     this.refreshBefore = null; this.loading = false; this.noticeOpen = false;
     this.noticeExpanded = false; this.noticeOverflows = false; this.memberFilter = '';
     this.quoted = null; this.mentionQuery = null; this.mentioned.clear(); this.closeSearch();
@@ -606,6 +617,7 @@ export class GroupChat {
             );
             token = marker;
             insertImageNode(input, createImageNode(input.ownerDocument, marker, name, preview));
+            this.editorSnapshot = serializeEditor(input);
             const text = editorText(input);
             this.draft(text, caretTextBefore(input));
           }
@@ -624,12 +636,37 @@ export class GroupChat {
     }
   }
 
+  /// Inserts a saved sticker at the caret like a built-in emoji: repeatable and
+  /// mixable with text. Never de-duplicates by path — the same sticker may be
+  /// inserted many times in one draft.
+  async insertSticker(path: string, label: string): Promise<void> {
+    if (!this.groupId) return;
+    const input = this.root.querySelector<HTMLElement>("#group-input");
+    if (!input) return;
+    const preview = await invoke<string>('v1_local_preview', { path }).catch(() => null);
+    let marker = '';
+    do {
+      marker = `【${t('图片')}${++this.markerSequence}】`;
+    } while (input.textContent?.includes(marker) || this.staged.some((item) => item.token === marker));
+    insertImageNode(input, createImageNode(input.ownerDocument, marker, label, preview));
+    this.staged.push({ path, name: label, image: true, preview, token: marker });
+    this.editorSnapshot = serializeEditor(input);
+    this.draft(editorText(input), caretTextBefore(input));
+    this.status(
+      '#group-file-status',
+      `${t('已插入表情')}${this.staged.filter((item) => item.image).length}${t('个，可继续输入文字或其他表情，点发送一起发出。')}`,
+    );
+  }
+
   unstage(index: number): void {
     if (index < 0 || index >= this.staged.length) return;
     const [item] = this.staged.splice(index, 1);
     const input = this.root.querySelector<HTMLElement>("#group-input");
     if (item.token && input) removeImageNode(input, item.token);
-    if (input) this.draft(editorText(input), caretTextBefore(input));
+    if (input) {
+      this.editorSnapshot = serializeEditor(input);
+      this.draft(editorText(input), caretTextBefore(input));
+    }
     this.paintStaging();
     this.status(
       "#group-file-status",
@@ -642,6 +679,7 @@ export class GroupChat {
     const input = this.root.querySelector<HTMLElement>("#group-input");
     if (!item?.token || !input) return;
     moveImageNode(input, item.token, direction);
+    this.editorSnapshot = serializeEditor(input);
     this.paintStaging();
   }
 
@@ -849,6 +887,7 @@ export class GroupChat {
           });
         }
         this.staged = [];
+        this.editorSnapshot = '';
         this.paintStaging();
         if (this.drafts.get(groupId) === plainBody) this.drafts.set(groupId, "");
         if (generation === this.generation) {
@@ -2466,7 +2505,16 @@ export class GroupChat {
     const name = this.root.querySelector<HTMLElement>('#group-name');
     const input = this.root.querySelector<HTMLElement>('#group-input');
     if (name) name.textContent = this.name;
-    if (input) setEditorText(input, this.drafts.get(this.groupId) ?? "");
+    if (input) {
+      // Rebuild inline sticker nodes after a full page re-render so the staged
+      // entry never outlives its DOM node ("图片节点已改变" dead-end).
+      if (this.editorSnapshot && this.staged.length)
+        setEditorFromSnapshot(input, this.editorSnapshot, this.imageRefs());
+      else {
+        setEditorText(input, this.drafts.get(this.groupId) ?? "");
+        this.editorSnapshot = '';
+      }
+    }
     this.paintStaging();
     this.paintSubtitle();
     this.paintMembers();

@@ -26,6 +26,8 @@ import {
   insertImageNode,
   moveImageNode,
   removeImageNode,
+  serializeEditor,
+  setEditorFromSnapshot,
   setEditorText,
   stripImageMarkers,
   type MixedContentManifestPart,
@@ -113,6 +115,9 @@ export class DirectChat {
   private renderedBatches = new Set<string>();
   private quoted: { id: string; name: string; preview: string } | null = null;
   private markerSequence = 0;
+  /// Marker-preserving copy of the editor so a full page render can restore
+  /// inline sticker/image nodes in their original position among typed text.
+  private editorSnapshot = "";
   /// 'lightbox' keeps the in-app viewer; 'workspace' opens the right panel instead.
   imageOpenMode: "lightbox" | "workspace" = "lightbox";
   /// What clicking a file bubble does; the workspace previews it or the system app opens it.
@@ -221,7 +226,9 @@ export class DirectChat {
     handle.addEventListener("pointercancel", finish);
   }
 
-  get infoVisible(): boolean { return this.infoOpen; }
+  get infoVisible(): boolean {
+    return this.infoOpen;
+  }
 
   toggleInfo(): void {
     this.infoOpen = !this.infoOpen;
@@ -407,6 +414,7 @@ export class DirectChat {
     this.generation++;
     this.offers = [];
     this.staged = [];
+    this.editorSnapshot = "";
     this.quoted = null;
     this.paintStaging();
     this.stopPolling();
@@ -416,10 +424,22 @@ export class DirectChat {
     if (this.peer) this.drafts.set(this.peer, stripImageMarkers(value, this.imageRefs()));
   }
 
+  /// Called on every composer input so the marker-preserving snapshot tracks
+  /// typed text as well; without it a re-render would restore a stale draft.
+  captureEditor(input: HTMLElement): void {
+    this.editorSnapshot = serializeEditor(input);
+    this.draft(editorText(input));
+  }
+
   private imageRefs(staged = this.staged): StagedImageRef[] {
     return staged
       .filter((item): item is Staged & { token: string } => item.image && !!item.token)
-      .map((item) => ({ token: item.token, path: item.path }));
+      .map((item) => ({
+        token: item.token,
+        path: item.path,
+        name: item.name,
+        preview: item.preview,
+      }));
   }
   addressDraft(value: string): void {
     if (this.peer) this.addressDrafts.set(this.peer, value);
@@ -465,7 +485,10 @@ export class DirectChat {
   /// HEIC is accepted too: the sticker backend transcodes it on import. This
   /// stays separate from isImageMessage so previews keep their existing scope.
   private isStickerCandidate(message: DirectMessage): boolean {
-    return message.kind === "file" && /\.(png|jpe?g|gif|webp|bmp|heic|heif)$/i.test(message.file_name ?? "");
+    return (
+      message.kind === "file" &&
+      /\.(png|jpe?g|gif|webp|bmp|heic|heif)$/i.test(message.file_name ?? "")
+    );
   }
 
   async hide(): Promise<void> {
@@ -557,6 +580,7 @@ export class DirectChat {
         if (!images.length && plainBody.trim())
           await invoke<DirectMessage>("v1_queue_direct", { peer, body: plainBody, replyTo });
         this.staged = [];
+        this.editorSnapshot = "";
         this.paintStaging();
         if (this.drafts.get(peer) === plainBody) this.drafts.set(peer, "");
         if (images.length || plainBody.trim()) {
@@ -728,6 +752,7 @@ export class DirectChat {
             );
             token = marker;
             insertImageNode(input, createImageNode(input.ownerDocument, marker, name, preview));
+            this.editorSnapshot = serializeEditor(input);
             this.draft(editorText(input));
           }
           this.staged.push({ path, name, image, preview, token });
@@ -747,12 +772,42 @@ export class DirectChat {
     }
   }
 
+  /// Inserts a saved sticker at the caret like a built-in emoji: repeatable,
+  /// mixable with typed text, and sent together on Send. Unlike stagePaths this
+  /// must never de-duplicate by path — the same sticker may appear many times.
+  async insertSticker(path: string, label: string): Promise<void> {
+    if (!isTauri() || !this.peer) return;
+    const input = this.root.querySelector<HTMLElement>("#direct-input");
+    if (!input) return;
+    const preview = await invoke<string>("v1_local_preview", { path }).catch(() => null);
+    let marker = "";
+    do {
+      marker = `【${t("图片")}${++this.markerSequence}】`;
+    } while (
+      input.textContent?.includes(marker) ||
+      this.staged.some((item) => item.token === marker)
+    );
+    insertImageNode(input, createImageNode(input.ownerDocument, marker, label, preview));
+    this.staged.push({ path, name: label, image: true, preview, token: marker });
+    this.editorSnapshot = serializeEditor(input);
+    this.draft(editorText(input));
+    // Show a sticker-specific hint; the generic file wording made a saved
+    // emoji look like an attachment rather than something typed in the input.
+    this.status(
+      "#direct-file-status",
+      `${t("已插入表情")}${this.staged.filter((item) => item.image).length}${t("个，可继续输入文字或其他表情，点发送一起发出。")}`,
+    );
+  }
+
   unstage(index: number): void {
     if (index < 0 || index >= this.staged.length) return;
     const [item] = this.staged.splice(index, 1);
     const input = this.root.querySelector<HTMLElement>("#direct-input");
     if (item.token && input) removeImageNode(input, item.token);
-    if (input) this.draft(editorText(input));
+    if (input) {
+      this.editorSnapshot = serializeEditor(input);
+      this.draft(editorText(input));
+    }
     this.paintStaging();
     this.status(
       "#direct-file-status",
@@ -765,6 +820,7 @@ export class DirectChat {
     const input = this.root.querySelector<HTMLElement>("#direct-input");
     if (!item?.token || !input) return;
     moveImageNode(input, item.token, direction);
+    this.editorSnapshot = serializeEditor(input);
     this.paintStaging();
   }
 
@@ -1072,6 +1128,7 @@ export class DirectChat {
     this.previewPending.clear();
     this.offers = [];
     this.staged = [];
+    this.editorSnapshot = "";
     this.paintStaging();
     this.onChange();
     try {
@@ -1562,10 +1619,20 @@ export class DirectChat {
 
   render(): void {
     const name = this.root.querySelector<HTMLElement>("#direct-name");
-    const input = this.root.querySelector<HTMLTextAreaElement>("#direct-input");
+    const input = this.root.querySelector<HTMLElement>("#direct-input");
     const address = this.root.querySelector<HTMLInputElement>("#direct-info-address");
     if (name) name.textContent = this.name;
-    if (input) input.value = this.drafts.get(this.peer) ?? "";
+    if (input) {
+      // A page re-render replaces the whole editor DOM. Rebuild inline sticker
+      // nodes from the snapshot so a staged image never outlives its node (the
+      // old "图片节点已改变" dead-end).
+      if (this.editorSnapshot && this.staged.length)
+        setEditorFromSnapshot(input, this.editorSnapshot, this.imageRefs());
+      else {
+        setEditorText(input, this.drafts.get(this.peer) ?? "");
+        this.editorSnapshot = "";
+      }
+    }
     if (address) address.value = this.addressDrafts.get(this.peer) ?? this.address;
     this.applyInfo();
     const prefs = this.root.querySelector<HTMLElement>("#direct-info-prefs");

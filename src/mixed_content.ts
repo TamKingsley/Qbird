@@ -3,7 +3,12 @@ export type MixedContentManifestPart =
 
 export type MixedQueuePart = { kind: "text"; text: string } | { kind: "image"; path: string };
 
-export type StagedImageRef = { token: string; path: string };
+export type StagedImageRef = {
+  token: string;
+  path: string;
+  name?: string;
+  preview?: string | null;
+};
 
 type ComposerPart = { kind: "text"; text: string } | { kind: "image"; token: string };
 
@@ -149,6 +154,48 @@ export function editorQueueParts(
 /** Render a text-only draft into the composer (staged images are session-scoped). */
 export function setEditorText(root: HTMLElement, value: string): void {
   root.textContent = value;
+}
+
+/**
+ * Serialize the live composer into a marker-preserving snapshot. Text becomes
+ * literal text and atomic image nodes become their tokens, so a full page
+ * re-render can rebuild the same interleaving of words and stickers.
+ */
+export function serializeEditor(root: HTMLElement): string {
+  return editorParts(root)
+    .map((part) => (part.kind === "text" ? part.text : part.token))
+    .join("");
+}
+
+/**
+ * Rebuild a composer from a marker-preserving snapshot. Every staged image
+ * token becomes an atomic node again with its original preview; unknown tokens
+ * are dropped so a stale snapshot can never resurrect a removed attachment.
+ */
+export function setEditorFromSnapshot(
+  root: HTMLElement,
+  snapshot: string,
+  images: StagedImageRef[],
+): void {
+  const byToken = new Map(images.map((image) => [image.token, image]));
+  const nodes: (Node | string)[] = [];
+  for (const part of parseComposerParts(snapshot, images)) {
+    if (part.kind === "text") {
+      nodes.push(part.text);
+      continue;
+    }
+    const image = byToken.get(part.token);
+    if (image)
+      nodes.push(
+        createImageNode(
+          root.ownerDocument,
+          part.token,
+          image.name ?? image.path,
+          image.preview ?? null,
+        ),
+      );
+  }
+  root.replaceChildren(...nodes);
 }
 
 /** Text before the caret, used for the @mention query at an arbitrary cursor position. */
