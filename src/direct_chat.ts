@@ -569,9 +569,13 @@ export class DirectChat {
           this.onChangeConversations();
           this.status(
             "#direct-file-status",
-            images.length
-              ? `${t("已加入待发送：")}${images.length}${t("张图片")}${plainBody.trim() ? t("与文字") : ""}${files.length ? `，${files.length}${t("个普通文件")}` : ""}${t("（对方在线后自动发送）")}`
-              : `${t("已加入待发送：")}${files.length}${t("个文件")}${plainBody.trim() ? "，文字已单独发送" : ""}${t("（对方在线后自动发送）")}`,
+            // Images are delivered straight away, so the "queued" hint only earns
+            // its place when plain files (which need the peer to confirm) exist.
+            files.length
+              ? images.length
+                ? `${t("已加入待发送：")}${images.length}${t("张图片")}${plainBody.trim() ? t("与文字") : ""}，${files.length}${t("个普通文件")}${t("（对方在线后自动发送）")}`
+                : `${t("已加入待发送：")}${files.length}${t("个文件")}${plainBody.trim() ? "，文字已单独发送" : ""}${t("（对方在线后自动发送）")}`
+              : "",
           );
         }
         return;
@@ -1448,11 +1452,16 @@ export class DirectChat {
             const preview = document.createElement("div");
             preview.className = "file-preview";
             preview.dataset.preview = item.id;
-            const meta = document.createElement("small");
-            meta.className = "file-meta";
-            meta.textContent =
-              item.file_status === "completed" ? formatSize(item.file_size ?? 0) : fileStatus(item);
-            cell.append(preview, meta);
+            cell.append(preview);
+            // Completed images speak for themselves; a size/"completed" caption
+            // only clutters the picture. Keep the caption while it is still
+            // transferring so progress stays visible.
+            if (item.file_status !== "completed") {
+              const meta = document.createElement("small");
+              meta.className = "file-meta";
+              meta.textContent = fileStatus(item);
+              cell.append(meta);
+            }
             grid.append(cell);
             this.ensurePreview(item);
           }
@@ -1471,10 +1480,13 @@ export class DirectChat {
         preview.className = "file-preview";
         preview.dataset.preview = message.id;
         bubble.append(preview);
-        const meta = document.createElement("small");
-        meta.className = "file-meta";
-        meta.textContent = fileMeta(message, incoming);
-        bubble.append(meta);
+        // A finished image needs no size/"completed" caption under it.
+        if (!(this.isImageMessage(message) && message.file_status === "completed")) {
+          const meta = document.createElement("small");
+          meta.className = "file-meta";
+          meta.textContent = fileMeta(message, incoming);
+          bubble.append(meta);
+        }
         bubble.addEventListener("contextmenu", (event) => this.fileMenu(event, message));
         bubble.addEventListener("click", (event) => {
           if ((event.target as HTMLElement).closest(".linkish, .quote-block")) return;

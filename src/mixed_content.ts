@@ -200,33 +200,10 @@ export function createImageNode(
   const image = document.createElement("img");
   image.src = preview ?? "";
   image.alt = name;
+  // The filename lives in the tooltip: a caption, a remove button and sort
+  // arrows made the chip bulky, and images can be reordered by dragging.
+  image.title = name;
   node.appendChild(image);
-  const label = document.createElement("small");
-  label.textContent = name;
-  node.appendChild(label);
-  const remove = document.createElement("button");
-  remove.type = "button";
-  remove.className = "inline-image-remove";
-  remove.dataset.action = "composer-remove-image";
-  remove.dataset.token = token;
-  remove.setAttribute("aria-label", `移除 ${name}`);
-  remove.textContent = "×";
-  node.appendChild(remove);
-  const order = document.createElement("span");
-  order.className = "inline-image-order";
-  for (const [direction, glyph] of [
-    [-1, "↑"],
-    [1, "↓"],
-  ] as const) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.dataset.action = "composer-move-image";
-    button.dataset.token = token;
-    button.dataset.direction = String(direction);
-    button.textContent = glyph;
-    order.appendChild(button);
-  }
-  node.appendChild(order);
   return node;
 }
 
