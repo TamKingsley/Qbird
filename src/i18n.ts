@@ -418,7 +418,7 @@ const dict: Record<string, Entry> = {
   'ws.panelHint': { zh: '预览只读取已完成的本地附件，不会上传内容；PDF 依赖 Windows WebView2 内置阅读器，docx/xlsx/pptx 暂无内置预览，可用默认程序打开或安装预览插件。', tw: '預覽只讀取已完成的本機附件，不會上傳內容；PDF 依賴 Windows WebView2 內建閱讀器，docx/xlsx/pptx 暫無內建預覽，可用預設程式打開或安裝預覽外掛。', en: 'Preview only reads finished local attachments and never uploads content. PDF relies on the Windows WebView2 reader; docx/xlsx/pptx have no built-in preview yet — open with the default app or install a preview plugin.' },
   'ws.emoji': { zh: '表情', tw: '表情', en: 'Emoji & stickers' },
   'ws.emojiDesc': { zh: '常用表情和本地表情收藏在聊天输入区的“表情”按钮中管理；收藏的表情按图片文件发送给已确认联系人。', tw: '常用表情和本機表情收藏在聊天輸入區的「表情」按鈕中管理；收藏的表情按圖片檔案傳送給已確認聯絡人。', en: 'Frequent and locally saved stickers are managed from the Stickers button in the composer; saved stickers are sent as image files to confirmed contacts.' },
-  'ws.emojiHint': { zh: '本地收藏最多 64 个，单个不超过 512 KiB，支持 PNG、JPEG、GIF 与 WebP。', tw: '本機收藏最多 64 個，單個不超過 512 KiB，支援 PNG、JPEG、GIF 與 WebP。', en: 'Up to 64 local stickers, 512 KiB each; PNG, JPEG, GIF and WebP supported.' },
+  'ws.emojiHint': { zh: '本地收藏最多 64 个，单个不超过 512 KiB，支持 PNG、JPEG、GIF、WebP 与 HEIC（HEIC 导入后转为 PNG）。', tw: '本機收藏最多 64 個，單個不超過 512 KiB，支援 PNG、JPEG、GIF、WebP 與 HEIC（HEIC 匯入後轉為 PNG）。', en: 'Up to 64 local stickers, 512 KiB each; PNG, JPEG, GIF, WebP and HEIC supported (HEIC is converted to PNG on import).' },
 
   // settings · experimental tab
   'exp.title': { zh: '实验功能', tw: '實驗功能', en: 'Experimental' },
@@ -937,7 +937,7 @@ const bySource: Record<string, Entry> = {
   '身份未核对': { zh: '身份未核对', tw: '身份未核對', en: 'Fingerprint unverified' },
   '转让群主': { zh: '转让群主', tw: '转讓群主', en: 'Transfer ownership' },
   '还剩': { zh: '还剩', tw: '還剩', en: ' and ' },
-  '还没有收藏的表情，点击“添加…”选择 PNG、GIF、JPEG 或 WebP（≤512 KiB）。': { zh: '还没有收藏的表情，点击“添加…”选择 PNG、GIF、JPEG 或 WebP（≤512 KiB）。', tw: '還沒有收藏的表情，點擊“添加…”選择 PNG、GIF、JPEG 或 WebP（≤512 KiB）。', en: 'No saved stickers yet; click "Add…" to choose PNG, GIF, JPEG or WebP (up to 512 KiB).' },
+  '还没有收藏的表情，点击“添加…”选择 PNG、GIF、JPEG、WebP 或 HEIC（≤512 KiB）。': { zh: '还没有收藏的表情，点击“添加…”选择 PNG、GIF、JPEG、WebP 或 HEIC（≤512 KiB）。', tw: '還沒有收藏的表情，點擊“添加…”選择 PNG、GIF、JPEG、WebP 或 HEIC（≤512 KiB）。', en: 'No saved stickers yet; click "Add…" to choose PNG, GIF, JPEG, WebP or HEIC (up to 512 KiB).' },
   '还没有联系人，点右上角「添加联系人」去局域网用户页添加。': { zh: '还没有联系人，点右上角「添加联系人」去局域网用户页添加。', tw: '還沒有聯絡人，點右上角「添加聯絡人」去區域網路用戶頁添加。', en: 'No contacts yet; click "Add contact" (top right) to go to LAN Users.' },
   '这个分屏组还没有标签，可把标签拖进来': { zh: '这个分屏组还没有标签，可把标签拖进来', tw: '這個分屏組還沒有标签，可把标签拖進來', en: 'This split group has no tabs; drag tabs here' },
   '这个群已解散（无效群），只能查看历史记录；记录会一直保留，除非主动删除。': { zh: '这个群已解散（无效群），只能查看历史记录；记录会一直保留，除非主动删除。', tw: '這個群已解散（无效群），只能查看歷史記錄；記錄會一直保留，除非主動刪除。', en: 'This group is dissolved (inactive); only history is viewable, kept until you delete it.' },

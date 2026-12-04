@@ -1324,7 +1324,7 @@ function paintStickers(panel: HTMLElement): void {
   if (notice) notice.textContent = emojiNotice;
   if (!list) return;
   if (!stickers.length) {
-    list.textContent = t("还没有收藏的表情，点击“添加…”选择 PNG、GIF、JPEG 或 WebP（≤512 KiB）。");
+    list.textContent = t("还没有收藏的表情，点击“添加…”选择 PNG、GIF、JPEG、WebP 或 HEIC（≤512 KiB）。");
     return;
   }
   list.innerHTML = stickers
@@ -1369,7 +1369,9 @@ async function addSticker(): Promise<void> {
   if (!isTauri()) return;
   const picked = await openFileDialog({
     multiple: false,
-    filters: [{ name: t("表情图片"), extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
+    filters: [
+      { name: t("表情图片"), extensions: ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"] },
+    ],
   });
   if (!picked || typeof picked !== "string") return;
   try {
