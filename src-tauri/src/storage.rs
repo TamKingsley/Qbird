@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 31;
+const SCHEMA_VERSION: i64 = 32;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -1249,6 +1249,31 @@ impl Store {
             )?;
             transaction.commit()?;
         }
+        if version < 32 {
+            let transaction = connection.transaction()?;
+            // v30 added the 'history' control kind, but the CHECK constraint on
+            // group_control (last rebuilt in v28) never listed it, so every
+            // history handover failed at INSERT. Rebuild with the full column
+            // set, now including 'history'.
+            transaction.execute_batch(
+                "CREATE TABLE group_control_v32 (
+                    id TEXT PRIMARY KEY NOT NULL CHECK(length(id) = 32),
+                    group_id TEXT NOT NULL,
+                    target TEXT NOT NULL CHECK(length(target) = 64),
+                    kind TEXT NOT NULL CHECK(kind IN ('invite', 'members', 'remove', 'leave', 'transfer', 'dissolve', 'join', 'join_reject', 'recall', 'notice', 'role', 'history')),
+                    payload TEXT NOT NULL CHECK(length(payload) <= 65536),
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'delivered')),
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO group_control_v32(id, group_id, target, kind, payload, status, created_at)
+                    SELECT id, group_id, target, kind, payload, status, created_at FROM group_control;
+                DROP TABLE group_control;
+                ALTER TABLE group_control_v32 RENAME TO group_control;
+                CREATE INDEX IF NOT EXISTS group_control_pending ON group_control(target, status);
+                PRAGMA user_version = 32;",
+            )?;
+            transaction.commit()?;
+        }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
     }
 
@@ -1344,6 +1369,17 @@ impl Store {
              AND EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')"),
             params![peer, id], map_message,
         ).optional()
+    }
+
+    /// Verified contacts together with their last known address; used for
+    /// profile-name announcements after a rename.
+    pub fn verified_contact_addresses(&self) -> Result<Vec<(String, String)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT c.fingerprint, a.address FROM contacts c
+             JOIN contact_addresses a ON a.peer = c.fingerprint
+             WHERE c.trust_state = 'verified' LIMIT 1000")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
     }
 
     /// The caller wraps to None after reaching the end of the peer-key order.
@@ -1616,6 +1652,18 @@ impl Store {
         Ok(self.connection.execute(
             "UPDATE contacts SET remark = ?2, category = ?3 WHERE fingerprint = ?1",
             params![fingerprint, remark, category])? == 1)
+    }
+
+    /// Refreshes the peer-reported display_name from a ProfileName frame.
+    /// The local remark is never touched, so user-chosen names keep priority.
+    pub fn update_contact_display_name(&self, fingerprint: &str, name: &str) -> Result<bool> {
+        if !valid_fingerprint(fingerprint) { return Err(rusqlite::Error::InvalidQuery); }
+        if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(self.connection.execute(
+            "UPDATE contacts SET display_name = ?2 WHERE fingerprint = ?1 AND trust_state = 'verified'",
+            params![fingerprint, name])? == 1)
     }
 
     pub fn get_profile(&self) -> Result<Profile> {
@@ -2577,7 +2625,9 @@ impl Store {
             "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
             params![group_id, actor], |row| row.get(0),
         ).optional()?;
-        if !matches!(actor_role.as_deref(), Some("owner") | Some("admin")) { return Ok(false); }
+        // QQ-style: every active member may invite; the invited peers still
+        // confirm the join themselves, so this widens reach, not trust.
+        if actor_role.is_none() { return Ok(false); }
         let active_before: i64 = tx.query_row(
             "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND active = 1",
             [group_id], |row| row.get(0),
@@ -6483,6 +6533,23 @@ mod tests {
     }
 
     #[test]
+    fn profile_name_updates_display_name_but_never_the_remark() {
+        let store = memory_store();
+        let peer = "a".repeat(64);
+        store.add_candidate(&peer, "Old Name").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        store.set_contact_profile(&peer, Some("本地备注"), None).unwrap();
+        assert!(store.update_contact_display_name(&peer, "New Name").unwrap());
+        let contact = store.list_contacts().unwrap().into_iter().next().unwrap();
+        assert_eq!(contact.display_name, "New Name");
+        assert_eq!(contact.remark.as_deref(), Some("本地备注"));
+        // Unverified fingerprints are never touched.
+        let stranger = "b".repeat(64);
+        store.add_candidate(&stranger, "Stranger").unwrap();
+        assert!(!store.update_contact_display_name(&stranger, "X").unwrap());
+    }
+
+    #[test]
     fn group_batch_invite_is_atomic_and_role_aware() {
         let store = memory_store();
         let owner = "b".repeat(64);
@@ -6511,9 +6578,16 @@ mod tests {
         // Re-inviting an active member rejects the batch instead of silently skipping.
         assert!(!store.add_group_members(&group.id, &owner, &[carol.clone(), dan.clone()], 5).unwrap());
 
-        // An ordinary member may not invite at all, not even a valid contact.
-        assert!(!store.add_group_members(&group.id, &carol, &[erin.clone()], 6).unwrap());
-        assert_eq!(active(&store), 4);
+        // QQ-style invite policy: an ordinary member may invite a verified
+        // contact; the invited peers still confirm the join themselves.
+        let frank = "f".repeat(64);
+        store.add_candidate(&frank, "Frank").unwrap();
+        store.confirm_candidate(&frank).unwrap();
+        assert!(store.add_group_members(&group.id, &carol, &[frank.clone()], 6).unwrap());
+
+        // An unknown contact still rejects the whole batch.
+        assert!(!store.add_group_members(&group.id, &carol, &[erin.clone()], 7).unwrap());
+        assert_eq!(active(&store), 5);
     }
 
     #[test]
@@ -6615,6 +6689,67 @@ mod tests {
             statement.query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<_>>>().unwrap()
         };
         assert!(kinds.iter().any(|kind| kind == "role"), "queued controls: {:?}", kinds);
+        drop(store);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn v31_database_accepts_history_controls_after_upgrade() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("storage-tests");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("history-v31-{}-{}.sqlite", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let (group_id, owner, member);
+        {
+            let store = Store::open(&path).unwrap();
+            owner = "b".repeat(64);
+            member = "c".repeat(64);
+            store.add_candidate(&member, "Carol").unwrap();
+            store.confirm_candidate(&member).unwrap();
+            group_id = store.create_group(&owner, "Team", &[member.clone()], 1).unwrap().id;
+            store.set_contact_address(&member, "127.0.0.1:7012").unwrap();
+            // Rewind to the pre-fix schema: the v28 CHECK lists every kind but
+            // 'history', which v30 started inserting. Keep all existing rows.
+            store.connection.execute_batch(
+                "CREATE TABLE group_control_v27 (
+                    id TEXT PRIMARY KEY NOT NULL CHECK(length(id) = 32),
+                    group_id TEXT NOT NULL,
+                    target TEXT NOT NULL CHECK(length(target) = 64),
+                    kind TEXT NOT NULL CHECK(kind IN ('invite', 'members', 'remove', 'leave', 'transfer', 'dissolve', 'join', 'join_reject', 'recall', 'notice', 'role')),
+                    payload TEXT NOT NULL CHECK(length(payload) <= 65536),
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'delivered')),
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO group_control_v27(id, group_id, target, kind, payload, status, created_at)
+                    SELECT id, group_id, target, kind, payload, status, created_at FROM group_control;
+                DROP TABLE group_control;
+                ALTER TABLE group_control_v27 RENAME TO group_control;
+                CREATE INDEX IF NOT EXISTS group_control_pending ON group_control(target, status);
+                PRAGMA user_version = 31;",
+            ).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let version: i64 = store.connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        // The invite queued before the upgrade survived the table rebuild.
+        let kinds: Vec<String> = {
+            let mut statement = store.connection.prepare(
+                "SELECT kind FROM group_control WHERE status = 'pending' ORDER BY created_at",
+            ).unwrap();
+            statement.query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<_>>>().unwrap()
+        };
+        assert!(kinds.iter().any(|kind| kind == "invite"), "kept controls: {:?}", kinds);
+        // And the previously rejected kind now queues successfully.
+        assert!(store.queue_history_control(&group_id, &member, "{\"messages\":[]}", 2).unwrap());
+        let kinds: Vec<String> = {
+            let mut statement = store.connection.prepare(
+                "SELECT kind FROM group_control WHERE status = 'pending' ORDER BY created_at",
+            ).unwrap();
+            statement.query_map([], |row| row.get(0)).unwrap()
+                .collect::<Result<Vec<_>>>().unwrap()
+        };
+        assert!(kinds.iter().any(|kind| kind == "history"), "queued controls: {:?}", kinds);
         drop(store);
         let _ = fs::remove_file(path);
     }

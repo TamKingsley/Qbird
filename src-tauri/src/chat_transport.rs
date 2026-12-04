@@ -168,11 +168,21 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 })?;
             }
             Payload::GroupUpdate { id, group_id, name, owner, members } => {
+                // Members-list updates reuse this payload; only a first invite
+                // (we are not an active member yet) should raise a notice.
+                let first_invite = store.lock().map_err(|_| invalid("store unavailable"))?
+                    .group_membership(&group_id, &self_id).ok().flatten() != Some(true);
                 let payload = serde_json::json!({ "name": name, "owner": owner, "members": members }).to_string();
                 let result = store.lock().map_err(|_| invalid("store unavailable"))?
                     .receive_group_control(&self_id, &peer, "invite", &group_id, &payload, unix_now())?;
                 if !matches!(result, IncomingResult::Inserted | IncomingResult::Duplicate | IncomingResult::NotMember) {
                     return Err(invalid("group update rejected").into());
+                }
+                // A first invite leaves a pending group_invitations row instead of
+                // joining immediately; without a notice the invitee never learns
+                // that anything arrived unless they happen to open Contacts.
+                if first_invite && result == IncomingResult::Inserted {
+                    crate::notice::incoming("invite", &group_id, crate::notice::preview(&name));
                 }
                 acknowledge(&mut stream, &mut gate, &id)?;
             }
@@ -294,6 +304,11 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                     gate.outbound(&again)?;
                     protocol::write_frame(&mut stream, &again)?;
                 }
+            }
+            Payload::ProfileName { name } => {
+                store.lock().map_err(|_| invalid("store unavailable"))?
+                    .update_contact_display_name(&peer, &name)
+                    .map_err(|_| invalid("store unavailable"))?;
             }
             Payload::ProfileAvatarRequest { id } => {
                 let db = store.lock().map_err(|_| invalid("store unavailable"))?;
@@ -1015,6 +1030,21 @@ pub fn send_one(identity: &Identity, store: &Mutex<Store>, peer: &str, address: 
     if message.kind == "file" { send_file(identity, store, peer, address, &message) } else { send_text(identity, store, peer, address, &message) }
 }
 
+/// Proactively announce the current profile nickname to one contact. Used
+/// right after a rename so the peer's contact list updates without waiting
+/// for the next message; offline peers simply fail here and catch up via the
+/// post-ack announcement on a future delivery.
+pub fn announce_profile_now(identity: &Identity, store: &Mutex<Store>, peer: &str, address: SocketAddr) -> ChatResult<()> {
+    if address.port() == 0 || !crate::address::is_unicast(address.ip()) { return Err(invalid("invalid address").into()); }
+    let nickname = store.lock().map_err(|_| invalid("store unavailable"))?.get_profile()?.nickname;
+    if nickname.trim().is_empty() { return Ok(()); }
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
+    let announce = Payload::ProfileName { name: nickname };
+    gate.outbound(&announce)?;
+    protocol::write_frame(&mut stream, &announce)?;
+    Ok(())
+}
+
 fn connect(identity: &Identity, peer: &str, address: SocketAddr) -> ChatResult<(StreamOwned<ClientConnection, DeadlineStream>, ReadyGate)> {
     let config = Arc::new(tls::client_config(identity, peer.to_owned())?);
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
@@ -1043,6 +1073,15 @@ fn send_text(identity: &Identity, store: &Mutex<Store>, peer: &str, address: Soc
     gate.inbound(&reply)?;
     if reply != (Payload::Ack { id: message.id.clone() }) { return Err(invalid("invalid acknowledgement").into()); }
     if !store.lock().map_err(|_| invalid("store unavailable"))?.ack_direct(peer, &message.id)? { return Err(invalid("message state changed").into()); }
+    // Best-effort profile-name announcement after the message is safely
+    // delivered: receivers refresh the contact name, older peers that cannot
+    // parse the frame simply close the already-acknowledged connection.
+    let nickname = store.lock().map_err(|_| invalid("store unavailable"))?.get_profile()?.nickname;
+    if !nickname.trim().is_empty() {
+        let announce = Payload::ProfileName { name: nickname };
+        gate.outbound(&announce)?;
+        protocol::write_frame(&mut stream, &announce)?;
+    }
     Ok(())
 }
 
