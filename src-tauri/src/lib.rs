@@ -321,6 +321,7 @@ pub fn run() {
             app_state::v1_sticker_bytes,
             app_state::v1_sticker_path,
             app_state::v1_remove_sticker,
+            app_state::v1_reveal_stickers_dir,
             app_state::v1_sticker_groups,
             app_state::v1_create_sticker_group,
             app_state::v1_remove_sticker_group,

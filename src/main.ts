@@ -284,6 +284,7 @@ let stickersLoaded = false;
 const stickerUrls = new Map<string, string>();
 let stickerManage = false;
 let emojiNotice = "";
+let workspaceStickersLoading = false;
 type StickerGroup = { id: string; name: string };
 let stickerGroups: StickerGroup[] = [{ id: "favorites", name: "我的收藏" }];
 let stickerGroup = "favorites";
@@ -1361,6 +1362,37 @@ function paintStickers(panel: HTMLElement): void {
   }
 }
 
+/// Loads the workspace sticker gallery independently of the composer picker.
+/// Thumbnails reuse the same object-URL cache; a refresh re-reads the listing.
+async function loadWorkspaceStickers(): Promise<void> {
+  const box = app.querySelector<HTMLElement>("#workspace-stickers");
+  if (!box || workspaceStickersLoading) return;
+  workspaceStickersLoading = true;
+  box.textContent = t("正在加载表情收藏…");
+  try {
+    const names = await invoke<string[]>("v1_list_stickers");
+    for (const name of names) {
+      if (stickerUrls.has(name)) continue;
+      const bytes = new Uint8Array(await invoke<number[]>("v1_sticker_bytes", { name }));
+      stickerUrls.set(name, URL.createObjectURL(new Blob([toArrayBuffer(bytes)])));
+    }
+    if (names.length === 0) {
+      box.textContent = t("还没有收藏的表情。");
+    } else {
+      box.innerHTML = `<p class="ws-sticker-count">${t("共 {count} 个表情", { count: names.length })}</p><div class="ws-sticker-grid">${names
+        .map(
+          (name) =>
+            `<div class="ws-sticker"><img src="${stickerUrls.get(name) ?? ""}" alt="${escapeText(name)}" title="${escapeText(name)}"></div>`,
+        )
+        .join("")}</div>`;
+    }
+  } catch {
+    box.textContent = t("无法读取表情收藏");
+  } finally {
+    workspaceStickersLoading = false;
+  }
+}
+
 function insertAtCursor(input: HTMLTextAreaElement | HTMLElement, text: string): void {
   if (input instanceof HTMLTextAreaElement) {
     const start = input.selectionStart ?? input.value.length;
@@ -2144,6 +2176,8 @@ function workspaceSettingsHtml(): string {
     </div>
     <div class="probe-box"><h3>${t("ws.emoji")}</h3>
       <p>${t("ws.emojiDesc")}</p>
+      <div id="workspace-stickers" class="ws-stickers">${workspaceStickersLoading ? t("读取中…") : t("正在加载表情收藏…")}</div>
+      <div class="probe-row"><button class="outline" data-action="refresh-workspace-stickers">${t("刷新表情收藏")}</button><button class="outline" data-action="reveal-stickers-dir">${t("打开表情目录")}</button></div>
       <small>${t("ws.emojiHint")}</small>
     </div>
 `;
@@ -4942,7 +4976,10 @@ function render(): void {
     paintLan();
     void refreshLanPeople();
   }
-  if (page === "settings") void refreshStorage();
+  if (page === "settings") {
+    void refreshStorage();
+    if (settingsTab === "workspace") void loadWorkspaceStickers();
+  }
   if (page === "settings" && settingsTab === "debug") void refreshDebugReports();
   if (page === "profile") void refreshProfile();
   if (page === "messages") {
@@ -5984,6 +6021,14 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'save-experiment') { void saveExperiments(); return; }
   if (action?.dataset.action === 'save-file-accept') { void saveFileAccept(); return; }
   if (action?.dataset.action === 'forget-file-sources') { void forgetFileSources(); return; }
+  if (action?.dataset.action === "refresh-workspace-stickers") {
+    void loadWorkspaceStickers();
+    return;
+  }
+  if (action?.dataset.action === "reveal-stickers-dir") {
+    void invoke("v1_reveal_stickers_dir").catch((error) => workspace.notify(displayError(error)));
+    return;
+  }
   if (action?.dataset.action === 'choose-recv-direct') { void chooseRecvDir('direct'); return; }
   if (action?.dataset.action === 'choose-recv-group') { void chooseRecvDir('group'); return; }
   if (action?.dataset.action === 'reset-recv-direct') { void resetRecvDir('direct'); return; }
