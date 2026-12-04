@@ -492,6 +492,28 @@ const dict: Record<string, Entry> = {
   'group.leave.confirm': { zh: '确定退出这个群聊？退出后将不再收到新消息，本机的聊天记录会保留。', tw: '確定退出這個群聊？退出後將不再收到新訊息，本機的聊天記錄會保留。', en: 'Leave this group? You will no longer receive messages. The chat history on this device is kept.' },
   'group.dissolve.confirm': { zh: '确定解散这个群聊？所有成员都会被移出，群聊将无法再收到消息；本机的聊天记录会保留，之后可在会话列表里删除。', tw: '確定解散這個群聊？所有成員都會被移出，群聊將無法再收到訊息；本機的聊天記錄會保留，之後可在會話列表裡刪除。', en: 'Dissolve this group? All members will be removed and the group can no longer receive messages. The chat history on this device is kept and can be deleted from the conversation list afterwards.' },
 
+  // sticker groups and archive
+  '我的表情': { zh: '我的表情', tw: '我的表情', en: 'My stickers' },
+  '表情分组': { zh: '表情分组', tw: '表情分組', en: 'Sticker group' },
+  '添加…': { zh: '添加…', tw: '新增…', en: 'Add…' },
+  '导入表情包': { zh: '导入表情包', tw: '匯入表情包', en: 'Import stickers' },
+  '导出全部表情': { zh: '导出全部表情', tw: '匯出全部表情', en: 'Export all stickers' },
+  '新建分组': { zh: '新建分组', tw: '新增分組', en: 'New group' },
+  '删除当前分组': { zh: '删除当前分组', tw: '刪除目前分組', en: 'Delete current group' },
+  '移动到分组': { zh: '移动到分组', tw: '移動到分組', en: 'Move to group' },
+  '表情已移动。': { zh: '表情已移动。', tw: '表情已移動。', en: 'Sticker moved.' },
+  '新建表情分组': { zh: '新建表情分组', tw: '新增表情分組', en: 'New sticker group' },
+  '给分组起一个名字，最多 24 个字符。': { zh: '给分组起一个名字，最多 24 个字符。', tw: '給分組取一個名字，最多 24 個字元。', en: 'Name the group, up to 24 characters.' },
+  '分组名称': { zh: '分组名称', tw: '分組名稱', en: 'Group name' },
+  '请输入有效的分组名称。': { zh: '请输入有效的分组名称。', tw: '請輸入有效的分組名稱。', en: 'Enter a valid group name.' },
+  '分组已创建。': { zh: '分组已创建。', tw: '分組已建立。', en: 'Group created.' },
+  '内置分组不能删除。': { zh: '内置分组不能删除。', tw: '內建分組不能刪除。', en: 'The built-in group cannot be deleted.' },
+  '分组已删除，表情已移回我的收藏。': { zh: '分组已删除，表情已移回我的收藏。', tw: '分組已刪除，表情已移回我的收藏。', en: 'Group deleted; stickers moved back to favorites.' },
+  '此分组暂无表情，可在管理模式下移动表情到这里。': { zh: '此分组暂无表情，可在管理模式下移动表情到这里。', tw: '此分組暫無表情，可在管理模式下移動表情到這裡。', en: 'No stickers in this group; switch to manage mode to move some here.' },
+  '表情包': { zh: '表情包', tw: '表情包', en: 'Sticker pack' },
+  '表情包已导出。': { zh: '表情包已导出。', tw: '表情包已匯出。', en: 'Sticker pack exported.' },
+  '已导入 {added} 个表情，跳过 {skipped} 个。': { zh: '已导入 {added} 个表情，跳过 {skipped} 个。', tw: '已匯入 {added} 個表情，略過 {skipped} 個。', en: 'Imported {added} stickers, skipped {skipped}.' },
+  '创建': { zh: '创建', tw: '建立', en: 'Create' },
 };
 
 
