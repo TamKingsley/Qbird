@@ -51,6 +51,19 @@ export async function writeShowGroupNames(value: boolean): Promise<void> {
   await writeUiPref(SHOW_GROUP_NAMES_PREF, value ? "1" : "0");
 }
 
+/// Screenshot preference: hide the main window while capturing. Defaults to true
+/// so Qbird itself never lands in its own screenshot; the general settings tab
+/// can turn it off to capture the chat window on purpose.
+const CAPTURE_HIDE_MAIN_PREF = "capture.hideMain";
+
+export async function readCaptureHideMain(): Promise<boolean> {
+  return (await readUiPref(CAPTURE_HIDE_MAIN_PREF)) !== "0";
+}
+
+export async function writeCaptureHideMain(value: boolean): Promise<void> {
+  await writeUiPref(CAPTURE_HIDE_MAIN_PREF, value ? "1" : "0");
+}
+
 export async function readGroupAlias(groupId: string): Promise<string> {
   return (await readUiPref(aliasKey(groupId))) ?? "";
 }

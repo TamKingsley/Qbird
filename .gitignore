@@ -43,3 +43,14 @@ scripts/probe-cl.bat
 .tmp-shots/
 Tencent/WeType/
 scripts/build-nsis-*.bat
+
+# Local work products and scratch assets
+.workbuddy/
+prototypes/
+sensenova_output/
+
+# Local process reports (issue triage / acceptance checklists)
+Qbird_open_issues_*.md
+open_issues_report_*.md
+qbird_open_issues_*.md
+验收清单_*.md

@@ -110,6 +110,9 @@ pub enum Payload {
     /// The response carries a byte length; bounded PNG bytes follow as raw chunks.
     ProfileAvatarRequest { id: String },
     ProfileAvatarResponse { id: String, size: u32 },
+    /// Announces the sender's current profile nickname. Sent best-effort after
+    /// a delivered message; receivers refresh the contact's display_name only.
+    ProfileName { name: String },
     /// Withdraw a direct message inside the recall window; the receiver keeps a placeholder.
     RecallDirect { id: String, message_id: String },
     /// Withdraw a group message; the receiver checks membership and authorship itself.
@@ -379,6 +382,7 @@ fn validate(payload: &Payload) -> io::Result<()> {
         Payload::ProfileAvatarRequest { id } if valid_id(id) => Ok(()),
         Payload::ProfileAvatarResponse { id, size }
             if valid_id(id) && (*size as usize) <= crate::avatar::MAX_AVATAR_BYTES => Ok(()),
+        Payload::ProfileName { name } if valid_group_name(name) => Ok(()),
         _ => Err(invalid("invalid message payload")),
     }
 }
