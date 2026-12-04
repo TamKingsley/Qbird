@@ -8,10 +8,78 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+## [0.1.17] - 2026-12-04
+
+> [!WARNING]
+> **Breaking compatibility / 兼容性警告:** Qbird 0.1.17 introduces a unified mixed text-and-image message format and is **NOT compatible with older releases**. Both peers must run 0.1.17 or newer to exchange mixed messages correctly; older clients may misparse or fail to display them. Upgrade every device before using mixed content.
+> **重要：** Qbird 0.1.17 引入统一图文混排消息格式，**与旧版本不兼容**。通信双方都必须升级到 0.1.17 或更高版本，否则旧客户端可能无法显示或错误解析新格式消息。请先升级所有设备，再使用图文混排功能。
+
 ### Added / 新增
 
-- Mixed text-and-image messages now render in one ordered bubble in direct and group chats. The unified message format is supported starting in Qbird v0.1.17; both ends must use a supporting version.
-- 单聊和群聊现支持在同一气泡中按顺序混排文字与图片。统一消息格式从 Qbird v0.1.17 起支持；通信双方均需使用支持该格式的版本。
+- Mixed text-and-image messages in direct and group chats: text and images stay in one bubble in their original order. The unified wire format is supported starting in this release; both ends must use a supporting version.
+- 单聊和群聊现支持图文混排消息：文字与图片按原始顺序显示在同一气泡中。统一消息格式自本版本起支持，通信双方均需使用支持该格式的版本。
+- Saved stickers insert inline at the caret like built-in emoji: add several, type between them, and send everything together in one message.
+- 收藏表情可像内置 emoji 一样插入光标位置：可连续插入多个、在表情之间输入文字，最后一起发送。
+- Sticker import/export with favourite groups, a group selector in the picker, and management actions (send / move / move back to favourites / delete with confirmation).
+- 贴纸支持导入导出与收藏分组，选择器内可切换分组，并提供发送、移动、移回收藏及删除（带确认）等管理操作。
+- HEIC/HEIF sticker import is transcoded to PNG by the Rust backend and downscaled to stay under the 512 KiB limit.
+- 贴纸支持 HEIC/HEIF 导入：Rust 后端转码为 PNG 并降采样，确保不超过 512 KiB。
+- Save a received image as a sticker from its right-click menu; saved stickers refresh immediately in the picker and workspace gallery.
+- 图片右键菜单可「存为贴纸」；保存后表情面板与工作区画廊立即刷新。
+- Saved stickers are also available in the workspace settings gallery.
+- 工作区设置中也可查看收藏表情。
+- Screenshot and annotation overlay: multi-monitor and high-DPI virtual-desktop capture, window picking, a draggable toolbar with remembered position, and an option to keep the main window visible while capturing.
+- 截图标注浮层：支持多显示器与高 DPI 虚拟桌面截图、窗口拾取、可拖拽且记住位置的工具栏，以及截图时保留主窗口的选项。
+- Annotation tools: freehand drawing, shapes, text, live-preview mosaic, PixPin-style reverse mask, colour picker, a localised overlay and save-as.
+- 标注工具：自由绘制、形状、文字、实时预览马赛克、PixPin 反向蒙版、取色器、本地化浮层及另存为。
+- Group administrator role and a full group settings panel with notice card and member list.
+- 群聊管理员角色，以及含公告卡和成员列表的完整群设置面板。
+- Multi-select contact picker for inviting members; new members receive recent history when they join.
+- 多选联系人邀请入群；新成员入群后会收到近期消息。
+- Direct-chat info sidebar and a contact profile card opened from the conversation.
+- 单聊信息侧栏，以及从会话打开的联系人资料卡。
+- Full user archive export/import for migration between machines.
+- 全量用户档案导出/导入，支持在新旧机器间迁移。
+- Quoted replies in direct chats, an unread @me banner in group chats, and a DM alert preference with popup and grouped notifications.
+- 单聊引用回复、群聊未读 @me 横幅，以及私信提醒偏好、弹窗与合并通知。
+- Ring progress and live speed for file transfers; pause/resume an in-flight transfer, and cancel transfers even after the recall window.
+- 文件传输显示环形进度与实时速度；支持暂停/恢复传输，超过撤回窗口后仍可取消。
+- Encrypted chat export from the records window with conversation and time-range selection, plus full-history search.
+- 聊天记录窗口支持按会话与时间范围导出加密聊天记录，并提供全历史搜索。
+- One running instance per machine.
+- 同一台机器只允许运行一个实例。
+
+### Changed / 变更
+
+- QQ-style conversation sidebar and header rework; group conversations are marked in the list, the expand handle is hover-revealed, and the member picker is a centered two-column modal.
+- QQ 风格会话侧栏与头部改版；会话列表标记群聊，展开手柄悬浮显示，成员选择器改为居中双列弹窗。
+- Composer spacing and sticker-picker layout tightened; image attachment chips are now compact thumbnails without filename, remove button or reorder arrows.
+- 输入区间距与表情面板布局收紧；图片附件 chip 精简为缩略图，不再显示文件名、删除按钮和排序箭头。
+- Image bubbles no longer show size/completion captions, and image-only messages no longer report "added to pending attachments".
+- 图片气泡不再显示大小/完成状态文案，纯图片消息不再提示「已加入待发送」。
+- Group message metadata shows the sender nickname on the same line as the timestamp, next to the avatar.
+- 群聊昵称与时间同行显示，并紧贴头像。
+- Frontend reformatted with Prettier; hand-written source files are excluded from auto-formatting to keep diffs minimal.
+- 前端统一 Prettier 格式化；手写风格的源文件加入排除列表以保持最小 diff。
+
+### Fixed / 修复
+
+- Toggling the sidebar no longer repaints the whole shell (no flash) and no longer clears the open conversation's message list.
+- 切换侧栏不再整页重绘（消除闪烁），也不会清空当前会话的聊天记录。
+- Saved stickers work in group chats; repeated clicks insert multiple copies instead of being de-duplicated by path; composer rebuilds keep inline stickers and their position relative to text.
+- 收藏表情可在群聊发送；连续点击可插入多个副本（不再按路径去重）；页面重建后内联表情及其与文字的相对位置保持不变。
+- Right-click "add sticker" now refreshes backend state reliably, and an emptied sticker group can be filled again.
+- 右键「添加表情」稳定刷新后端状态；表情删空后仍可继续添加。
+- Inline GIF attachment preview regression coverage and local preview fixes.
+- 补齐内联 GIF 附件预览的回归测试并修复本地预览。
+- Chat records window loads and closes reliably; the history guard no longer stays locked after reopening a conversation.
+- 聊天记录窗口加载与关闭更可靠；重新打开会话后历史加载锁不会残留。
+- Screenshot overlay closes even when the IPC reply is lost, restores the dim layer when leaving window-hover mode, and fixes hover drawing and overlay localisation.
+- 截图浮层在 IPC 回复丢失时也能关闭，退出窗口悬停模式时恢复遮罩；修复悬停绘制与浮层本地化。
+- Leaving or dissolving a group now requires confirmation; an empty profile nickname no longer announces a name.
+- 退出或解散群聊增加确认；空昵称不再播报名字。
+- LAN contact requests, offline recall delivery and avatar sync fixed; unfinished More-menu placeholders hidden in all locales.
+- 修复局域网联系人请求、离线撤回补发与头像同步；所有语言隐藏「更多」菜单的未完成占位项。
 
 ## [0.1.16] - 2026-11-23
 

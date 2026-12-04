@@ -10,6 +10,9 @@ Qbird is a Windows desktop app for discovering nearby Qbird users and communicat
 
 > **Windows x64 preview.** Qbird has not received an independent security audit. The local SQLite database is not encrypted, and App Lock only hides the interface. Do not use this preview for sensitive information or production communication. LAN discovery advertises the nickname and username configured in the app.
 
+> [!WARNING]
+> **Compatibility:** Qbird 0.1.17 uses a unified mixed text-and-image message format and is **NOT compatible with older releases**. Both peers must run 0.1.17 or newer to exchange mixed messages; older clients may misparse or fail to display them. Upgrade all devices together. See the [0.1.17 release notes](CHANGELOG.md#0117---2026-12-04).
+
 ## Preview
 
 ![Qbird message screen](docs/assets/qbird-demo.png)
