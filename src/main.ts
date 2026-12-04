@@ -772,6 +772,9 @@ async function refreshConversations(): Promise<void> {
       }
     }
     if (!list.isConnected) return;
+    // Keep the list's scroll position across a repaint so a background poll
+    // does not yank a user who is reading older conversations back to the top.
+    const previousScroll = list.scrollTop;
     list.replaceChildren();
     if (!conversations.length) {
       paintConversationInvites(list);
@@ -837,6 +840,7 @@ async function refreshConversations(): Promise<void> {
       button.addEventListener('contextmenu', (event) => conversationMenu(event, conversation, contactName));
       list.append(button);
     }
+    list.scrollTop = previousScroll;
   } catch {
     if (list.isConnected) list.textContent = t("无法读取会话");
   }
@@ -2733,7 +2737,7 @@ function paintOnboardingAvatar(): void {
 
 function paintOnboarding(): void {
   if (page !== "discover") page = "discover";
-  app.innerHTML = onboardingView();
+  setAppMarkup(onboardingView());
   if (onboardingStep === 3)
     paintLanPeopleList(app.querySelector<HTMLUListElement>("#ob-people"), false);
   const status = app.querySelector<HTMLElement>("#ob-lan-status");
@@ -4715,17 +4719,27 @@ function openAddFriendModal(): void {
   friendModalTimer = window.setInterval(paintFriendList, 1500);
 }
 
+/// Swap the app's content atomically. Assigning `innerHTML` tears the old tree
+/// down before the new markup parses, which can paint an empty frame in between
+/// — the flash seen when switching pages. Parsing into a detached `<template>`
+/// and then calling `replaceChildren` closes that gap.
+function setAppMarkup(markup: string): void {
+  const template = document.createElement("template");
+  template.innerHTML = markup;
+  app.replaceChildren(template.content);
+}
+
 function render(): void {
   if (lockState.locked) {
     document.dispatchEvent(new Event("qbird:lock"));
     workspace.suspend();
-    app.innerHTML = lockView();
+    setAppMarkup(lockView());
     return;
   }
   workspace.resume();
   window.requestAnimationFrame(() => workspace.refreshLayout());
   if (!onboardingLoaded) {
-    app.innerHTML = `<div class="boot">${t("boot.preparing")}</div>`;
+    setAppMarkup(`<div class="boot">${t("boot.preparing")}</div>`);
     return;
   }
   if (isTauri() && onboarding && !onboarding.done) {
@@ -4733,7 +4747,7 @@ function render(): void {
     return;
   }
   const current = pages[page];
-  app.innerHTML = `
+  setAppMarkup(`
     <div class="shell">
       <aside class="rail" aria-label="${t("nav.mainNav")}">
         <button class="profile" data-page="profile" aria-label="${t("nav.profile")}" title="${t("nav.profile")}">${avatarMarkup()}</button>
@@ -4756,7 +4770,7 @@ function render(): void {
       <main class="workspace">
         ${page === "messages" && groupChat.groupId ? groupChat.view() : page === "messages" && direct.peer ? direct.view() : page === "messages" && selfOpen ? selfChatView() : page === "discover" ? discoveryView() : page === "settings" ? settingsView() : page === "profile" ? profileView() : page === "contacts" ? contactsPageView() : page === "about" ? `<section class="card about"><span class="eyebrow">${t("about.eyebrow")}</span><h2>${t("page.about.heading")}</h2><p>${t("about.tagline")}</p><dl><div><dt>${t("about.stage")}</dt><dd>${t("about.stageValue")} ${appVersion}</dd></div><div><dt>${t("about.license")}</dt><dd>Apache License 2.0</dd></div><div><dt>${t("about.platform")}</dt><dd>${t("about.platformValue")}</dd></div></dl></section>` : `<section class="empty"><div class="empty-mark">${icon("spark")}</div><h2>${current.heading()}</h2><p>${current.copy()}</p></section>`}
       </main>
-    </div>`;
+    </div>`);
   if (page === "contacts") watchContactsScroll();
   if (page === "discover") {
     paintLan();
@@ -4769,7 +4783,7 @@ function render(): void {
     void refreshConversations();
     paintSearchList();
     if (direct.peer) direct.render();
-    if (groupChat.groupId) groupChat.repaintSide();
+    if (groupChat.groupId) groupChat.render();
     if (selfOpen) {
       const input = app.querySelector<HTMLTextAreaElement>("#self-input");
       if (input) input.value = selfDraft;
