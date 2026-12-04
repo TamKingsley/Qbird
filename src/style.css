@@ -1,35 +1,8 @@
+@import "./theme.css";
+
 :root {
-  --bg: #f4eee7;
-  --surface: #fffdfa;
-  --surface-warm: #fffaf5;
-  --surface-sunken: #f8f1e9;
-  --surface-hover: #efe4d8;
-  --line: #e6dccf;
-  --line-input: #ddcbbb;
-  --text: #3f352f;
-  --text-2: #6f6257;
-  --text-3: #9a8c7e;
-  --accent: #a35d42;
-  --accent-soft: #c98868;
-  --accent-wash: #f0e4d8;
-  --accent-tint: #f8f1e9;
-  --warn-bg: #f5e9df;
-  --r-xl: 16px;
-  --r-lg: 12px;
-  --r-md: 10px;
-  --r-sm: 8px;
-  --fs-title: 22px;
-  --fs-h3: 15px;
-  --fs-body: 13px;
-  --fs-meta: 12px;
-  --fs-mini: 11px;
-  font-family:
-    system-ui,
-    -apple-system,
-    "Microsoft YaHei",
-    sans-serif;
-  color: #3f352f;
-  background: #f4eee7;
+  color: var(--text);
+  background: var(--bg);
   font-synthesis: none;
   letter-spacing: 0.02em;
   line-height: 1.5;
@@ -91,6 +64,7 @@ button:focus-visible {
 }
 .rail-nav button,
 .rail-bottom {
+  position: relative;
   width: 44px;
   height: 42px;
   border: 0;
@@ -98,6 +72,22 @@ button:focus-visible {
   background: transparent;
   color: #8f7e70;
   font-size: 20px;
+}
+.nav-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #e34d3f;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
 }
 .rail-nav button:hover,
 .rail-nav button.active,
@@ -511,6 +501,48 @@ button:focus-visible {
   font-size: 13px;
   color: #a4978b;
 }
+
+/* Pending group-invitation reminder cards pinned above the conversation rows */
+.conversation-invite {
+  margin: 6px 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-soft);
+  border-radius: var(--r-md);
+  background: var(--accent-wash);
+  font-size: 12px;
+  line-height: 1.5;
+  color: #6f4f3a;
+}
+.conversation-invite strong {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.conversation-invite p {
+  margin: 0;
+  word-break: break-word;
+}
+.conversation-invite-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.conversation-invite-actions .outline {
+  flex: 1;
+  padding: 5px 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.conversation-invite-actions .invite-accept {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.conversation-invite-actions .invite-accept:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft);
+}
 .conversation-row {
   margin: 4px 0;
   background: transparent;
@@ -590,6 +622,8 @@ button:focus-visible {
   padding: 12px 26px 18px;
 }
 .chat-compose label {
+  display: block;
+  margin-bottom: 6px;
   font-size: 11px;
   color: var(--text-3);
 }
@@ -599,12 +633,18 @@ button:focus-visible {
   min-height: 64px;
   max-height: 220px;
   resize: vertical;
-  border: 0;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
   background: transparent;
   color: var(--text);
   font: inherit;
-  line-height: 1.6;
+  line-height: 1.7;
   outline-color: var(--accent);
+}
+.chat-compose textarea:focus {
+  border-color: var(--line-input);
+  outline: none;
 }
 .chat-compose .compose-editor {
   display: block;
@@ -612,13 +652,13 @@ button:focus-visible {
   min-height: 64px;
   max-height: 220px;
   overflow-y: auto;
-  padding: 0;
+  padding: 8px 10px;
   border: 1px solid transparent;
   border-radius: var(--r-md);
   background: transparent;
   color: var(--text);
   font: inherit;
-  line-height: 2.1;
+  line-height: 1.7;
   outline-color: var(--accent);
   white-space: pre-wrap;
   word-break: break-word;
@@ -733,27 +773,27 @@ button:focus-visible {
   font-size: 11px;
   margin: 3px 3px 0;
 }
-.direct-address {
-  padding: 12px;
-  margin-bottom: 18px;
-  background: var(--surface-sunken);
-  border: 1px solid var(--line);
-  border-radius: 10px;
+.direct-info-address {
+  padding: 10px 0 0;
 }
-.direct-address label,
-.direct-address small {
+.direct-info-address small {
   display: block;
   color: var(--text-3);
   font-size: 11px;
   line-height: 1.6;
 }
-.direct-address .probe-row {
+.direct-info-address .probe-row {
   margin: 6px 0;
 }
-.direct-address .outline {
-  font-size: 12px;
+.direct-info-address .probe-row input {
+  min-width: 0;
+  flex: 1;
 }
-.direct-address p {
+.direct-info-address .probe-row .outline {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.direct-info-address p {
   margin: 3px 0 0;
   font-size: 11px;
   color: #8e634d;
@@ -1643,30 +1683,38 @@ body.ws-open .shell {
 /* Global message search */
 
 .side-search {
-  display: grid;
-  gap: 6px;
-  padding: 0 14px 8px;
+  display: flex;
+  gap: 8px;
+  padding: 2px 12px 10px;
 }
 
 .side-search input {
-  width: 100%;
-  padding: 8px 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
   border: 1px solid var(--line-input);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-size: var(--fs-body);
-}
-.side-search select {
-  width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--line-input);
-  border-radius: var(--r-sm);
+  border-radius: 8px;
   background: var(--surface);
   color: var(--text);
   font: inherit;
   font-size: 12px;
+}
+.side-search .side-add {
+  flex: none;
+  width: 32px;
+  align-self: stretch;
+  border: 1px solid var(--line-input);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.side-search .side-add:hover {
+  background: var(--accent-wash);
+  border-color: var(--accent-soft);
+  color: var(--accent);
 }
 
 .search-hits {
@@ -1971,6 +2019,21 @@ body.ws-open .shell {
   width: 11px;
   height: 11px;
   vertical-align: -1.5px;
+}
+.conversation-row .group-mark {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+  color: currentColor;
+  vertical-align: -2px;
+}
+.conversation-row .group-mark svg {
+  width: 14px;
+  height: 14px;
+}
+.conversation-row .group-name {
+  display: flex;
+  align-items: center;
 }
 .conversation-row.muted strong {
   color: #7d6a5c;
@@ -3255,11 +3318,12 @@ body.ws-open .shell {
   left: 12px;
   bottom: calc(100% + 10px);
   z-index: 8;
-  width: 330px;
+  width: 400px;
   max-width: calc(100% - 24px);
   margin: 0;
-  max-height: 300px;
-  overflow: auto;
+  max-height: min(400px, calc(100vh - 180px));
+  overflow-x: hidden;
+  overflow-y: auto;
   box-shadow: 0 18px 44px rgba(70, 50, 35, 0.16);
 }
 .emoji-panel[hidden] {
@@ -4152,14 +4216,22 @@ body.ws-open .shell {
 /* `.self-chat` stays untouched for direct and self chats; only a group adds
    `.has-info`, which turns the section into a row and hands the original grid
    to `.chat-main`. Width comes from `--side-width`, set inline from prefs. */
-.self-chat.has-info { display: flex; align-items: stretch; }
-.chat-main { flex: 1; min-width: 320px; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+/* The info sidebar sits below the chat header, never on top of it: the
+   header spans the full window width, and the columns row holds the chat
+   and the sidebar side by side (squeeze, not overlap). */
+.self-chat.has-info { display: flex; flex-direction: column; }
+.chat-columns { flex: 1; min-height: 0; display: flex; align-items: stretch; }
+/* Flex column (not a fixed row grid): the header now lives outside .chat-main,
+   so the visible children vary per view — flex keeps history growing and the
+   composer pinned to the bottom regardless. */
+.chat-main { flex: 1; min-width: 320px; min-height: 0; display: flex; flex-direction: column; }
+.chat-main > .chat-history { flex: 1 1 auto; }
+.chat-main > .chat-compose,
+.chat-main > .group-notice-editor,
+.chat-main > .readonly-note { flex: none; }
 .chat-side { position: relative; flex: none; display: flex; flex-direction: column; width: var(--side-width, 280px); min-height: 0; background: var(--surface); border-left: 1px solid var(--line); box-shadow: -12px 0 30px rgba(80, 60, 40, .10); }
-.chat-side.collapsed { width: 16px; }
+.chat-side.collapsed { width: 0; border-left: 0; box-shadow: none; }
 .chat-side.collapsed .side-body, .chat-side.collapsed .side-resizer { display: none; }
-.side-handle { position: absolute; left: -1px; top: 50%; z-index: 2; display: grid; place-items: center; width: 16px; height: 48px; padding: 0; transform: translateY(-50%); border: 1px solid var(--line); border-left: 0; border-radius: 0 8px 8px 0; background: var(--surface-sunken); color: var(--text-3); font-size: 11px; line-height: 1; cursor: pointer; }
-.side-handle:hover { color: var(--accent); background: var(--accent-wash); }
-.chat-side.collapsed .side-handle { top: 0; bottom: 0; height: auto; transform: none; border-left: 1px solid var(--line); border-radius: 0; background: var(--surface-hover); color: var(--accent); font-size: 12px; }
 .side-resizer { position: absolute; left: -3px; top: 0; bottom: 0; z-index: 1; width: 6px; cursor: col-resize; }
 .side-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px 12px; overflow-y: auto; }
 .side-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-sunken); }
@@ -4170,24 +4242,367 @@ body.ws-open .shell {
 .side-notice.empty { color: var(--text-3); }
 .side-notice.expanded { display: block; overflow: visible; }
 .side-more { margin-top: 6px; }
-.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1px solid var(--line-input); border-radius: 7px; background: var(--surface); color: var(--text); font-size: 12px; }
+/* Scoped to the member-filter input: a bare .side-search rule here used to
+   clobber the messages toolbar's padding and push the ＋ against the edge. */
+input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1px solid var(--line-input); border-radius: 7px; background: var(--surface); color: var(--text); font-size: 12px; }
 .side-card .group-member-row { gap: 6px; padding: 5px 0; flex-wrap: wrap; }
 .side-member-avatar { flex: 0 0 26px; width: 26px; height: 26px; border-radius: 8px; font-size: 11px; }
 .side-member-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5c5046; font-size: 12px; }
 .side-badge { flex: none; padding: 1px 6px; border-radius: 999px; background: #f3ead9; color: #8a6d3b; font-size: 10px; font-weight: 700; }
 .side-empty { margin: 4px 0; font-size: 12px; color: var(--text-3); }
 .side-dissolve { width: 100%; margin-top: 8px; }
+/* Collapse handle on the expanded sidebar's left edge */
+.side-handle {
+  position: absolute;
+  left: -1px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 48px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-left: 0;
+  border-radius: 0 8px 8px 0;
+  background: var(--surface-sunken);
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.side-handle:hover { color: var(--accent); background: var(--accent-wash); }
+
+/* ── QQ-style group detail panel ── */
+.member-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px 6px;
+  padding: 4px 0 10px;
+}
+.member-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+.member-tile small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--text-2);
+}
+.member-tile .member-tile-avatar,
+.member-tile .av {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+}
+.member-tile.member-add {
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+.member-tile.member-add .member-add-box {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px dashed var(--accent-soft);
+  border-radius: 9px;
+  color: var(--accent);
+  font-size: 18px;
+  line-height: 1;
+  background: var(--accent-wash);
+  transition: background .15s ease;
+}
+.member-tile.member-add:hover .member-add-box { background: var(--accent-soft); color: #fff; border-style: solid; }
+.member-detail { margin: 0 0 10px; padding-top: 8px; border-top: 1px dashed var(--line-input); }
+
+/* ── QQ-style attach row + secondary history dialog ── */
+.group-attach-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 8px 0 0;
+  padding: 9px 6px;
+  border: 1px solid var(--line-input);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.group-attach-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.group-attach-toggle input { accent-color: var(--accent); margin: 0; }
+.group-attach-limit {
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.group-attach-limit:hover { color: var(--accent); }
+
+.group-history-overlay { z-index: 60; }
+.group-history-modal { max-width: 520px; width: 76%; max-height: 70vh; display: flex; flex-direction: column; }
+.group-history-modal .side-card-head { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.group-history-modal .group-history-list { flex: 1; min-height: 0; overflow-y: auto; max-height: none; }
+.group-history-modal { max-height: 82vh; }
+.group-history-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+/* pick rows use round radio-style circles like the QQ picker */
+.group-pick-row input[type="checkbox"],
+.group-history-row input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid var(--line-input);
+  border-radius: 50%;
+  background: var(--surface);
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+}
+.group-pick-row input[type="checkbox"]:checked,
+.group-history-row input[type="checkbox"]:checked {
+  border-color: var(--accent);
+}
+.group-pick-row input[type="checkbox"]:checked::after,
+.group-history-row input[type="checkbox"]:checked::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.detail-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.detail-line span small { display: block; color: var(--text-3); font-size: 10px; }
+.detail-line input[type="text"] {
+  width: 140px;
+  padding: 5px 8px;
+  border: 1px solid var(--line-input);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: right;
+}
+
+.detail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 9px 6px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.detail-row:hover { background: var(--accent-wash); }
+.detail-row .row-chev { color: var(--text-3); font-size: 14px; }
+.detail-row.danger, .detail-row.danger span { color: #c0392b; }
+.detail-row:last-child { border-bottom: 0; }
+
+/* QQ-style pill switch for boolean prefs */
+.qq-switch,
+#direct-info-prefs .info-check input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 34px;
+  height: 19px;
+  margin: 0;
+  border-radius: 10px;
+  background: var(--line-input);
+  position: relative;
+  cursor: pointer;
+  transition: background .15s ease;
+}
+.qq-switch:checked,
+#direct-info-prefs .info-check input[type="checkbox"]:checked {
+  background: var(--accent);
+}
+.qq-switch::after,
+#direct-info-prefs .info-check input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  transition: left .15s ease;
+}
+.qq-switch:checked::after,
+#direct-info-prefs .info-check input[type="checkbox"]:checked::after {
+  left: 17px;
+}
+
+/* Switch rows: label + switch on one line (direct-chat prefs) */
+#direct-info-prefs .info-check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 9px 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+#direct-info-prefs .info-check label { cursor: pointer; }
+
+.info-action-link { font-size: 12px; padding: 4px 2px; }
+
+.side-advanced { margin-top: 8px; }
+.side-advanced summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-3);
+  padding: 2px 0 6px;
+}
+.side-advanced[open] summary { color: var(--text-2); }
+.chat-side.collapsed .side-handle { display: none; }
+/* Floating expand button revealed by hovering the window's right edge */
+.side-edge-zone { position: absolute; right: 0; top: 0; bottom: 0; width: 14px; z-index: 5; }
+.side-edge-zone:hover .side-float { display: grid; }
+.side-float {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  place-items: center;
+  width: 22px;
+  height: 56px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text-3);
+  box-shadow: 0 3px 10px rgba(80, 60, 40, .16);
+  font-size: 11px;
+  cursor: pointer;
+  z-index: 6;
+}
+.side-float:hover { color: var(--accent); background: var(--accent-wash); }
+.chat-side:not(.collapsed) ~ .side-edge-zone { display: none; }
 
 /* ── Multi-select member picker ─────────────────────────────────────────── */
 .group-pick-panel { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line-input); }
+/* Centered picker modal (replaces the inline sidebar panel) */
+.group-pick-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(63, 53, 47, 0.32);
+}
+.group-pick-modal {
+  display: flex;
+  width: min(560px, 92vw);
+  height: min(420px, 80vh);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: 0 16px 48px rgba(60, 40, 25, 0.3);
+}
+.group-pick-left {
+  flex: 1.2;
+  min-width: 0;
+  padding: 14px;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+.group-pick-right {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  overflow-y: auto;
+}
+.group-pick-chosen {
+  flex: 1;
+  min-height: 60px;
+  margin: 4px 0 8px;
+}
+.group-pick-chosen-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 2px;
+  font-size: 12.5px;
+  color: #5c5046;
+}
+.group-pick-chosen-row .linkish { flex: none; }
+.group-pick-left .group-pick-list { max-height: 200px; }
+.group-pick-modal .group-pick-foot {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.group-pick-modal .group-pick-confirm { padding: 6px 18px; font-weight: 600; }
 .group-pick-list { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; margin: 6px 0 10px; }
 .group-pick-row { display: flex; align-items: center; gap: 6px; padding: 3px 4px; border-radius: 6px; font-size: 12px; color: #5c5046; cursor: pointer; }
 .group-pick-row:hover { background: var(--accent-wash); }
 .group-pick-row.locked, .group-pick-row.locked input { color: var(--text-3); cursor: default; }
 .group-pick-row input[type="checkbox"] { flex: none; margin: 0; }
 .group-pick-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.group-pick-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .group-pick-foot .group-members-hint { margin: 0; }
-.group-pick-confirm { margin: 0; padding: 6px 14px; }
+.group-pick-confirm { margin: 0; padding: 8px 18px; font-weight: 600; }
+.group-pick-foot button,
+.group-history-actions button { white-space: nowrap; min-width: 76px; }
+.group-history-actions .group-pick-cancel { min-width: 64px; }
 
 .conversation-row.pinned { background: var(--accent-wash); }
 .conversation-row.pinned strong::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 2px; background: var(--accent-soft); vertical-align: 1px; }
@@ -4232,3 +4647,141 @@ body.ws-open .shell {
 #direct-info-search { margin-top: 8px; }
 #direct-info-search .search-results { max-height: 180px; overflow-y: auto; }
 #direct-info-search[hidden] { display: none; }
+
+/* ── QQ-style ＋ menu dialogs: quick group creation & add friend ── */
+.side-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(60, 45, 30, 0.35);
+  display: grid;
+  place-items: center;
+}
+.side-modal {
+  width: 640px;
+  max-width: 92vw;
+  max-height: 82vh;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 18px 50px rgba(60, 45, 30, 0.25);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.side-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.side-modal-close {
+  border: 0;
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--text-3);
+  cursor: pointer;
+  padding: 2px 6px;
+}
+.side-modal-columns { display: flex; align-items: stretch; flex: 1; min-height: 0; }
+.side-modal-left {
+  flex: 1.2;
+  min-width: 0;
+  padding: 14px;
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+.side-modal-right { flex: 1; min-width: 0; padding: 14px; display: flex; flex-direction: column; }
+.side-modal-body { padding: 14px 18px; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.side-modal-search {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line-input);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.side-modal-list { flex: 1; min-height: 0; overflow-y: auto; max-height: none; margin-bottom: 0; }
+.side-modal-namewrap { margin-bottom: 8px; }
+.side-modal-namewrap input {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line-input);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.side-modal-searchbar { display: flex; gap: 8px; margin-bottom: 10px; }
+.side-modal-searchbar input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line-input);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.side-modal-friends { flex: 1; min-height: 0; overflow-y: auto; max-height: 56vh; margin: 0; }
+.side-modal .group-pick-chosen { flex: 1; min-height: 80px; }
+
+/* ── Round 6: picker footer buttons + history dialog header clipping ── */
+/* Invite footer: keep the count on the left and a tidy, evenly sized button
+   group on the right; space the group away from the card edge. */
+.group-pick-modal .group-pick-foot {
+  margin-top: 12px;
+  padding: 10px 2px 2px;
+  gap: 12px;
+}
+.group-pick-actions { gap: 10px; }
+.group-pick-actions button,
+.group-history-actions button {
+  min-width: 86px;
+  padding: 7px 14px;
+  white-space: nowrap;
+}
+.group-pick-modal .group-pick-confirm:not(:disabled),
+.group-history-actions .group-pick-confirm {
+  background: var(--accent);
+  color: var(--surface);
+  border-color: var(--accent);
+}
+/* History dialog: the title must own its own layer and the list must never
+   bleed over it — the checkbox circles were rendering above the header. */
+.group-history-modal {
+  position: relative;
+  isolation: isolate;
+  padding: 14px 18px 16px;
+}
+.group-history-modal .side-card-head {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  padding: 0 0 10px;
+  margin-bottom: 0;
+  background: var(--surface);
+}
+.group-history-modal .group-history-list {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 10px 2px;
+  overflow-y: auto;
+}
+.group-history-actions {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  padding-top: 12px;
+  gap: 10px;
+}

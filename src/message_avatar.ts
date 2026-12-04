@@ -88,6 +88,17 @@ export function invalidatePeerAvatars(): void {
   }
 }
 
+/// Re-pull a single peer's avatar (used when their profile name changes, so
+/// a fresh avatar rides the same refresh).
+export function invalidatePeerAvatar(key: string): void {
+  const entry = entries.get(key);
+  if (!entry || key === "self") return;
+  entry.generation++;
+  entry.next = 0;
+  update(key, null);
+  schedule(key);
+}
+
 export function messageAvatar(key: string, name: string): HTMLElement {
   const avatar = document.createElement("span");
   avatar.className = "message-avatar";

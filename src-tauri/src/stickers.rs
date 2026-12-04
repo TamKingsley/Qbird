@@ -5,10 +5,15 @@
 //! normal image file transfer. File names are content hashes, so adding the same
 //! image twice keeps a single copy, and every name is validated before use to
 //! keep reads inside the stickers directory.
+//!
+//! HEIC/HEIF picks are decoded to PNG on import: the desktop WebView does not
+//! render HEIC natively, and the rest of the app expects ordinary image bytes.
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
+use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -20,6 +25,9 @@ const GROUPS_FILE: &str = "groups.json";
 /// stable id (rather than a localized label) makes metadata language-neutral.
 pub const DEFAULT_GROUP_ID: &str = "favorites";
 const MAX_GROUPS: usize = 16;
+/// HEIC photos are far larger than a 52px sticker; cap the decoded edge so the
+/// PNG stays within the same 512 KiB budget and the picker stays responsive.
+const STICKER_MAX_EDGE: u32 = 512;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StickerGroup {
@@ -161,7 +169,35 @@ fn extension(bytes: &[u8]) -> Option<&'static str> {
     if head.len() > 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
         return Some("webp");
     }
+    // HEIC/HEIF are ISO-BMFF files: bytes 4..8 are "ftyp", followed by a major
+    // brand. Accept the common still-image brands; other ftyp files (e.g. mp4)
+    // stay unsupported.
+    if head.len() > 12 && &head[4..8] == b"ftyp" {
+        let brand = &head[8..12];
+        if matches!(brand, b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1") {
+            return Some("heic");
+        }
+    }
     None
+}
+
+/// Decode a HEIC/HEIF image to a downscaled PNG. The decoder is pure Rust so
+/// there is no native codec to bundle; failure returns a localized error.
+fn heic_to_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let decoded = heifer::decode_srgb(bytes).map_err(|_| "无法解码 HEIC 图片".to_owned())?;
+    let (width, height) = (decoded.width, decoded.height);
+    let rgba: Vec<u8> = decoded.to_rgba8();
+    let image =
+        ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, rgba).ok_or("HEIC 图片尺寸无效")?;
+    let mut dynamic = DynamicImage::ImageRgba8(image);
+    if width.max(height) > STICKER_MAX_EDGE {
+        dynamic = dynamic.resize(STICKER_MAX_EDGE, STICKER_MAX_EDGE, image::imageops::FilterType::Lanczos3);
+    }
+    let mut out = Cursor::new(Vec::new());
+    dynamic
+        .write_to(&mut out, ImageFormat::Png)
+        .map_err(|_| "无法转换 HEIC 图片".to_owned())?;
+    Ok(out.into_inner())
 }
 
 /// Lists stored stickers in stable name order; corrupt or unexpected files are skipped.
@@ -193,12 +229,26 @@ pub fn add(root: &Path, source: &Path) -> Result<String, String> {
         return Err("表情图片不能超过 512 KiB".into());
     }
     let bytes = fs::read(source).map_err(|_| "无法读取所选图片".to_owned())?;
-    let Some(extension) = extension(&bytes) else {
-        return Err("仅支持 PNG、JPEG、GIF 或 WebP 表情".into());
+    let Some(detected) = extension(&bytes) else {
+        return Err("仅支持 PNG、JPEG、GIF、WebP 或 HEIC 表情".into());
     };
+    if detected == "heic" {
+        // Transcode before the size check: HEIC files are usually far smaller
+        // than their PNG equivalent, so the budget applies to the stored form.
+        let bytes = heic_to_png(&bytes)?;
+        if bytes.len() > MAX_STICKER_BYTES {
+            return Err("表情图片不能超过 512 KiB".into());
+        }
+        return store(root, bytes, "png");
+    }
     if bytes.len() > MAX_STICKER_BYTES {
         return Err("表情图片不能超过 512 KiB".into());
     }
+    store(root, bytes, detected)
+}
+
+/// Hash, name and persist the final bytes (shared by original and transcoded).
+fn store(root: &Path, bytes: Vec<u8>, extension: &str) -> Result<String, String> {
     let dir = stickers_dir(root);
     fs::create_dir_all(&dir).map_err(|_| "无法保存表情".to_owned())?;
     let digest = Sha256::digest(&bytes);
@@ -478,6 +528,36 @@ mod tests {
         assert!(import_bytes(&dir, b"not an archive").is_err());
         assert!(import_bytes(&dir, b"QBIRD-STICKERS-1\n{garbage}").is_err());
         assert!(list(&dir).unwrap().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn heic_brands_are_recognized_but_other_ftyp_files_are_not() {
+        for brand in [b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"] {
+            let mut bytes = b"\x00\x00\x00\x18ftyp".to_vec();
+            bytes.extend_from_slice(brand);
+            bytes.extend_from_slice(&[0; 16]);
+            assert_eq!(extension(&bytes), Some("heic"), "{:?}", brand);
+        }
+        // MP4 and AVIF are ISO-BMFF too, but are not HEIC stickers.
+        for brand in [b"isom", b"avif", b"mp42"] {
+            let mut bytes = b"\x00\x00\x00\x18ftyp".to_vec();
+            bytes.extend_from_slice(brand);
+            bytes.extend_from_slice(&[0; 16]);
+            assert_eq!(extension(&bytes), None, "{:?}", brand);
+        }
+    }
+
+    #[test]
+    fn corrupt_heic_is_reported_instead_of_panicking() {
+        let dir = temp_dir("bad-heic");
+        let source = dir.join("broken.heic");
+        let mut bytes = b"\x00\x00\x00\x18ftypheic".to_vec();
+        bytes.extend_from_slice(&[0; 64]);
+        fs::write(&source, &bytes).unwrap();
+        let error = add(&dir, &source).unwrap_err();
+        assert!(error.contains("HEIC"), "error should name the decoder: {error}");
+        assert!(list(&dir).unwrap().is_empty(), "nothing should be stored");
         let _ = fs::remove_dir_all(dir);
     }
 }
