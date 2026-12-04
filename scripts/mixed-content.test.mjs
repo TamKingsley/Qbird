@@ -8,6 +8,7 @@ import {
   moveImageMarker,
   parseComposerParts,
   removeImageMarker,
+  serializeEditor,
   stripImageMarkers,
   toMixedQueueParts,
 } from "../src/mixed_content.ts";
@@ -77,6 +78,20 @@ test("editorParts walks DOM order across text and atomic image nodes", () => {
     { kind: "image", token: second.token },
     { kind: "text", text: "。" },
   ]);
+  assert.equal(editorText(root), "先看，再看。");
+});
+
+test("serializeEditor keeps stickers and text interleaved for re-render", () => {
+  const root = elementNode("DIV", [
+    textNode("先看"),
+    imageNode(first.token),
+    textNode("，再看"),
+    imageNode(second.token),
+    textNode("。"),
+  ]);
+  // Tokens survive in the snapshot while editorText (the saved draft) drops
+  // them — that difference is what lets render() rebuild inline image nodes.
+  assert.equal(serializeEditor(root), `先看${first.token}，再看${second.token}。`);
   assert.equal(editorText(root), "先看，再看。");
 });
 

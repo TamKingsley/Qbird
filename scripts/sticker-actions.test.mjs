@@ -16,14 +16,49 @@ function sliceBetween(source, start, end) {
   return source.slice(from, to);
 }
 
-test("a sticker click targets the open group before the direct chat", () => {
+test("a sticker click inserts into the open conversation's input, like a built-in emoji", () => {
   const send = sliceBetween(main, "async function sendSticker", "async function addSticker");
   assert.match(send, /groupChat\.groupId/, "group chat is detected");
-  assert.match(send, /groupChat\.queuePaths/, "group chat receives the sticker");
-  assert.match(send, /direct\.queuePaths/, "direct chat still receives the sticker");
+  assert.match(send, /groupChat\.insertSticker/, "group inserts into its composer");
+  assert.match(send, /direct\.insertSticker/, "direct chat inserts into its composer");
+  assert.match(send, /可继续输入文字或其他表情/, "the hint invites more text and stickers");
   // The old guard bailed out whenever no direct chat was open, which made the
   // picker dead inside a group.
   assert.ok(!/if \(!direct\.peer\) \{/.test(send), "no direct-only guard");
+  assert.ok(!/v1_queue_(group|direct)_mixed/.test(send), "click does not send immediately");
+});
+
+test("both chats insert saved stickers without path de-duplication", () => {
+  for (const [name, source] of [
+    ["direct", direct],
+    ["group", group],
+  ]) {
+    const insert = sliceBetween(source, "async insertSticker", "unstage(index");
+    assert.match(insert, /insertImageNode/, `${name} inserts at the caret`);
+    assert.match(insert, /this\.staged\.push/, `${name} stages a new entry`);
+    assert.match(insert, /serializeEditor\(input\)/, `${name} snapshots the editor`);
+    // De-duplicating by path was the "one sticker per chat" bug.
+    assert.ok(
+      !/this\.staged\.some\(\(item\) => item\.path === path\)/.test(insert),
+      `${name} allows the same sticker twice`,
+    );
+  }
+});
+
+test("a page re-render rebuilds inline sticker nodes from the snapshot", () => {
+  for (const [name, source] of [
+    ["direct", direct],
+    ["group", group],
+  ]) {
+    const renderAt = source.indexOf("  render(): void {");
+    assert.ok(renderAt >= 0, `${name} has render`);
+    const render = source.slice(renderAt, renderAt + 1200);
+    assert.match(render, /setEditorFromSnapshot/, `${name} rebuilds nodes on render`);
+    assert.match(render, /editorSnapshot/, `${name} uses the marker snapshot`);
+  }
+  const content = readFileSync(new URL("../src/mixed_content.ts", import.meta.url), "utf8");
+  assert.match(content, /export function serializeEditor/, "snapshot serializer exists");
+  assert.match(content, /export function setEditorFromSnapshot/, "snapshot restorer exists");
 });
 
 test("right-click and manage mode both delete a sticker", () => {
@@ -35,13 +70,21 @@ test("right-click and manage mode both delete a sticker", () => {
   assert.match(menu, /closest\?\.\("\.sticker"\)/, "menu is bound to sticker cells");
   assert.match(menu, /删除此表情/, "context menu deletes the sticker");
   assert.match(menu, /removeSticker\(name\)/, "right-click runs the same removal path");
-  const paint = sliceBetween(main, "function paintStickers", "async function loadWorkspaceStickers");
+  const paint = sliceBetween(
+    main,
+    "function paintStickers",
+    "async function loadWorkspaceStickers",
+  );
   assert.match(paint, /class="sticker-remove"[^>]*data-action="remove-sticker"/, "manage badge");
   assert.match(paint, /manage-mode/, "manage mode is flagged on the list");
 });
 
 test("sticker groups can be filed and deleted without leaving the picker", () => {
-  const paint = sliceBetween(main, "function paintStickers", "async function loadWorkspaceStickers");
+  const paint = sliceBetween(
+    main,
+    "function paintStickers",
+    "async function loadWorkspaceStickers",
+  );
   assert.match(paint, /data-action="move-sticker"/, "per-sticker group picker kept");
   const remove = sliceBetween(
     main,
@@ -60,7 +103,11 @@ test("adding a sticker from a message invalidates the picker cache", () => {
     const add = sliceBetween(source, "async addStickerFrom", "async reveal");
     assert.match(add, /stickers-changed/, `${name} chat announces the change`);
   }
-  const listener = sliceBetween(main, 'app.addEventListener("stickers-changed"', "window.setInterval");
+  const listener = sliceBetween(
+    main,
+    'app.addEventListener("stickers-changed"',
+    "window.setInterval",
+  );
   assert.match(listener, /stickersLoaded = false/, "listing cache is dropped");
   assert.match(listener, /loadStickers\(panel\)/, "open pickers reload");
   assert.match(listener, /loadWorkspaceStickers\(\)/, "settings gallery reloads");
@@ -91,7 +138,9 @@ test("every sticker action string has a translation", () => {
     "删除分组",
     "删除「{name}」后，组内表情会回到「我的收藏」，表情本身不会被删除。",
     "请先打开一个单聊或群聊，再发送表情。",
-    "表情已插入输入框，点发送即可发出。",
+    "表情已插入输入框，可继续输入文字或其他表情，点发送一起发出。",
+    "已插入表情",
+    "个，可继续输入文字或其他表情，点发送一起发出。",
   ]) {
     const at = i18n.indexOf(`'${key}'`);
     assert.ok(at >= 0, `${key} defined`);

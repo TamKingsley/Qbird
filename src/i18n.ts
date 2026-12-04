@@ -530,7 +530,9 @@ const dict: Record<string, Entry> = {
   '删除分组': { zh: '删除分组', tw: '刪除分組', en: 'Delete group' },
   '删除「{name}」后，组内表情会回到「我的收藏」，表情本身不会被删除。': { zh: '删除「{name}」后，组内表情会回到「我的收藏」，表情本身不会被删除。', tw: '刪除「{name}」後，組內表情會回到「我的收藏」，表情本身不會被刪除。', en: 'Deleting “{name}” moves its stickers back to favorites; the sticker files are kept.' },
   '请先打开一个单聊或群聊，再发送表情。': { zh: '请先打开一个单聊或群聊，再发送表情。', tw: '請先打開一個單聊或群聊，再傳送表情。', en: 'Open a direct or group chat before sending a sticker.' },
-  '表情已插入输入框，点发送即可发出。': { zh: '表情已插入输入框，点发送即可发出。', tw: '表情已插入輸入框，點傳送即可發出。', en: 'Sticker added to the composer; press Send to deliver it.' },
+  '表情已插入输入框，可继续输入文字或其他表情，点发送一起发出。': { zh: '表情已插入输入框，可继续输入文字或其他表情，点发送一起发出。', tw: '表情已插入輸入框，可繼續輸入文字或其他表情，點傳送一起發出。', en: 'Sticker added to the input — keep typing or add more, then press Send.' },
+  '已插入表情': { zh: '已插入表情', tw: '已插入表情', en: 'Stickers inserted: ' },
+  '个，可继续输入文字或其他表情，点发送一起发出。': { zh: '个，可继续输入文字或其他表情，点发送一起发出。', tw: '個，可繼續輸入文字或其他表情，點傳送一起發出。', en: ', keep typing or add more, then press Send.' },
 };
 
 
