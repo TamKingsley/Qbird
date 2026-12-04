@@ -136,17 +136,7 @@ export function openProfileCard(options: ProfileCardOptions): void {
     closeProfileCard();
     options.onSendMessage();
   });
-  const voice = document.createElement("button");
-  voice.className = "outline";
-  voice.textContent = t("语音通话（即将推出）");
-  voice.disabled = true;
-  voice.title = t("即将推出");
-  const video = document.createElement("button");
-  video.className = "outline";
-  video.textContent = t("视频通话（即将推出）");
-  video.disabled = true;
-  video.title = t("即将推出");
-  footer.append(send, voice, video);
+  footer.append(send);
   box.append(footer);
 
   document.body.append(box);

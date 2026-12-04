@@ -6,7 +6,7 @@
 export type SidePanelPrefs = { open: boolean; width: number };
 
 export const SIDE_PANEL_DEFAULT_WIDTH = 280;
-export const SIDE_PANEL_MIN_WIDTH = 220;
+export const SIDE_PANEL_MIN_WIDTH = 240;
 export const SIDE_PANEL_MAX_WIDTH = 420;
 
 /// The message column never goes narrower than this, so a small window
