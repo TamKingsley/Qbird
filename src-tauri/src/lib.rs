@@ -316,6 +316,8 @@ pub fn run() {
             app_state::v1_composer_settings,
             app_state::v1_list_stickers,
             app_state::v1_add_sticker,
+            app_state::v1_add_sticker_from_message,
+            app_state::v1_add_group_sticker_from_message,
             app_state::v1_sticker_bytes,
             app_state::v1_sticker_path,
             app_state::v1_remove_sticker,

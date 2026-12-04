@@ -1657,6 +1657,40 @@ pub fn v1_add_sticker(state: tauri::State<'_, AppState>, path: String) -> Result
     crate::stickers::add(&state.data_dir, Path::new(&path))
 }
 
+/// Adds a completed direct-chat image to stickers. The path is resolved again
+/// on the backend from the message id, never taken from the renderer.
+#[tauri::command]
+pub fn v1_add_sticker_from_message(state: tauri::State<'_, AppState>, message_id: String) -> Result<String, String> {
+    let path = {
+        let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+        let Some((_, path)) = store.attachment_path(&message_id).map_err(|_| "无法读取附件".to_owned())? else {
+            return Err("图片尚未接收完成或已被移动".into());
+        };
+        path
+    };
+    crate::stickers::add(&state.data_dir, &path)
+}
+
+/// Group variant: the member check stays on the backend, same as other group
+/// attachment commands.
+#[tauri::command]
+pub fn v1_add_group_sticker_from_message(
+    state: tauri::State<'_, AppState>,
+    group_id: String,
+    message_id: String,
+) -> Result<String, String> {
+    let path = {
+        let self_id = state.identity.fingerprint();
+        let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+        let Some((_, path)) = store.group_attachment_path(&group_id, &self_id, &message_id)
+            .map_err(|_| "无法读取群文件".to_owned())? else {
+            return Err("图片尚未接收完成或已被移动".into());
+        };
+        path
+    };
+    crate::stickers::add(&state.data_dir, &path)
+}
+
 #[tauri::command]
 pub fn v1_sticker_bytes(state: tauri::State<'_, AppState>, name: String) -> Result<Vec<u8>, String> {
     crate::stickers::read(&state.data_dir, &name)
