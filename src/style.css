@@ -695,39 +695,6 @@ button:focus-visible {
   border-radius: var(--r-sm);
   background: var(--surface-sunken);
 }
-.compose-editor .inline-image small {
-  max-width: 110px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-2);
-  font-size: 11px;
-}
-.compose-editor .inline-image-remove,
-.compose-editor .inline-image-order button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  background: var(--surface);
-  color: var(--text-2);
-  font-size: 11px;
-  line-height: 1;
-}
-.compose-editor .inline-image-remove:hover,
-.compose-editor .inline-image-order button:hover {
-  border-color: var(--accent-soft);
-  color: var(--accent);
-}
-.compose-editor .inline-image-order {
-  display: inline-flex;
-  flex-direction: column;
-  gap: 1px;
-}
 .compose-footer {
   display: flex;
   align-items: center;
@@ -4238,6 +4205,13 @@ body.ws-open .shell {
 .message-column { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
 .message-row.incoming .message-column { align-items: flex-start; }
 .message-time { margin: 0 3px 3px; }
+/* Nickname and timestamp on one line; the nickname hugs the avatar. Incoming
+   avatars sit on the left, so the order is reversed there; outgoing avatars sit
+   on the right, so the name trails the time. */
+.message-meta { display: flex; align-items: baseline; gap: 6px; margin: 0 3px 3px; }
+.message-row.incoming .message-meta { flex-direction: row-reverse; }
+.message-meta .message-time,
+.message-meta .message-sender { margin: 0; display: inline; }
 .message-row.grouped { margin-top: 4px; }
 .message-row.grouped .message-avatar { visibility: hidden; }
 .message-row.grouped .message-sender, .messages-hide-names .message-sender { display: none; }

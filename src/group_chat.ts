@@ -862,9 +862,13 @@ export class GroupChat {
           this.dispatchChanged();
           this.status(
             "#group-file-status",
-            images.length
-              ? `${t("已加入待发送：")}${images.length}${t("张图片")}${plainBody.trim() ? t("与文字") : ""}${files.length ? `，${files.length}${t("个普通文件")}` : ""}${t("（成员在线后自动发送）")}`
-              : `${t("已加入待发送：")}${files.length}${t("个文件")}${plainBody.trim() ? "，文字已单独发送" : ""}${t("（成员在线后自动发送）")}`,
+            // Images go out immediately; only plain files (peer must confirm) warrant
+            // the "queued" hint.
+            files.length
+              ? images.length
+                ? `${t("已加入待发送：")}${images.length}${t("张图片")}${plainBody.trim() ? t("与文字") : ""}，${files.length}${t("个普通文件")}${t("（成员在线后自动发送）")}`
+                : `${t("已加入待发送：")}${files.length}${t("个文件")}${plainBody.trim() ? "，文字已单独发送" : ""}${t("（成员在线后自动发送）")}`
+              : "",
           );
         }
         return;
@@ -2168,7 +2172,12 @@ export class GroupChat {
       const who = document.createElement("small");
       who.className = "message-sender";
       who.textContent = senderName;
-      column.append(time, who);
+      // Nickname and timestamp share one line, with the nickname hugging the
+      // avatar (left for incoming messages, right for outgoing ones).
+      const meta = document.createElement("div");
+      meta.className = "message-meta";
+      meta.append(time, who);
+      column.append(meta);
       if (message.synced_from) {
         const source = document.createElement('small'); source.className = 'message-sync-source';
         const author = this.members.find(member => member.member === message.synced_from)?.display_name;
@@ -2226,10 +2235,13 @@ export class GroupChat {
               } else if (item.file_status === "completed") {
                 this.loadThumbnail(item.id);
               }
-              const meta = document.createElement("small");
-              meta.className = "file-meta";
-              meta.textContent = `${this.formatSize(item.file_size ?? 0)} · ${this.fileStatusText(item)}`;
-              cell.append(meta);
+              // Finished images need no size/"completed" caption.
+              if (item.file_status !== "completed") {
+                const meta = document.createElement("small");
+                meta.className = "file-meta";
+                meta.textContent = `${this.formatSize(item.file_size ?? 0)} · ${this.fileStatusText(item)}`;
+                cell.append(meta);
+              }
             }
             mixed.append(cell);
           }
@@ -2265,10 +2277,12 @@ export class GroupChat {
               });
               cell.append(image);
             } else if (item.file_status === "completed") this.loadThumbnail(item.id);
-            const meta = document.createElement("small");
-            meta.className = "file-meta";
-            meta.textContent = `${this.formatSize(item.file_size ?? 0)} · ${this.fileStatusText(item)}`;
-            cell.append(meta);
+            if (item.file_status !== "completed") {
+              const meta = document.createElement("small");
+              meta.className = "file-meta";
+              meta.textContent = `${this.formatSize(item.file_size ?? 0)} · ${this.fileStatusText(item)}`;
+              cell.append(meta);
+            }
             grid.append(cell);
           }
           bubble.append(grid);
@@ -2309,9 +2323,13 @@ export class GroupChat {
           head.append(ring);
         }
         head.append(name);
-        const meta = document.createElement('small'); meta.className = 'file-meta';
-        meta.textContent = `${this.formatSize(message.file_size ?? 0)} · ${this.fileStatusText(message, this.speeds.speedOf(message.id))}`;
-        card.append(head, meta);
+        card.append(head);
+        // Finished images need no size/"completed" caption; files still show it.
+        if (!(this.isImageMessage(message) && message.file_status === 'completed')) {
+          const meta = document.createElement('small'); meta.className = 'file-meta';
+          meta.textContent = `${this.formatSize(message.file_size ?? 0)} · ${this.fileStatusText(message, this.speeds.speedOf(message.id))}`;
+          card.append(meta);
+        }
         if (message.file_status === 'completed') {
           const preview = document.createElement('button');
           preview.className = 'linkish'; preview.textContent = t('预览');
