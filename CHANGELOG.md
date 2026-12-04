@@ -40,8 +40,8 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 - 单聊信息侧栏，以及从会话打开的联系人资料卡。
 - Full user archive export/import for migration between machines.
 - 全量用户档案导出/导入，支持在新旧机器间迁移。
-- Quoted replies in direct chats, an unread @me banner in group chats, and a DM alert preference with popup and grouped notifications.
-- 单聊引用回复、群聊未读 @me 横幅，以及私信提醒偏好、弹窗与合并通知。
+- Quoted replies in direct chats, an unread `@me` banner in group chats, and a DM alert preference with popup and grouped notifications.
+- 单聊引用回复、群聊未读 `@me` 横幅，以及私信提醒偏好、弹窗与合并通知。
 - Ring progress and live speed for file transfers; pause/resume an in-flight transfer, and cancel transfers even after the recall window.
 - 文件传输显示环形进度与实时速度；支持暂停/恢复传输，超过撤回窗口后仍可取消。
 - Encrypted chat export from the records window with conversation and time-range selection, plus full-history search.
