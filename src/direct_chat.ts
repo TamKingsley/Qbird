@@ -1015,7 +1015,9 @@ export class DirectChat {
   async addStickerFrom(messageId: string): Promise<void> {
     if (!isTauri()) return;
     try {
-      await invoke("v1_add_sticker_from_message", { messageId });
+      const name = await invoke<string>("v1_add_sticker_from_message", { messageId });
+      // The picker keeps its own listing cache; tell it to re-read the folder.
+      this.root.dispatchEvent(new CustomEvent("stickers-changed", { detail: { name } }));
       workspace.notify(t("已加入我的表情。"));
     } catch (error) {
       workspace.notify(trError(error, t("无法添加到表情")));

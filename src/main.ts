@@ -1292,10 +1292,20 @@ function emojiPanelHtml(): string {
         `<option value="${escapeText(group.id)}"${group.id === stickerGroup ? " selected" : ""}>${escapeText(group.name)}</option>`,
     )
     .join("");
+  // Group management lives next to the group switcher: creating and deleting a
+  // custom group is a "manage" action, not a sticker import/export one.
+  const groupTools = stickerManage
+    ? `<div class="sticker-group-tools"><span>${t("自定义分组")}</span><button type="button" class="outline" data-action="create-sticker-group">${t("新建分组")}</button>${
+        stickerGroup === "favorites"
+          ? `<small>${t("内置分组不能删除。")}</small>`
+          : `<button type="button" class="outline sticker-group-remove" data-action="remove-sticker-group">${t("删除当前分组")}</button>`
+      }</div>`
+    : "";
   return `<div class="emoji-grid">${grid}</div>
     <div class="sticker-head"><strong>${t("我的表情")}</strong><select class="sticker-group-select" data-action="switch-sticker-group" aria-label="${escapeText(t("表情分组"))}">${groups}</select><button type="button" class="outline" data-action="add-sticker">${t("添加…")}</button><button type="button" class="outline" data-action="toggle-sticker-manage">${stickerManage ? t("完成") : t("管理")}</button></div>
+    ${groupTools}
     <div class="sticker-list"></div>
-    <div class="sticker-tools"><button type="button" class="outline" data-action="import-stickers">${t("导入表情包")}</button><button type="button" class="outline" data-action="export-stickers">${t("导出全部表情")}</button>${stickerManage ? `<button type="button" class="outline" data-action="create-sticker-group">${t("新建分组")}</button><button type="button" class="outline" data-action="remove-sticker-group">${t("删除当前分组")}</button>` : ""}</div>
+    <div class="sticker-tools"><button type="button" class="outline" data-action="import-stickers">${t("导入表情包")}</button><button type="button" class="outline" data-action="export-stickers">${t("导出全部表情")}</button></div>
     <p class="emoji-notice" role="status">${emojiNotice}</p>`;
 }
 
@@ -1342,6 +1352,7 @@ function paintStickers(panel: HTMLElement): void {
   const inGroup = stickers.filter(
     (name) => (stickerGroupCache.get(name) ?? "favorites") === stickerGroup,
   );
+  list.classList.toggle("manage-mode", stickerManage);
   if (!inGroup.length) {
     list.textContent = stickers.length
       ? t("此分组暂无表情，可在管理模式下移动表情到这里。")
@@ -1354,7 +1365,7 @@ function paintStickers(panel: HTMLElement): void {
   list.innerHTML = inGroup
     .map(
       (name) =>
-        `<div class="sticker"><button type="button" data-action="use-sticker" data-name="${escapeText(name)}" title="${escapeText(t("发送此表情"))}"><img src="${stickerUrls.get(name) ?? ""}" alt=""></button>${stickerManage ? `<select class="sticker-move" data-action="move-sticker" data-name="${escapeText(name)}" aria-label="${escapeText(t("移动到分组"))}">${options}</select><button type="button" class="sticker-remove" data-action="remove-sticker" data-name="${escapeText(name)}" aria-label="${escapeText(t("移除表情"))}">×</button>` : ""}</div>`,
+        `<div class="sticker" data-name="${escapeText(name)}"><button type="button" class="sticker-send" data-action="use-sticker" data-name="${escapeText(name)}" title="${escapeText(t("发送此表情"))}"><img src="${stickerUrls.get(name) ?? ""}" alt=""></button>${stickerManage ? `<button type="button" class="sticker-remove" data-action="remove-sticker" data-name="${escapeText(name)}" aria-label="${escapeText(t("删除此表情"))}" title="${escapeText(t("删除此表情"))}">✕</button><select class="sticker-move" data-action="move-sticker" data-name="${escapeText(name)}" aria-label="${escapeText(t("移动到分组"))}">${options}</select>` : ""}</div>`,
     )
     .join("");
   for (const select of list.querySelectorAll<HTMLSelectElement>("select.sticker-move")) {
@@ -1408,15 +1419,19 @@ function insertAtCursor(input: HTMLTextAreaElement | HTMLElement, text: string):
 
 async function sendSticker(name: string): Promise<void> {
   if (!isTauri()) return;
-  if (!direct.peer) {
-    emojiNotice = t("请先打开一个单聊，再发送表情。");
+  // The open conversation decides the target; the view chain prefers a group,
+  // so the same precedence keeps a sticker and its picker in the same chat.
+  const inGroup = !!groupChat.groupId;
+  if (!inGroup && !direct.peer) {
+    emojiNotice = t("请先打开一个单聊或群聊，再发送表情。");
     paintEmojiNotices();
     return;
   }
   try {
     const path = await invoke<string>("v1_sticker_path", { name });
-    await direct.queuePaths([path]);
-    emojiNotice = t("表情已加入待发送队列。");
+    if (inGroup) await groupChat.queuePaths([path]);
+    else await direct.queuePaths([path]);
+    emojiNotice = t("表情已插入输入框，点发送即可发出。");
   } catch (error) {
     emojiNotice = displayError(error);
   }
@@ -1491,6 +1506,87 @@ async function moveSticker(name: string, groupId: string): Promise<void> {
   refreshStickerPanels();
 }
 
+/// One styled modal reused by the sticker right-click menu: both "move to a
+/// group" and "delete group" need a choice without leaving the picker.
+function stickerDialog(markup: string): {
+  backdrop: HTMLElement;
+  done: Promise<void>;
+  close: () => void;
+} {
+  const backdrop = document.createElement("div");
+  backdrop.className = "close-dialog-backdrop";
+  backdrop.innerHTML = `<section class="close-dialog" role="dialog" aria-modal="true">${markup}</section>`;
+  document.body.append(backdrop);
+  let finish = (): void => {};
+  const done = new Promise<void>((resolve) => {
+    finish = () => {
+      document.removeEventListener("qbird:lock", onLock);
+      backdrop.remove();
+      resolve();
+    };
+  });
+  const onLock = (): void => finish();
+  document.addEventListener("qbird:lock", onLock);
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) finish();
+  });
+  return { backdrop, done, close: finish };
+}
+
+/// Personal groups the sticker can still move to; favorites is a valid target
+/// only when the sticker currently sits in a custom group.
+function askStickerTarget(current: string): Promise<string | null> {
+  if (lockState.locked) return Promise.resolve(null);
+  const choices = stickerGroups
+    .filter((group) => group.id !== current)
+    .map(
+      (group) =>
+        `<button type="button" class="outline sticker-target" data-group="${escapeText(group.id)}">${escapeText(group.name)}</button>`,
+    )
+    .join("");
+  const { backdrop, done, close } = stickerDialog(`<h2>${t("移动到分组")}</h2><p>${t(
+    "选择一个分组，表情会立刻移动过去。",
+  )}</p><div class="sticker-target-list">${
+    choices || `<small>${t("还没有其他分组，先在管理模式下新建一个。")}</small>`
+  }</div><div class="close-dialog-actions"><button class="outline" data-cancel>${t("取消")}</button></div>`);
+  let picked: string | null = null;
+  for (const button of backdrop.querySelectorAll<HTMLButtonElement>("button[data-group]")) {
+    button.addEventListener("click", () => {
+      picked = button.dataset.group ?? null;
+      close();
+    });
+  }
+  backdrop.querySelector<HTMLButtonElement>("[data-cancel]")?.addEventListener("click", close);
+  return done.then(() => picked);
+}
+
+async function askStickerMove(name: string): Promise<void> {
+  const current = stickerGroupCache.get(name) ?? "favorites";
+  const target = await askStickerTarget(current);
+  if (target) await moveSticker(name, target);
+}
+
+/// Deleting a custom group sends its stickers back to favorites, which is worth
+/// one confirmation; the built-in favorites group never reaches this dialog.
+async function confirmRemoveStickerGroup(): Promise<boolean> {
+  if (lockState.locked) return false;
+  const label = stickerGroups.find((group) => group.id === stickerGroup)?.name ?? "";
+  const { backdrop, done, close } = stickerDialog(`<h2>${t("删除分组")}</h2><p>${t(
+    "删除「{name}」后，组内表情会回到「我的收藏」，表情本身不会被删除。",
+    { name: label },
+  )}</p><div class="close-dialog-actions"><button class="outline" data-cancel>${t(
+    "取消",
+  )}</button><button class="outline sticker-danger" data-confirm>${t("删除分组")}</button></div>`);
+  let confirmed = false;
+  backdrop.querySelector<HTMLButtonElement>("[data-confirm]")?.addEventListener("click", () => {
+    confirmed = true;
+    close();
+  });
+  backdrop.querySelector<HTMLButtonElement>("[data-cancel]")?.addEventListener("click", close);
+  await done;
+  return confirmed;
+}
+
 function askStickerGroupName(): Promise<string | null> {
   if (lockState.locked) return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -1547,6 +1643,7 @@ async function removeStickerGroup(): Promise<void> {
     refreshStickerPanels();
     return;
   }
+  if (!(await confirmRemoveStickerGroup())) return;
   const removed = stickerGroup;
   try {
     await invoke("v1_remove_sticker_group", { groupId: removed });
@@ -6275,6 +6372,47 @@ app.addEventListener("conversations-changed", () => {
   void refreshConversations();
   // A synced announcement updates silently; refresh the open group's notice.
   if (groupChat.groupId) void groupChat.loadNotice();
+});
+/// Right-click is the fastest way to file or drop one sticker without leaving
+/// the picker in an edit mode.
+app.addEventListener("contextmenu", (event) => {
+  const cell = (event.target as HTMLElement | null)?.closest?.(".sticker") as HTMLElement | null;
+  const name = cell?.dataset.name;
+  if (!cell || !name) return;
+  const current = stickerGroupCache.get(name) ?? "favorites";
+  const items: ContextItem[] = [
+    { label: t("发送此表情"), run: () => void sendSticker(name) },
+    {
+      label: t("移动到分组…"),
+      disabled: stickerGroups.length < 2,
+      run: () => void askStickerMove(name),
+    },
+  ];
+  if (current !== "favorites")
+    items.push({ label: t("移回我的收藏"), run: () => void moveSticker(name, "favorites") });
+  items.push({ label: t("删除此表情"), danger: true, run: () => void removeSticker(name) });
+  showContextMenu(event, items);
+});
+/// Stickers added from a message are written by the backend, so the picker's
+/// listing cache is stale: re-read it or the panel keeps claiming "no stickers"
+/// after the collection was emptied.
+app.addEventListener("stickers-changed", (event) => {
+  const added = (event as CustomEvent<{ name?: string } | undefined>).detail?.name;
+  stickersLoaded = false;
+  stickerGroupCache.clear();
+  emojiNotice = "";
+  void (async () => {
+    // Saving from a message while a custom group is open joins that group,
+    // matching the "添加…" button instead of silently landing in favorites.
+    if (added && stickerGroup !== "favorites" && isTauri())
+      await invoke("v1_set_sticker_group", { name: added, groupId: stickerGroup }).catch(
+        () => undefined,
+      );
+    for (const panel of app.querySelectorAll<HTMLElement>(".emoji-panel")) {
+      if (!panel.hidden) await loadStickers(panel);
+    }
+    if (app.querySelector("#workspace-stickers")) void loadWorkspaceStickers();
+  })();
 });
 window.setInterval(() => {
   if (page === "contacts" || page === "messages" || direct.peer) void refreshPresence();
