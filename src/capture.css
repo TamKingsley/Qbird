@@ -1,3 +1,12 @@
+@import "./theme.css";
+
+/*
+ * Colours that stay literal on purpose: the #111 backdrop, the black scrim, the
+ * white contrast ring around the selection and the --text-derived translucent
+ * shadows. They must read correctly over an arbitrary screenshot, so they are
+ * independent of the app theme. Everything else comes from theme.css.
+ */
+
 * {
   box-sizing: border-box;
 }
@@ -6,10 +15,14 @@ body {
   margin: 0;
   height: 100%;
   overflow: hidden;
+  /* Functional, not themed: the overlay sits on top of an arbitrary screenshot,
+     so the backdrop stays dark regardless of the app theme. */
   background: #111;
   cursor: crosshair;
   user-select: none;
+  font-family: var(--font-ui);
 }
+
 img.shot {
   position: fixed;
   inset: 0;
@@ -17,38 +30,108 @@ img.shot {
   height: 100%;
   object-fit: fill;
   pointer-events: none;
+  z-index: 0;
 }
+
+/* Annotation canvas is drawn in physical pixels and scaled down to the viewport,
+ * so strokes stay crisp on high-DPI screens. It sits *below* the dim layer so
+ * anything drawn outside the selection is dimmed just like the screenshot. */
+canvas.annotation-layer {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* PixPin-style reverse mask: the whole screen starts dimmed; the selection or
+ * the hovered window keeps its area bright by punching a hole. The hole is made
+ * with a huge box-shadow on the hole element, so the scrim is hidden whenever a
+ * hole exists — otherwise the outside would be dimmed twice. */
+.scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.42);
+  pointer-events: none;
+  z-index: 2;
+}
+.scrim.has-hole {
+  display: none;
+}
+
 .selection {
   position: absolute;
-  border: 1px solid #fff;
-  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45);
+  z-index: 3;
+  border: 1px solid var(--accent-soft);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.75),
+    0 0 0 100vmax rgba(0, 0, 0, 0.42);
   cursor: move;
   display: none;
 }
 .selection.visible {
   display: block;
 }
+/* While an annotation tool is active the region stays bright, but the handles
+ * and the size chip get out of the way so they cannot block drawing. */
+.selection.annotating {
+  cursor: crosshair;
+}
+.selection.annotating .handle,
+.selection.annotating .size {
+  display: none;
+}
+
+.window-hover {
+  position: absolute;
+  z-index: 3;
+  display: none;
+  border: 2px solid var(--accent-soft);
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.42);
+  pointer-events: none;
+}
+.window-hover.visible {
+  display: block;
+}
+.window-hover .window-title {
+  position: absolute;
+  left: 0;
+  top: -24px;
+  max-width: 60vw;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .selection .size {
   position: absolute;
   left: 0;
   top: -26px;
   padding: 2px 8px;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.7);
-  color: #fff;
-  font:
-    12px/1.6 system-ui,
-    "Microsoft YaHei",
-    sans-serif;
+  border-radius: var(--r-sm);
+  background: var(--text);
+  color: var(--surface);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  line-height: 1.6;
   white-space: nowrap;
 }
+
 .handle {
   position: absolute;
   width: 10px;
   height: 10px;
-  border: 1px solid #7a5b3f;
+  border: 1px solid var(--accent);
   border-radius: 2px;
-  background: #fff;
+  background: var(--surface);
 }
 .handle[data-dir="nw"] {
   left: -5px;
@@ -90,56 +173,248 @@ img.shot {
   top: calc(50% - 5px);
   cursor: ew-resize;
 }
+
 .loading {
   position: fixed;
   inset: 0;
+  z-index: 30;
   display: grid;
   place-items: center;
-  background: rgba(10, 8, 6, 0.65);
-  color: #fff;
-  font:
-    14px system-ui,
-    "Microsoft YaHei",
-    sans-serif;
+  background: rgba(63, 53, 47, 0.72);
+  color: var(--surface);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
 }
+
+/* --- Toolbar ------------------------------------------------------------ */
+
 .toolbar {
+  /* Positioned in JS (left/top) so it can be dragged and remembered; see
+     placeToolbar in capture.ts. */
   position: fixed;
-  left: 50%;
-  bottom: 28px;
-  transform: translateX(-50%);
+  z-index: 20;
+  left: 0;
+  top: 0;
   display: flex;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px;
   align-items: center;
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: rgba(32, 26, 21, 0.92);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+  max-width: calc(100vw - 24px);
+  padding: 7px 10px 7px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: 0 12px 30px rgba(63, 53, 47, 0.18);
 }
-.toolbar .hint {
-  font:
-    12px system-ui,
-    "Microsoft YaHei",
-    sans-serif;
-  color: #d8cbbd;
-  margin-right: 6px;
+
+.toolbar-grip {
+  flex: none;
+  width: 10px;
+  height: 18px;
+  border-radius: 3px;
+  cursor: grab;
+  touch-action: none;
+  background-image: repeating-linear-gradient(
+    0deg,
+    var(--text-3) 0 1.5px,
+    transparent 1.5px 6px
+  );
 }
+.toolbar-grip:hover {
+  background-color: var(--surface-hover);
+}
+.toolbar-grip:active {
+  cursor: grabbing;
+}
+
+.toolbar .tool-group {
+  display: flex;
+  gap: 2px;
+  padding-right: 6px;
+  border-right: 1px solid var(--line);
+}
+.toolbar .tool-group:last-of-type {
+  border-right: none;
+}
+
 .toolbar button {
-  border: 1px solid #6c5a4b;
-  border-radius: 8px;
-  padding: 7px 14px;
-  background: transparent;
-  color: #f4ece3;
-  font:
-    13px system-ui,
-    "Microsoft YaHei",
-    sans-serif;
+  border: 1px solid var(--line-input);
+  border-radius: var(--r-sm);
+  padding: 6px 12px;
+  background: var(--surface-warm);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
   cursor: pointer;
 }
-.toolbar button.primary {
-  background: #a35d42;
-  border-color: #a35d42;
-  color: #fff;
+.toolbar button:hover:not(:disabled) {
+  background: var(--surface-hover);
 }
-.toolbar button:hover {
-  filter: brightness(1.1);
+.toolbar button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* Icon-only tool buttons stay square so the row reads as one group. */
+.toolbar button.tool {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--text-2);
+}
+.toolbar button.tool.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Icons come from ui_icons.ts (24-grid, 1.6 stroke) so the capture toolbar
+ * matches the composer toolbar instead of introducing emoji or glyphs. */
+.toolbar .tool-icon {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+.toolbar .eyedropper .tool-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.toolbar button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.toolbar button.primary:hover {
+  background: var(--accent-soft);
+}
+
+.toolbar .properties {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+}
+.toolbar .properties:empty {
+  display: none;
+}
+
+.toolbar .prop-label {
+  font-family: var(--font-ui);
+  font-size: var(--fs-mini);
+  color: var(--text-3);
+}
+.toolbar .prop-toggle {
+  padding: 4px 8px;
+  font-size: var(--fs-mini);
+}
+.toolbar .prop-toggle.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.toolbar .swatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid var(--line-input);
+}
+.toolbar .swatch.on {
+  border-color: var(--surface);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* Native colour input, drawn as one more round swatch in the palette row. */
+.toolbar .colour-input {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--line-input);
+  border-radius: 50%;
+  overflow: hidden;
+  cursor: pointer;
+}
+.toolbar .colour-input input[type="color"] {
+  width: 200%;
+  height: 200%;
+  margin: -25%;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.toolbar .colour-input input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+.toolbar .colour-input input[type="color"]::-webkit-color-swatch {
+  border: none;
+  border-radius: 50%;
+}
+.toolbar .eyedropper {
+  padding: 4px 6px;
+  font-size: var(--fs-mini);
+  line-height: 1;
+}
+
+/* Eyedropper mode: the whole overlay turns into a colour probe and a hint bar
+ * explains the next click, since nothing else on screen changes. */
+body.picking-colour,
+body.picking-colour * {
+  cursor: crosshair !important;
+}
+.picking-colour-hint {
+  position: fixed;
+  z-index: 40;
+  left: 50%;
+  top: 16px;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--surface);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  pointer-events: none;
+}
+.toolbar input[type="range"] {
+  width: 70px;
+  accent-color: var(--accent);
+}
+.toolbar input[type="number"] {
+  width: 52px;
+  padding: 3px 5px;
+  border: 1px solid var(--line-input);
+  border-radius: var(--r-sm);
+  background: var(--surface-warm);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-mini);
+}
+.toolbar select {
+  padding: 4px 6px;
+  border: 1px solid var(--line-input);
+  border-radius: var(--r-sm);
+  background: var(--surface-warm);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-mini);
+}
+
+/* Inline text box for the text tool. The colour comes from the tool settings,
+ * so only the frame and backdrop are themed. */
+input.text-tool-input {
+  position: fixed;
+  z-index: 25;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-sm);
+  background: rgba(32, 26, 21, 0.88);
+  padding: 2px 6px;
+  outline: none;
+  min-width: 120px;
+  font-family: var(--font-ui);
 }

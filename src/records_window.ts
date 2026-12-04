@@ -8,6 +8,7 @@ import {
   historyDateRange,
   normalizeConversation,
   recordsListState,
+  resolveRecordsPeerName,
   todayValue,
 } from "./records_window_state";
 
@@ -24,7 +25,7 @@ type RecRow = {
   isFile: boolean;
 };
 
-type Contact = { fingerprint: string; nickname: string; username: string | null };
+type Contact = { fingerprint: string; display_name: string; remark: string | null; username: string | null };
 type GroupSummary = { id: string; name: string };
 type HistoryHit = {
   id: string;
@@ -108,13 +109,17 @@ async function resolveTitle(): Promise<void> {
     }
     if (kind === "direct") {
       const contacts = await invoke<Contact[]>("v1_list_contacts");
-      const hit = contacts.find((c) => c.fingerprint === peerId);
-      title = `${t("与「")}${hit ? hit.nickname : peerId.slice(0, 8)}${t("」的聊天记录")}`;
+      const name = resolveRecordsPeerName("direct", peerId, contacts, []);
+      title = name
+        ? `${t("与「")}${name}${t("」的聊天记录")}`
+        : t("聊天记录");
       return;
     }
     const groups = await invoke<GroupSummary[]>("v1_list_groups");
-    const hit = groups.find((g) => g.id === peerId);
-    title = `${t("与「")}${hit ? hit.name : peerId.slice(0, 8)}${t("」的聊天记录")}`;
+    const name = resolveRecordsPeerName("group", peerId, [], groups);
+    title = name
+      ? `${t("与「")}${name}${t("」的聊天记录")}`
+      : t("聊天记录");
   } catch {
     title = t("聊天记录");
   }
