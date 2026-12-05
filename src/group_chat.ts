@@ -2003,6 +2003,13 @@ export class GroupChat {
     }
   }
 
+  /// Open a group file with the system default application.
+  async openFileById(messageId: string): Promise<void> {
+    const message = this.messages.find((item) => item.id === messageId);
+    if (!message) return;
+    await this.openWithSystem(message);
+  }
+
   private openWithSystem(message: GroupMessage): Promise<void> {
     return this.openSystemById(message.id);
   }
@@ -2380,13 +2387,29 @@ export class GroupChat {
           card.append(meta);
         }
         if (message.file_status === 'completed') {
-          const preview = document.createElement('button');
-          preview.className = 'linkish'; preview.textContent = t('预览');
-          preview.dataset.action = 'group-preview-file'; preview.dataset.id = message.id;
+          if (this.isImageMessage(message)) {
+            const preview = document.createElement('button');
+            preview.className = 'linkish'; preview.textContent = t('预览');
+            preview.dataset.action = 'group-preview-file'; preview.dataset.id = message.id;
+            card.append(preview);
+          } else {
+            const open = document.createElement('button');
+            open.className = 'linkish'; open.textContent = t('打开文件');
+            open.dataset.action = 'group-open-file'; open.dataset.id = message.id;
+            card.append(open);
+          }
           const reveal = document.createElement('button');
-          reveal.className = 'linkish'; reveal.textContent = t('打开所在目录');
+          reveal.className = 'linkish'; reveal.textContent = t('打开文件夹');
           reveal.dataset.action = 'group-reveal-file'; reveal.dataset.id = message.id;
-          card.append(preview, reveal);
+          card.append(reveal);
+          if (!incoming) {
+            const receipt = document.createElement('div');
+            receipt.className = 'file-receipt';
+            const label = document.createElement('span');
+            label.textContent = t('对方已接收文件');
+            receipt.append(label);
+            column.append(receipt);
+          }
         } else if (message.file_status === 'transferring' || message.file_status === 'paused') {
           const toggle = document.createElement('button'); toggle.className = 'linkish';
           const paused = message.file_status === 'paused'; toggle.textContent = paused ? t('继续') : t('暂停');
