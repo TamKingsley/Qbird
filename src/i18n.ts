@@ -924,6 +924,8 @@ const bySource: Record<string, Entry> = {
   '逐条转发': { zh: '逐条转发', tw: '逐條轉發', en: 'Forward individually' },
   '转发到': { zh: '转发到', tw: '轉發到', en: 'Forward to' },
   '多选消息': { zh: '多选消息', tw: '多選訊息', en: 'Select messages' },
+  '复制失败': { zh: '复制失败', tw: '複製失敗', en: 'Copy failed' },
+  '确定删除选中的消息吗？只删除本机记录。': { zh: '确定删除选中的消息吗？只删除本机记录。', tw: '確定刪除選取的訊息嗎？只刪除本機記錄。', en: 'Delete the selected messages? This only removes them from this device.' },
   '加入多选': { zh: '加入多选', tw: '加入多選', en: 'Add to selection' },
   '转发自': { zh: '转发自', tw: '轉發自', en: 'Forwarded from' },
   '文件尚未接收完成或已被移动': { zh: '文件尚未接收完成或已被移动', tw: '檔案尚未接收完成或已被移動', en: 'File not received or moved' },

@@ -9,14 +9,20 @@ const appState = readFileSync(new URL("../src-tauri/src/app_state.rs", import.me
 const lib = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
 const i18n = readFileSync(new URL("../src/i18n.ts", import.meta.url), "utf8");
 
-test("multi-select entry is available in both chat menus", () => {
+test("multi-select shows a circle per row and toggles on row click", () => {
   for (const [name, src] of [
     ["direct", direct],
     ["group", group],
   ]) {
-    assert.ok(src.includes("t('多选消息')"), `${name} must offer the multi-select action`);
-    assert.ok(src.includes("t('加入多选')"), `${name} must offer the add-to-selection action`);
-    assert.ok(src.includes("this.forward.toggle("), `${name} must toggle selection`);
+    // Quote style differs per file: Prettier owns direct_chat.ts.
+    assert.match(src, /t\(['"]多选消息['"]\)/, `${name} must offer the multi-select action`);
+    assert.ok(src.includes("this.forward.begin("), `${name} must enter selection mode`);
+    assert.ok(src.includes("select-circle"), `${name} must render a circle per row`);
+    assert.ok(
+      src.includes('classList.add("selecting")') || src.includes("classList.add('selecting')"),
+      `${name} must mark rows while selecting`,
+    );
+    assert.ok(src.includes("this.forward.isSelected("), `${name} must reflect the selection`);
   }
 });
 
@@ -51,7 +57,7 @@ test("both chats re-queue attachments through the existing file commands", () =>
   ]) {
     assert.ok(src.includes("v1_queue_direct_file"), `${name} must forward direct files`);
     assert.ok(src.includes("v1_queue_group_file"), `${name} must forward group files`);
-    assert.ok(src.includes("this.forward.clear()"), `${name} must clear selection on close`);
+    assert.ok(src.includes("this.forward.reset()"), `${name} must clear selection on close`);
   }
 });
 
