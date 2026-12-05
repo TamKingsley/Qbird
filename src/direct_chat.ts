@@ -7,7 +7,7 @@ import { workspace, type LoadedTab } from "./workspace";
 import { linkifiedText } from "./linkify";
 import { recallItems, showContextMenu } from "./context_menu";
 import { ForwardFlow, type ForwardItem, type ForwardTarget } from "./forward_flow";
-import { isForwardCard, openForwardDetail } from "./merged_forward";
+import { isForwardCard, openForwardDetail, sendMergedForward } from "./merged_forward";
 import { t, trError } from "./i18n";
 import { formatStamp } from "./chat_prefs";
 import { loadUntilFound } from "./search_navigation";
@@ -139,6 +139,7 @@ export class DirectChat {
       caption: async (target, text) => {
         await invoke("v1_queue_direct", { peer: target.id, body: text });
       },
+      merged: (items, target) => sendMergedForward(items, target),
       repaint: () => this.paint("preserve"),
       notify: (message) => workspace.notify(message),
       refresh: async () => {

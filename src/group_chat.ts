@@ -5,7 +5,7 @@ import { showImage } from './image_viewer';
 import { base64ToBytes } from './plugin_view';
 import { recallItems, showContextMenu, type ContextItem } from './context_menu';
 import { ForwardFlow, type ForwardItem, type ForwardTarget } from './forward_flow';
-import { isForwardCard, openForwardDetail } from './merged_forward';
+import { isForwardCard, openForwardDetail, sendMergedForward } from './merged_forward';
 import { workspace, type LoadedTab } from './workspace';
 import { linkifiedText } from './linkify';
 import { t, trError } from './i18n';
@@ -174,6 +174,7 @@ export class GroupChat {
       caption: async (target, text) => {
         await invoke('v1_queue_group', { groupId: target.id, body: text, replyTo: null, mentions: [] });
       },
+      merged: (items, target) => sendMergedForward(items, target),
       repaint: () => this.paint('preserve'),
       notify: (message) => this.notify(message),
       refresh: async () => { await this.load(false, true); },
