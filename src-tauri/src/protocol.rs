@@ -11,6 +11,29 @@ pub const MAX_MIXED_PARTS: usize = MAX_MIXED_IMAGES * 2 + 1;
 pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_FILE_NAME: usize = 200;
 
+/// One entry inside a merged-forward bundle. Attachments travel as separate
+/// file offers linked by `bundle_id`, so only metadata is carried here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardEntry {
+    pub sender_name: String,
+    pub created_at: i64,
+    pub body: String,
+    pub kind: String,
+    pub file_name: Option<String>,
+}
+
+/// A chat-log card: the receiver stores one message plus these entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardBundle {
+    pub title: String,
+    pub entries: Vec<ForwardEntry>,
+}
+
+pub const MAX_FORWARD_ENTRIES: usize = 50;
+pub const MAX_FORWARD_WIRE: usize = 200_000;
+
 /// One ordered text/image part in a mixed message bubble.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -37,6 +60,16 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")] reply_preview: Option<String>,
     },
     Ack { id: String },
+    /// A merged-forward chat-log card in a direct conversation.
+    ForwardDirect {
+        id: String, bundle_id: String, title: String, entries: Vec<ForwardEntry>,
+        body: String, created_at: i64, logical: i64,
+    },
+    /// A merged-forward chat-log card in a group conversation.
+    ForwardGroup {
+        id: String, bundle_id: String, group_id: String, name: String, owner: String, members: Vec<String>,
+        title: String, entries: Vec<ForwardEntry>, body: String, created_at: i64, logical: i64,
+    },
     /// Metadata only; the bytes follow as raw chunk frames after an accepted offer.
     /// `batch_id`/`caption` group several images into one bubble with optional text.
     FileOffer {
@@ -245,6 +278,19 @@ fn is_image_name(name: &str) -> bool {
         "avif" | "bmp" | "gif" | "heic" | "heif" | "jpeg" | "jpg" | "png" | "tif" | "tiff" | "webp"))
 }
 
+fn valid_forward(title: &str, entries: &[ForwardEntry], body: &str, logical: i64, payload: &Payload) -> bool {
+    !title.is_empty() && title.chars().count() <= 128
+        && !entries.is_empty() && entries.len() <= MAX_FORWARD_ENTRIES
+        && entries.iter().all(|entry| {
+            !entry.sender_name.is_empty() && entry.sender_name.chars().count() <= 128
+                && entry.created_at > 0 && !entry.body.is_empty() && entry.body.len() <= MAX_BODY
+                && matches!(entry.kind.as_str(), "text" | "file")
+                && entry.file_name.as_ref().is_none_or(|name| valid_file_name(name))
+        })
+        && !body.is_empty() && body.len() <= MAX_BODY && logical > 0
+        && serde_json::to_vec(payload).is_ok_and(|bytes| bytes.len() <= MAX_FORWARD_WIRE)
+}
+
 fn valid_batch(batch_id: Option<&str>, caption: Option<&str>) -> bool {
     let batch_ok = match batch_id {
         None => true,
@@ -302,6 +348,11 @@ fn validate(payload: &Payload) -> io::Result<()> {
             if valid_id(id) && !body.is_empty() && body.len() <= MAX_BODY && *logical > 0
                 && valid_quote(reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref()) => Ok(()),
         Payload::Ack { id } if valid_id(id) => Ok(()),
+        Payload::ForwardDirect { id, bundle_id, title, entries, body, logical, .. }
+            if valid_id(id) && valid_id(bundle_id) && valid_forward(title, entries, body, *logical, payload) => Ok(()),
+        Payload::ForwardGroup { id, bundle_id, group_id, name, owner, members, title, entries, body, logical, .. }
+            if valid_id(id) && valid_id(bundle_id) && valid_group_id(group_id) && !name.is_empty() && name.len() <= 128
+                && valid_members(owner, members) && valid_forward(title, entries, body, *logical, payload) => Ok(()),
         Payload::FileOffer { id, name, size, sha256, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content, .. }
             if valid_id(id) && valid_file_name(name) && *size > 0 && *size <= MAX_FILE_BYTES && valid_sha256(sha256)
                 && *logical > 0 && valid_batch(batch_id.as_deref(), caption.as_deref())

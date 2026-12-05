@@ -7,6 +7,7 @@ import { workspace, type LoadedTab } from "./workspace";
 import { linkifiedText } from "./linkify";
 import { recallItems, showContextMenu } from "./context_menu";
 import { ForwardFlow, type ForwardItem, type ForwardTarget } from "./forward_flow";
+import { isForwardCard, openForwardDetail } from "./merged_forward";
 import { t, trError } from "./i18n";
 import { formatStamp } from "./chat_prefs";
 import { loadUntilFound } from "./search_navigation";
@@ -1725,6 +1726,24 @@ export class DirectChat {
         }
         column.append(bubble);
         this.ensurePreview(message);
+      } else if (isForwardCard(message.id)) {
+        const body = document.createElement("div");
+        body.className = "message-bubble";
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "forward-card";
+        const title = document.createElement("span");
+        title.className = "forward-card-title";
+        title.textContent = t("聊天记录");
+        const preview = document.createElement("span");
+        preview.className = "forward-card-preview";
+        preview.textContent = message.body;
+        card.append(title, preview);
+        card.addEventListener("click", () => {
+          void openForwardDetail(message.id, message.body);
+        });
+        body.append(card);
+        column.append(body);
       } else {
         const body = document.createElement("div");
         body.className = "message-bubble";

@@ -5,6 +5,7 @@ import { showImage } from './image_viewer';
 import { base64ToBytes } from './plugin_view';
 import { recallItems, showContextMenu, type ContextItem } from './context_menu';
 import { ForwardFlow, type ForwardItem, type ForwardTarget } from './forward_flow';
+import { isForwardCard, openForwardDetail } from './merged_forward';
 import { workspace, type LoadedTab } from './workspace';
 import { linkifiedText } from './linkify';
 import { t, trError } from './i18n';
@@ -2558,6 +2559,19 @@ export class GroupChat {
           toggle.addEventListener('click', (event) => { event.stopPropagation(); void this.toggleTransfer(message.id, paused); });
           card.append(toggle);
         }
+        bubble.append(card);
+      } else if (isForwardCard(message.id)) {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "forward-card";
+        const title = document.createElement("span");
+        title.className = "forward-card-title";
+        title.textContent = t('聊天记录');
+        const preview = document.createElement("span");
+        preview.className = "forward-card-preview";
+        preview.textContent = message.body;
+        card.append(title, preview);
+        card.addEventListener('click', () => { void openForwardDetail(message.id, message.body); });
         bubble.append(card);
       } else {
         const body = document.createElement("div");

@@ -15,6 +15,7 @@ import { groupedMessage, messageAvatar, invalidatePeerAvatar } from './message_a
 import { composerTools, toolIcon } from './ui_icons';
 import { caretTextBefore, editorText } from './mixed_content';
 import { showClosePrompt } from './close_prompt';
+import { refreshForwardCards } from './merged_forward';
 import { cropAvatarInteractively } from './avatar_crop';
 import { workspace } from './workspace';
 import { linkifiedText } from './linkify';
@@ -6377,6 +6378,7 @@ window.setInterval(() => {
   void checkIdleLock();
 }, 15_000);
 app.addEventListener("conversations-changed", () => {
+  void refreshForwardCards();
   void refreshConversations();
   // A synced announcement updates silently; refresh the open group's notice.
   if (groupChat.groupId) void groupChat.loadNotice();
@@ -6494,6 +6496,7 @@ if (isTauri()) {
       void groupChat.refreshOffers();
     }
   }, 3000);
+  void refreshForwardCards();
   void refreshNoticeState();
   void refreshPrivacyState();
   void refreshContactRequests();

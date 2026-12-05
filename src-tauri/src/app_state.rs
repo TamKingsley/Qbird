@@ -136,6 +136,59 @@ pub fn v1_queue_direct(state: tauri::State<'_, AppState>, peer: String, body: St
         .map_err(|_| "联系人未确认，或消息为空、过长或无法保存".to_owned())
 }
 
+/// Queue a merged-forward chat-log card in a direct conversation.
+/// The card is a normal text message; entries are stored alongside it and
+/// attached to the wire frame at send time, so queue/retry/ack stay unchanged.
+#[tauri::command]
+pub fn v1_queue_forward_direct(
+    state: tauri::State<'_, AppState>, peer: String, title: String,
+    entries: Vec<crate::protocol::ForwardEntry>,
+) -> Result<crate::storage::DirectMessage, String> {
+    if entries.is_empty() || entries.len() > crate::protocol::MAX_FORWARD_ENTRIES {
+        return Err("转发的消息数量无效".to_owned());
+    }
+    let created_at = unix_now()?;
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    let message = store.queue_direct(&state.identity.fingerprint(), &peer, &title, created_at)
+        .map_err(|_| "联系人未确认，或消息无法保存".to_owned())?;
+    store.store_forward_entries(&message.id, &entries)
+        .map_err(|_| "无法保存聊天记录".to_owned())?;
+    Ok(message)
+}
+
+/// Queue a merged-forward chat-log card in a group conversation.
+#[tauri::command]
+pub fn v1_queue_forward_group(
+    state: tauri::State<'_, AppState>, group_id: String, title: String,
+    entries: Vec<crate::protocol::ForwardEntry>,
+) -> Result<crate::storage::GroupMessage, String> {
+    if entries.is_empty() || entries.len() > crate::protocol::MAX_FORWARD_ENTRIES {
+        return Err("转发的消息数量无效".to_owned());
+    }
+    let created_at = unix_now()?;
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    let message = store.queue_group(&state.identity.fingerprint(), &group_id, &title, None, &[], created_at)
+        .map_err(|_| "消息无法保存，或你已不在该群中".to_owned())?;
+    store.store_forward_entries(&message.id, &entries)
+        .map_err(|_| "无法保存聊天记录".to_owned())?;
+    Ok(message)
+}
+
+/// Message ids that carry a merged-forward bundle.
+#[tauri::command]
+pub fn v1_forward_message_ids(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .list_forward_message_ids().map_err(|_| "无法读取聊天记录列表".to_owned())
+}
+
+/// Read the entries behind a chat-log card for the detail dialog.
+#[tauri::command]
+pub fn v1_forward_entries(state: tauri::State<'_, AppState>, message_id: String)
+    -> Result<Vec<crate::protocol::ForwardEntry>, String> {
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .list_forward_entries(&message_id).map_err(|_| "无法读取聊天记录".to_owned())
+}
+
 /// Queue a file picked by the user. Hashing happens off the UI thread; the
 /// source file is referenced in place and re-verified on every attempt.
 #[tauri::command]
