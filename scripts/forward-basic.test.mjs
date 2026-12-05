@@ -8,6 +8,7 @@ const flow = readFileSync(new URL("../src/forward_flow.ts", import.meta.url), "u
 const appState = readFileSync(new URL("../src-tauri/src/app_state.rs", import.meta.url), "utf8");
 const lib = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
 const i18n = readFileSync(new URL("../src/i18n.ts", import.meta.url), "utf8");
+const styles = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
 
 test("multi-select shows a circle per row and toggles on row click", () => {
   for (const [name, src] of [
@@ -73,4 +74,28 @@ test("forward copy exists in the shared dictionary", () => {
   ]) {
     assert.ok(i18n.includes(`'${key}':`), `${key} should be defined in i18n.ts`);
   }
+});
+
+test("the target picker is a two-pane panel with recents and a caption", () => {
+  assert.ok(flow.includes('className = "forward-picker"'), "picker needs its own layout");
+  assert.ok(
+    flow.includes("forward-picker-left") && flow.includes("forward-picker-right"),
+    "picker must split list and preview",
+  );
+  assert.ok(flow.includes("forward-recent"), "recent targets must be offered");
+  assert.ok(flow.includes("qbird.forward.recent"), "recents must persist locally");
+  assert.ok(flow.includes("forward-search"), "the list must be searchable");
+  assert.ok(flow.includes("forward-caption"), "the note field must exist");
+  assert.ok(
+    flow.includes("v1_list_groups") && flow.includes("v1_list_contacts"),
+    "rows must show real names, not ids",
+  );
+});
+
+test("the selection bar uses app buttons instead of native ones", () => {
+  assert.ok(
+    styles.includes(".forward-bar button{border:0;background:transparent"),
+    "bar buttons must not render native chrome",
+  );
+  assert.ok(styles.includes(".forward-bar button.danger"), "delete keeps a danger colour");
 });

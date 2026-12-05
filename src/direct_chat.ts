@@ -135,6 +135,9 @@ export class DirectChat {
       send: (items, target, progress) => this.sendForward(items, target, progress),
       copy: (items) => void this.copyForwardItems(items),
       remove: (ids) => this.deleteLocalMany(ids),
+      caption: async (target, text) => {
+        await invoke("v1_queue_direct", { peer: target.id, body: text });
+      },
       repaint: () => this.paint("preserve"),
       notify: (message) => workspace.notify(message),
       refresh: async () => {

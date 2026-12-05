@@ -170,6 +170,9 @@ export class GroupChat {
       send: (items, target, progress) => this.sendForward(items, target, progress),
       copy: (items) => void this.copyForwardItems(items),
       remove: (ids) => this.deleteLocalMany(ids),
+      caption: async (target, text) => {
+        await invoke('v1_queue_group', { groupId: target.id, body: text, replyTo: null, mentions: [] });
+      },
       repaint: () => this.paint('preserve'),
       notify: (message) => this.notify(message),
       refresh: async () => { await this.load(false, true); },
