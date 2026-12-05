@@ -918,6 +918,8 @@ const bySource: Record<string, Entry> = {
   '收起群信息': { zh: '收起群信息', tw: '收起群資訊', en: 'Collapse group info' },
   '展开群信息': { zh: '展开群信息', tw: '展開群資訊', en: 'Expand group info' },
   '群成员': { zh: '群成员', tw: '群成員', en: 'Members' },
+  '@所有人': { zh: '@所有人', tw: '@所有人', en: '@everyone' },
+  '已提醒全体成员': { zh: '已提醒全体成员', tw: '已提醒全體成員', en: 'Everyone has been mentioned' },
   '搜索成员': { zh: '搜索成员', tw: '搜尋成員', en: 'Search members' },
   '没有匹配的成员': { zh: '没有匹配的成员', tw: '沒有符合的成員', en: 'No matching members' },
   '暂无成员': { zh: '暂无成员', tw: '暫無成員', en: 'No members yet' },

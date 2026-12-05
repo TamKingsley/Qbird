@@ -4869,3 +4869,7 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
 .pending-item button{flex:none;font-size:11px;padding:1px 8px}
 .file-receipt{display:flex;justify-content:center;margin:6px 0 0}
 .file-receipt span{border:1px dashed var(--line);border-radius:999px;padding:3px 12px;font-size:11px;color:var(--text-3);background:var(--surface-warm)}
+.mention-picker .mention-all {
+  border-color: var(--accent);
+  color: var(--accent);
+}
