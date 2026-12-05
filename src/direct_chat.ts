@@ -1383,6 +1383,7 @@ export class DirectChat {
       await invoke("v1_resolve_file_offer", { id, accept, dir: options.dir ?? null });
       this.offers = this.offers.filter((offer) => offer.message_id !== id);
       this.paintOffers();
+      document.dispatchEvent(new CustomEvent("qbird:offer-resolved", { detail: id }));
       const saved = options.dir ? t("，将保存到你选择的文件夹") : "";
       this.status(
         "#direct-file-status",
@@ -1667,6 +1668,7 @@ function fileStatus(message: DirectMessage): string {
   if (status === "completed") return t("已完成");
   if (status === "failed") return message.file_error ?? t("失败");
   if (status === "paused") return message.file_error ?? t("已暂停");
+  if (message.file_error) return message.file_error;
   return t("等待对方");
 }
 
@@ -1779,6 +1781,7 @@ function fileMeta(message: DirectMessage, incoming: boolean): string {
       case "failed":
         return `${incoming ? t("接收中断") : t("发送失败")}${message.file_error ? `：${message.file_error}` : t(" · 重新连接后可续传")}`;
       default:
+        if (message.file_error) return message.file_error;
         return incoming ? t("等待接收") : t("等待对方在线");
     }
   })();

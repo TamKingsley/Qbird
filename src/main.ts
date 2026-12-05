@@ -23,6 +23,7 @@ import { t, trError, getLang, setLang, syncLangToBackend, LANG_LABEL, type Lang 
 import { loadUntilFound } from './search_navigation';
 import { moreMenuHtml } from './more_menu';
 import { isComposerInput } from './emoji_panel';
+import { FileOfferBanner, type PendingOffer } from './file_offer_banner';
 
 type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile";
 const root = document.querySelector<HTMLDivElement>("#app");
@@ -6474,6 +6475,27 @@ if (isTauri()) {
   void listen<{ kind: "direct" | "group" | "invite"; id: string }>("qbird://open-chat", (event) => {
     void openFromNotice(event.payload);
   }).catch(() => undefined);
+  // A pending file offer is reachable even when the user is on another page.
+  document.addEventListener("qbird:open-file-offer", (event) => {
+    const offer = (event as CustomEvent<PendingOffer>).detail;
+    if (!offer) return;
+    if (offer.group_id) void openFromNotice({ kind: "group", id: offer.group_id });
+    else void openFromNotice({ kind: "direct", id: offer.peer });
+  });
+  const offerBanner = new FileOfferBanner();
+  offerBanner.start();
+  // Group chat has no message poll; refresh its offer cards alongside the banner
+  // so a deferred file shows up without having to leave and reopen the group.
+  window.setInterval(() => {
+    if (page === "messages" && groupChat.groupId && !document.hidden) {
+      void groupChat.refreshOffers();
+    }
+  }, 3000);
+  // A resolved offer is removed from the global banner immediately.
+  document.addEventListener("qbird:offer-resolved", (event) => {
+    const id = (event as CustomEvent<string>).detail;
+    if (id) offerBanner.remove(id);
+  });
   void refreshNoticeState();
   void refreshPrivacyState();
   void refreshContactRequests();

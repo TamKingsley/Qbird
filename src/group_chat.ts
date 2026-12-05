@@ -473,6 +473,10 @@ export class GroupChat {
   }
 
   /// Group files waiting for a local yes/no after the sender's offer was deferred.
+  async refreshOffers(): Promise<void> {
+    await this.loadOffers();
+  }
+
   private async loadOffers(): Promise<void> {
     if (!isTauri() || !this.groupId) return;
     const groupId = this.groupId,
@@ -544,6 +548,7 @@ export class GroupChat {
       await invoke("v1_resolve_file_offer", { id, accept, dir: options.dir ?? null });
       this.offers = this.offers.filter((offer) => offer.message_id !== id);
       this.paintOffers();
+      document.dispatchEvent(new CustomEvent("qbird:offer-resolved", { detail: id }));
       this.status(
         "#group-file-status",
         accept ? t("已接受，等待对方重新发送") : t("已拒绝该群文件"),
@@ -784,7 +789,7 @@ export class GroupChat {
     const done = message.file_transferred ?? 0;
     if (message.file_status === 'completed') return t('已完成');
     if (message.file_status === 'failed') return message.file_error ?? t('传输失败');
-    if (message.file_status === 'paused') return t('已暂停');
+    if (message.file_status === 'paused') return message.file_error ?? t('已暂停');
     if (message.file_status === 'transferring') {
       const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
       const bits = speed > 0 ? ` · ${formatSpeed(speed)}` : '';
@@ -792,6 +797,9 @@ export class GroupChat {
       const etaText = eta >= 60 ? ` · ${t('剩余 {minutes} 分钟', { minutes: Math.ceil(eta / 60) })}` : eta > 0 ? ` · ${t('剩余 {seconds} 秒', { seconds: Math.ceil(eta) })}` : '';
       return `${t('传输中')}${percent}%${bits}${etaText}`;
     }
+    // A pending transfer with an error is waiting on the recipient's yes/no,
+    // not stuck in an unexplained "waiting to transfer" state.
+    if (message.file_error) return message.file_error;
     return t("等待传输");
   }
 

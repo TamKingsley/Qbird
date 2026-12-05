@@ -1389,7 +1389,8 @@ impl Store {
             "SELECT a.peer, a.address,
                 (SELECT m.id FROM direct_messages m WHERE m.peer = a.peer AND m.sender != a.peer AND m.status = 'pending'
                  AND NOT EXISTS(SELECT 1 FROM file_transfers f WHERE f.message_id = m.id AND f.status = 'paused')
-                 ORDER BY m.logical, m.sender, m.id LIMIT 1) AS message_id
+                 ORDER BY CASE WHEN EXISTS(SELECT 1 FROM file_transfers f WHERE f.message_id = m.id AND f.error = '等待对方确认接收') THEN 1 ELSE 0 END,
+                          m.logical, m.sender, m.id LIMIT 1) AS message_id
              FROM contact_addresses a JOIN contacts c ON c.fingerprint = a.peer
              WHERE c.trust_state = 'verified' AND (?1 IS NULL OR a.peer > ?1)
              AND EXISTS(SELECT 1 FROM direct_messages m WHERE m.peer = a.peer AND m.sender != a.peer AND m.status = 'pending'
@@ -2189,6 +2190,19 @@ impl Store {
             "SELECT message_id, peer, name, total, created_at, status, group_id FROM file_offer_requests
              WHERE group_id = ?1 AND status = 'pending' ORDER BY created_at DESC LIMIT 50")?;
         let rows = statement.query_map([group_id], |row| Ok(FileOfferRequest {
+            message_id: row.get(0)?, peer: row.get(1)?, name: row.get(2)?, total: row.get(3)?,
+            created_at: row.get(4)?, status: row.get(5)?, group_id: row.get(6)?,
+        }))?;
+        rows.collect()
+    }
+
+    /// All pending file offers across direct and group conversations, newest first.
+    /// Used by the global banner so a deferred offer cannot be missed.
+    pub fn list_pending_file_offers(&self) -> Result<Vec<FileOfferRequest>> {
+        let mut statement = self.connection.prepare(
+            "SELECT message_id, peer, name, total, created_at, status, group_id FROM file_offer_requests
+             WHERE status = 'pending' ORDER BY created_at DESC LIMIT 50")?;
+        let rows = statement.query_map([], |row| Ok(FileOfferRequest {
             message_id: row.get(0)?, peer: row.get(1)?, name: row.get(2)?, total: row.get(3)?,
             created_at: row.get(4)?, status: row.get(5)?, group_id: row.get(6)?,
         }))?;
@@ -3800,7 +3814,9 @@ impl Store {
              JOIN contacts c ON c.fingerprint = o.member AND c.trust_state = 'verified'
              WHERE o.status = 'pending' AND (?1 IS NULL OR o.member > ?1)
              AND NOT EXISTS(SELECT 1 FROM group_file_transfers f WHERE f.message_id = o.message_id AND f.status = 'paused')
-             ORDER BY o.member, o.message_id LIMIT 1", [after],
+             ORDER BY o.member,
+                      CASE WHEN EXISTS(SELECT 1 FROM group_file_transfers f WHERE f.message_id = o.message_id AND f.error = '等待对方确认接收') THEN 1 ELSE 0 END,
+                      o.message_id LIMIT 1", [after],
             |row| Ok(GroupDelivery { member: row.get(0)?, address: row.get(1)?, message_id: row.get(2)? }),
         ).optional()
     }
@@ -5780,6 +5796,40 @@ mod tests {
         assert!(store.ack_direct(&b, &first.id).unwrap());
         assert_eq!(store.next_pending_delivery(None).unwrap().unwrap().id, second.id);
         assert!(store.next_pending_delivery(Some("invalid")).is_err());
+    }
+
+    #[test]
+    fn deferred_file_does_not_block_later_messages() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let bob = "b".repeat(64);
+        store.add_candidate(&bob, "Bob").unwrap();
+        store.confirm_candidate(&bob).unwrap();
+        store.set_contact_address(&bob, "127.0.0.1:7101").unwrap();
+        let path = std::env::temp_dir().join(format!("qbird-defer-{}-{}.txt", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&path, b"hello").unwrap();
+        let hash = crate::files::sha256_file(&path).unwrap();
+
+        // Older file is waiting on the recipient's confirmation; a newer text
+        // message must still be picked up by the retry worker.
+        let file = store.queue_direct_file(&me, &bob, "waiting.txt", 5, &hash, &path, 1).unwrap();
+        store.pause_file_transfer(&file.id, "等待对方确认接收", 2).unwrap();
+        let text = store.queue_direct(&me, &bob, "sent after the file", 3).unwrap();
+        assert_eq!(store.next_pending_delivery(None).unwrap().unwrap().id, text.id,
+            "a deferred file must not head-of-line block later messages");
+
+        // Same rule for group outbox: the deferred file must sort after the text.
+        let (group_id, carol, _) = group_with_two_members(&store, &me);
+        store.set_contact_address(&carol, "127.0.0.1:7102").unwrap();
+        let group_file = store.queue_group_file(&me, &group_id, "waiting.txt", 5, &hash, &path, 4).unwrap();
+        store.pause_group_file_transfer(&group_file.id, "等待对方确认接收", 5).unwrap();
+        let group_text = store.queue_group(&me, &group_id, "sent after the group file", None, &[], 6).unwrap();
+        let delivery = store.next_pending_group_delivery(None).unwrap().unwrap();
+        assert_eq!(delivery.message_id, group_text.id,
+            "a deferred group file must not head-of-line block later messages");
+
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

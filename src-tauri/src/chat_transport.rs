@@ -403,9 +403,16 @@ fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate
                 Some("accepted") => {}
                 Some("rejected") => { drop(store); let _ = reject(stream, gate, &id, "declined"); return Err(invalid("declined").into()); }
                 _ => {
+                    // The sender re-offers on every retry. Notify only on the first
+                    // deferral so the recipient gets one alert instead of a flood.
+                    let first = store.file_offer_status(&id)?.is_none();
                     store.record_file_offer_request(peer, &id, &name, size, created_at, None)?;
                     drop(store);
                     let _ = reject(stream, gate, &id, "defer");
+                    if first {
+                        crate::notice::incoming("direct", peer,
+                            crate::notice::preview(&format!("📎 {}", name)));
+                    }
                     return Err(invalid("waiting for local confirmation").into());
                 }
             }
@@ -558,9 +565,15 @@ fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>
                 Some("accepted") => {}
                 Some("rejected") => { drop(store); let _ = reject(stream, gate, &id, "declined"); return Err(invalid("declined").into()); }
                 _ => {
+                    // Only the first deferral alerts the recipient; retries stay silent.
+                    let first = store.file_offer_status(&id)?.is_none();
                     store.record_file_offer_request(peer, &id, &file_name, size, created_at, Some(&group_id))?;
                     drop(store);
                     let _ = reject(stream, gate, &id, "defer");
+                    if first {
+                        crate::notice::incoming("group", &group_id,
+                            crate::notice::preview(&format!("📎 {}", file_name)));
+                    }
                     return Err(invalid("waiting for local confirmation").into());
                 }
             }

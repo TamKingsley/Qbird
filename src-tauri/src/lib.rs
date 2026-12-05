@@ -278,6 +278,7 @@ pub fn run() {
             app_state::v1_set_file_recv_dir,
             app_state::v1_file_offer_requests,
             app_state::v1_group_file_offer_requests,
+            app_state::v1_pending_file_offers,
             app_state::v1_resolve_file_offer,
             app_state::v1_capture_screen,
             app_state::v1_begin_capture,
