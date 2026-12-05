@@ -2565,7 +2565,7 @@ export class GroupChat {
     if (input) {
       // Rebuild inline sticker nodes after a full page re-render so the staged
       // entry never outlives its DOM node ("图片节点已改变" dead-end).
-      if (this.editorSnapshot && this.staged.length)
+      if (this.editorSnapshot)
         setEditorFromSnapshot(input, this.editorSnapshot, this.imageRefs());
       else {
         setEditorText(input, this.drafts.get(this.groupId) ?? "");

@@ -44,3 +44,36 @@ test("no protocol change is needed: mentions remain a list of member fingerprint
   );
   assert.ok(!protocol.includes("mention_all"), "no new wire field should be introduced");
 });
+
+const mixed = readFileSync(new URL("../src/mixed_content.ts", import.meta.url), "utf8");
+const styles = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+
+test("mentions are atomic nodes so backspace removes them as one unit", () => {
+  assert.ok(
+    mixed.includes('MENTION_NODE_ATTR = "data-mention-name"'),
+    "mention nodes need a marker attribute",
+  );
+  assert.ok(
+    mixed.includes('node.setAttribute("contenteditable", "false")'),
+    "mention nodes must be non-editable",
+  );
+  assert.ok(mixed.includes("export function createMentionNode"), "mention node factory must exist");
+});
+
+test("mention snapshots survive a full composer re-render", () => {
+  assert.ok(
+    mixed.includes("function parseSnapshotParts"),
+    "snapshot parser must restore mention nodes",
+  );
+  assert.ok(mixed.includes('part.kind === "mention"'), "snapshot must carry mention parts");
+  assert.ok(
+    groupChat.includes(
+      "if (this.editorSnapshot)\n        setEditorFromSnapshot(input, this.editorSnapshot, this.imageRefs())",
+    ),
+    "composer restore must not depend on staged images",
+  );
+});
+
+test("mention chips have a distinct visual style", () => {
+  assert.ok(styles.includes(".mention-chip"), "mention chips need styling");
+});

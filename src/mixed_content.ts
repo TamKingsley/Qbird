@@ -10,10 +10,19 @@ export type StagedImageRef = {
   preview?: string | null;
 };
 
-type ComposerPart = { kind: "text"; text: string } | { kind: "image"; token: string };
+type TextImagePart = { kind: "text"; text: string } | { kind: "image"; token: string };
+
+type ComposerPart = TextImagePart | { kind: "mention"; name: string };
 
 /** Attribute that marks an atomic image node inside a contenteditable composer. */
 export const IMAGE_NODE_ATTR = "data-img-token";
+
+/** Attribute that marks an atomic @mention node inside a contenteditable composer. */
+export const MENTION_NODE_ATTR = "data-mention-name";
+
+/** Private-use markers wrapping a mention name inside a serialized snapshot. */
+const MENTION_OPEN = "\uE000";
+const MENTION_CLOSE = "\uE001";
 
 /** Insert an image marker where the user's selection currently sits. */
 export function insertImageMarker(
@@ -29,9 +38,9 @@ export function insertImageMarker(
 }
 
 /** Parse text around known image markers without treating ordinary files as content parts. */
-export function parseComposerParts(value: string, images: StagedImageRef[]): ComposerPart[] {
+export function parseComposerParts(value: string, images: StagedImageRef[]): TextImagePart[] {
   const tokens = [...new Set(images.map((image) => image.token).filter(Boolean))];
-  const parts: ComposerPart[] = [];
+  const parts: TextImagePart[] = [];
   let cursor = 0;
   while (cursor < value.length) {
     let foundAt = -1;
@@ -114,6 +123,11 @@ export function editorParts(root: HTMLElement): ComposerPart[] {
       parts.push({ kind: "image", token });
       return;
     }
+    const mention = element.getAttribute(MENTION_NODE_ATTR);
+    if (mention !== null) {
+      parts.push({ kind: "mention", name: mention });
+      return;
+    }
     if (element.tagName === "BR") {
       appendText(parts, "\n");
       return;
@@ -129,8 +143,10 @@ export function editorParts(root: HTMLElement): ComposerPart[] {
 /** Plain text with image nodes omitted — used for drafts and @mention matching. */
 export function editorText(root: HTMLElement): string {
   return editorParts(root)
-    .filter((part): part is { kind: "text"; text: string } => part.kind === "text")
-    .map((part) => part.text)
+    .map((part) => {
+      if (part.kind === "mention") return `@${part.name} `;
+      return part.kind === "text" ? part.text : "";
+    })
     .join("");
 }
 
@@ -143,6 +159,7 @@ export function editorQueueParts(
   const result: MixedQueuePart[] = [];
   for (const part of parts) {
     if (part.kind === "text") result.push({ kind: "text", text: part.text });
+    else if (part.kind === "mention") result.push({ kind: "text", text: `@${part.name} ` });
     else {
       const path = byToken.get(part.token);
       if (path) result.push({ kind: "image", path });
@@ -163,8 +180,33 @@ export function setEditorText(root: HTMLElement, value: string): void {
  */
 export function serializeEditor(root: HTMLElement): string {
   return editorParts(root)
-    .map((part) => (part.kind === "text" ? part.text : part.token))
+    .map((part) => {
+      if (part.kind === "mention") return `${MENTION_OPEN}${part.name}${MENTION_CLOSE}`;
+      return part.kind === "text" ? part.text : part.token;
+    })
     .join("");
+}
+
+/** Parse a snapshot: @mentions first, then image tokens inside the remaining text. */
+function parseSnapshotParts(value: string, images: StagedImageRef[]): ComposerPart[] {
+  const result: ComposerPart[] = [];
+  let cursor = 0;
+  while (cursor < value.length) {
+    const open = value.indexOf(MENTION_OPEN, cursor);
+    if (open < 0) {
+      result.push(...parseComposerParts(value.slice(cursor), images));
+      break;
+    }
+    if (open > cursor) result.push(...parseComposerParts(value.slice(cursor, open), images));
+    const close = value.indexOf(MENTION_CLOSE, open + 1);
+    if (close < 0) {
+      result.push({ kind: "text", text: value.slice(open) });
+      break;
+    }
+    result.push({ kind: "mention", name: value.slice(open + 1, close) });
+    cursor = close + 1;
+  }
+  return result;
 }
 
 /**
@@ -179,9 +221,13 @@ export function setEditorFromSnapshot(
 ): void {
   const byToken = new Map(images.map((image) => [image.token, image]));
   const nodes: (Node | string)[] = [];
-  for (const part of parseComposerParts(snapshot, images)) {
+  for (const part of parseSnapshotParts(snapshot, images)) {
     if (part.kind === "text") {
       nodes.push(part.text);
+      continue;
+    }
+    if (part.kind === "mention") {
+      nodes.push(createMentionNode(root.ownerDocument, part.name));
       continue;
     }
     const image = byToken.get(part.token);
@@ -209,7 +255,17 @@ export function caretTextBefore(root: HTMLElement): string {
   return range.toString();
 }
 
-/** Replace the trailing @query with the chosen display name, keeping the caret usable. */
+/** Create an atomic @mention node that backspace removes as one unit. */
+export function createMentionNode(document: Document, name: string): HTMLElement {
+  const node = document.createElement("span");
+  node.className = "mention-chip";
+  node.setAttribute("contenteditable", "false");
+  node.setAttribute(MENTION_NODE_ATTR, name);
+  node.textContent = `@${name}`;
+  return node;
+}
+
+/** Replace the trailing @query with an atomic mention node, keeping the caret usable. */
 export function replaceCaretMention(root: HTMLElement, name: string): void {
   const selection = root.ownerDocument.getSelection();
   if (!selection?.rangeCount || !root.contains(selection.anchorNode)) return;
@@ -223,11 +279,19 @@ export function replaceCaretMention(root: HTMLElement, name: string): void {
   const match = /(^|\s)@[^\s@]*$/.exec(text.slice(0, offset));
   if (!match) return;
   const from = offset - (match[0].length - match[1].length);
-  const trailing = text.slice(offset, offset + 1);
-  const replacement = `@${name}${/\s/.test(trailing) ? "" : " "}`;
-  node.textContent = text.slice(0, from) + replacement + text.slice(offset);
+  const chip = createMentionNode(root.ownerDocument, name);
+  const trailing = text.slice(offset);
+  const space = /\s/.test(trailing.slice(0, 1)) ? "" : " ";
+  const fragment = root.ownerDocument.createDocumentFragment();
+  fragment.append(chip);
+  if (space) fragment.append(root.ownerDocument.createTextNode(space));
+  range.setStart(node, from);
+  range.setEnd(node, offset);
+  range.deleteContents();
+  range.insertNode(fragment);
+  const anchor = space && chip.nextSibling ? chip.nextSibling : chip;
   const caret = root.ownerDocument.createRange();
-  caret.setStart(node, from + replacement.length);
+  caret.setStartAfter(anchor);
   caret.collapse(true);
   selection.removeAllRanges();
   selection.addRange(caret);

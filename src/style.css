@@ -4873,3 +4873,6 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
   border-color: var(--accent);
   color: var(--accent);
 }
+
+/* ── Atomic @mention chip: backspace removes the whole mention ─────────────── */
+.compose-editor .mention-chip{display:inline-block;padding:0 4px;margin:0 1px;border:1px solid var(--accent);border-radius:5px;color:var(--accent);background:var(--surface-sunken);line-height:1.4;user-select:none}
