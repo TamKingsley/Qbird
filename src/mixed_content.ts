@@ -144,7 +144,7 @@ export function editorParts(root: HTMLElement): ComposerPart[] {
 export function editorText(root: HTMLElement): string {
   return editorParts(root)
     .map((part) => {
-      if (part.kind === "mention") return `@${part.name} `;
+      if (part.kind === "mention") return `${mentionLabel(part.name)} `;
       return part.kind === "text" ? part.text : "";
     })
     .join("");
@@ -159,7 +159,8 @@ export function editorQueueParts(
   const result: MixedQueuePart[] = [];
   for (const part of parts) {
     if (part.kind === "text") result.push({ kind: "text", text: part.text });
-    else if (part.kind === "mention") result.push({ kind: "text", text: `@${part.name} ` });
+    else if (part.kind === "mention")
+      result.push({ kind: "text", text: `${mentionLabel(part.name)} ` });
     else {
       const path = byToken.get(part.token);
       if (path) result.push({ kind: "image", path });
@@ -256,12 +257,19 @@ export function caretTextBefore(root: HTMLElement): string {
 }
 
 /** Create an atomic @mention node that backspace removes as one unit. */
+/** Display form of a mention, tolerating names that already carry a leading @. */
+function mentionLabel(name: string): string {
+  return name.startsWith("@") ? name : `@${name}`;
+}
+
 export function createMentionNode(document: Document, name: string): HTMLElement {
   const node = document.createElement("span");
   node.className = "mention-chip";
   node.setAttribute("contenteditable", "false");
   node.setAttribute(MENTION_NODE_ATTR, name);
-  node.textContent = `@${name}`;
+  // Callers may already pass a leading @ (the "everyone" entry does), so the
+  // chip must not end up with "@@name".
+  node.textContent = mentionLabel(name);
   return node;
 }
 
