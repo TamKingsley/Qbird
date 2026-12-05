@@ -19,7 +19,12 @@ test("bundle entries live in a child table and the schema version is bumped", ()
     storage.includes("CREATE TABLE IF NOT EXISTS forward_entries"),
     "child table must exist",
   );
-  assert.ok(storage.includes("const SCHEMA_VERSION: i64 = 33;"), "schema version must be bumped");
+  assert.match(
+    storage,
+    /SCHEMA_VERSION:\s*i64\s*=\s*(3[3-9]|[4-9]\d)/,
+    "schema version must be at least 33",
+  );
+  assert.ok(storage.includes("if version < 33"), "a v33 migration must exist");
   assert.ok(storage.includes("fn store_forward_entries"), "sender must persist the bundle");
   assert.ok(storage.includes("fn list_forward_entries"), "detail view must read the bundle");
 });

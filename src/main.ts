@@ -6473,7 +6473,9 @@ if (isTauri()) {
   void listen<{ kind: "direct" | "group" | "invite"; id: string; preview: string }>(
     "qbird://notice",
     (event) => {
-      void handleIncomingNotice(event.payload);
+      // Refresh the card index first so a freshly arrived chat-log renders as a
+      // card on the repaint this notice triggers, not as plain text.
+      void refreshForwardCards().finally(() => void handleIncomingNotice(event.payload));
     },
   ).catch(() => undefined);
   void listen<{ kind: "direct" | "group" | "invite"; id: string }>("qbird://open-chat", (event) => {

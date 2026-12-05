@@ -5795,6 +5795,33 @@ mod tests {
     }
 
     #[test]
+    fn forward_bundles_round_trip_and_are_listed_as_cards() {
+        let store = memory_store();
+        let self_id = "a".repeat(64);
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        let plain = store.queue_direct(&self_id, &peer, "hello", 1).unwrap();
+        let card = store.queue_direct(&self_id, &peer, "聊天记录（2 条）", 2).unwrap();
+        let entries = vec![
+            crate::protocol::ForwardEntry {
+                sender_name: "Alice".to_owned(), created_at: 10, body: "first".to_owned(),
+                kind: "text".to_owned(), file_name: None,
+            },
+            crate::protocol::ForwardEntry {
+                sender_name: "Carol".to_owned(), created_at: 11, body: "report.pdf".to_owned(),
+                kind: "file".to_owned(), file_name: Some("report.pdf".to_owned()),
+            },
+        ];
+        store.store_forward_entries(&card.id, &entries).unwrap();
+
+        // Only the card is reported, and its entries keep the original order.
+        assert_eq!(store.list_forward_message_ids().unwrap(), vec![card.id.clone()]);
+        assert!(!store.has_forward_entries(&plain.id).unwrap());
+        assert_eq!(store.list_forward_entries(&card.id).unwrap(), entries);
+    }
+
+    #[test]
     fn receive_policy_defaults_to_asking_and_remembers_sources() {
         let store = memory_store();
         // A fresh install asks before receiving any file.

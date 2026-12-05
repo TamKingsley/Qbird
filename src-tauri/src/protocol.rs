@@ -535,6 +535,46 @@ mod tests {
     }
 
     #[test]
+    fn forward_cards_roundtrip_and_reject_invalid_bundles() {
+        let entry = ForwardEntry {
+            sender_name: "林小满".into(), created_at: 100, body: "周五三点评审".into(),
+            kind: "text".into(), file_name: None,
+        };
+        let payload = Payload::ForwardDirect {
+            id: "f1".into(), bundle_id: "f1".into(), title: "聊天记录（1 条）".into(),
+            entries: vec![entry.clone()], body: "聊天记录（1 条）".into(), created_at: 200, logical: 1,
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &payload).unwrap();
+        assert_eq!(read_frame(Cursor::new(&bytes)).unwrap(), payload);
+
+        // An empty bundle has nothing to show, so it never reaches the wire.
+        let mut empty = payload.clone();
+        if let Payload::ForwardDirect { entries, .. } = &mut empty { entries.clear(); }
+        assert!(write_frame(Vec::new(), &empty).is_err());
+
+        // Unknown entry kinds are rejected instead of being rendered as text.
+        let mut bad_kind = payload.clone();
+        if let Payload::ForwardDirect { entries, .. } = &mut bad_kind { entries[0].kind = "voice".into(); }
+        assert!(write_frame(Vec::new(), &bad_kind).is_err());
+
+        // A file entry without a usable name cannot be opened after forwarding.
+        let mut bad_file = payload.clone();
+        if let Payload::ForwardDirect { entries, .. } = &mut bad_file {
+            entries[0].kind = "file".into();
+            entries[0].file_name = Some("../escape".into());
+        }
+        assert!(write_frame(Vec::new(), &bad_file).is_err());
+
+        // The bundle is capped so one card cannot flood the queue.
+        let mut many = payload.clone();
+        if let Payload::ForwardDirect { entries, .. } = &mut many {
+            while entries.len() <= MAX_FORWARD_ENTRIES { entries.push(entry.clone()); }
+        }
+        assert!(write_frame(Vec::new(), &many).is_err());
+    }
+
+    #[test]
     fn recall_placeholder_frames_roundtrip_and_reject_invalid_order() {
         for payload in [
             Payload::RecallDirectPlaceholder { id: "r1".into(), message_id: "m1".into(), created_at: 42, logical: 3 },
