@@ -170,6 +170,14 @@ pub struct AttachmentPreview {
     pub data_url: String,
 }
 
+/// A completed local attachment resolved for forwarding. The path comes from the
+/// database only; the frontend passes the message id, never a filesystem path.
+#[derive(serde::Serialize)]
+pub struct AttachmentSource {
+    pub name: String,
+    pub path: String,
+}
+
 /// Only completed image attachments up to the preview limit are returned; the
 /// bytes are bounded so the UI never receives an unbounded payload.
 #[tauri::command]
@@ -289,6 +297,29 @@ pub fn v1_reveal_group_attachment(state: tauri::State<'_, AppState>, group_id: S
         return Err("文件尚未接收完成或已被移动".into());
     };
     reveal_path(&path)
+}
+
+/// Resolves a completed local attachment to the path used when forwarding it.
+/// Only the database path is returned; the UI never supplies a filesystem path.
+#[tauri::command]
+pub fn v1_attachment_for_forward(state: tauri::State<'_, AppState>, message_id: String)
+    -> Result<Option<AttachmentSource>, String> {
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    let Some((name, path)) = store.attachment_path(&message_id).map_err(|_| "无法读取附件".to_owned())? else {
+        return Ok(None);
+    };
+    Ok(Some(AttachmentSource { name, path: path.to_string_lossy().into_owned() }))
+}
+
+/// Group variant of `v1_attachment_for_forward`; membership is checked by storage.
+#[tauri::command]
+pub fn v1_group_attachment_for_forward(state: tauri::State<'_, AppState>, group_id: String, message_id: String)
+    -> Result<Option<AttachmentSource>, String> {
+    let self_id = state.identity.fingerprint();
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    let Some((name, path)) = store.group_attachment_path(&group_id, &self_id, &message_id)
+        .map_err(|_| "无法读取群文件".to_owned())? else { return Ok(None); };
+    Ok(Some(AttachmentSource { name, path: path.to_string_lossy().into_owned() }))
 }
 
 /// Opens the system file manager with the received/sent attachment selected.

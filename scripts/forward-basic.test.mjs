@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const direct = readFileSync(new URL("../src/direct_chat.ts", import.meta.url), "utf8");
+const group = readFileSync(new URL("../src/group_chat.ts", import.meta.url), "utf8");
+const flow = readFileSync(new URL("../src/forward_flow.ts", import.meta.url), "utf8");
+const appState = readFileSync(new URL("../src-tauri/src/app_state.rs", import.meta.url), "utf8");
+const lib = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+const i18n = readFileSync(new URL("../src/i18n.ts", import.meta.url), "utf8");
+
+test("multi-select entry is available in both chat menus", () => {
+  for (const [name, src] of [
+    ["direct", direct],
+    ["group", group],
+  ]) {
+    assert.ok(src.includes("t('多选消息')"), `${name} must offer the multi-select action`);
+    assert.ok(src.includes("t('加入多选')"), `${name} must offer the add-to-selection action`);
+    assert.ok(src.includes("this.forward.toggle("), `${name} must toggle selection`);
+  }
+});
+
+test("forward flow keeps selection state out of the chat components", () => {
+  assert.ok(flow.includes("private selected = new Map"), "selection must live in the flow");
+  assert.ok(flow.includes("forward-one-by-one"), "individual forwarding must exist");
+  assert.ok(flow.includes("forward-merged"), "the merged-forward slot must be reserved");
+  assert.ok(!flow.includes("v1_queue_direct"), "the flow must delegate sending to the chat");
+});
+
+test("attachments are resolved from message ids on the backend", () => {
+  assert.ok(appState.includes("pub fn v1_attachment_for_forward"), "direct path resolver missing");
+  assert.ok(
+    appState.includes("pub fn v1_group_attachment_for_forward"),
+    "group path resolver missing",
+  );
+  assert.ok(lib.includes("app_state::v1_attachment_for_forward"), "direct command not registered");
+  assert.ok(
+    lib.includes("app_state::v1_group_attachment_for_forward"),
+    "group command not registered",
+  );
+  assert.ok(
+    flow.includes("v1_list_conversations"),
+    "target picker must use the existing conversation list",
+  );
+});
+
+test("both chats re-queue attachments through the existing file commands", () => {
+  for (const [name, src] of [
+    ["direct", direct],
+    ["group", group],
+  ]) {
+    assert.ok(src.includes("v1_queue_direct_file"), `${name} must forward direct files`);
+    assert.ok(src.includes("v1_queue_group_file"), `${name} must forward group files`);
+    assert.ok(src.includes("this.forward.clear()"), `${name} must clear selection on close`);
+  }
+});
+
+test("forward copy exists in the shared dictionary", () => {
+  for (const key of [
+    "多选消息",
+    "加入多选",
+    "逐条转发",
+    "合并转发",
+    "转发到",
+    "转发自",
+    "转发完成",
+  ]) {
+    assert.ok(i18n.includes(`'${key}':`), `${key} should be defined in i18n.ts`);
+  }
+});

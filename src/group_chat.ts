@@ -4,6 +4,7 @@ import { composerTools } from './ui_icons';
 import { showImage } from './image_viewer';
 import { base64ToBytes } from './plugin_view';
 import { recallItems, showContextMenu, type ContextItem } from './context_menu';
+import { ForwardFlow, type ForwardItem, type ForwardTarget } from './forward_flow';
 import { workspace, type LoadedTab } from './workspace';
 import { linkifiedText } from './linkify';
 import { t, trError } from './i18n';
@@ -161,7 +162,14 @@ export class GroupChat {
   /// What clicking a file card does; the workspace previews it or the system app opens it.
   fileOpenMode: "workspace" | "system" = "workspace";
 
+  private forward: ForwardFlow;
+
   constructor(private root: HTMLElement, private onChange: () => void, private selfName: () => string = () => '') {
+    this.forward = new ForwardFlow(
+      (items, target, progress) => this.sendForward(items, target, progress),
+      (message) => this.notify(message),
+      async () => { await this.load(false, true); },
+    );
     // Both listeners are delegated: `view()` rebuilds the whole section on
     // every render, so per-node handlers would be dropped on the next tick.
     this.root.addEventListener('input', (event) => {
@@ -312,7 +320,51 @@ export class GroupChat {
     </section>`;
   }
 
+  private forwardItem(message: GroupMessage): ForwardItem {
+    return {
+      id: message.id,
+      sender_name: message.sender === this.self ? (this.selfName() || t('我')) : message.sender_name,
+      created_at: message.created_at,
+      body: message.body,
+      kind: message.kind === 'file' ? 'file' : 'text',
+      file_name: message.file_name,
+    };
+  }
+
+  /// Mirrors DirectChat.sendForward: text carries its origin and attachments are
+  /// re-queued from the backend-resolved local path.
+  private async sendForward(
+    items: ForwardItem[],
+    target: ForwardTarget,
+    progress: (done: number, total: number) => void,
+  ): Promise<void> {
+    let done = 0;
+    for (const item of items) {
+      if (target.kind === 'direct') {
+        if (item.kind === 'file') {
+          const source = await invoke<{ name: string; path: string } | null>('v1_attachment_for_forward', { messageId: item.id });
+          if (!source) throw new Error(t('文件尚未接收完成或已被移动'));
+          await invoke('v1_queue_direct_file', { peer: target.id, path: source.path });
+        } else {
+          const label = `${t('转发自')} ${item.sender_name} · ${formatStamp(item.created_at)}`;
+          await invoke('v1_queue_direct', { peer: target.id, body: `${label}\n${item.body}` });
+        }
+      } else {
+        if (item.kind === 'file') {
+          const source = await invoke<{ name: string; path: string } | null>('v1_group_attachment_for_forward', { groupId: target.id, messageId: item.id });
+          if (!source) throw new Error(t('文件尚未接收完成或已被移动'));
+          await invoke('v1_queue_group_file', { groupId: target.id, path: source.path });
+        } else {
+          const label = `${t('转发自')} ${item.sender_name} · ${formatStamp(item.created_at)}`;
+          await invoke('v1_queue_group', { groupId: target.id, body: `${label}\n${item.body}` });
+        }
+      }
+      progress(++done, items.length);
+    }
+  }
+
   clear(): void {
+    this.forward.clear();
     if (this.groupId) invalidatePeerAvatars();
     this.groupId = ''; this.readOnly = false; this.generation++; this.notice = ''; this.noticeOpen = false; this.quoted = null;
     this.noticeExpanded = false; this.noticeOverflows = false; this.memberFilter = '';
@@ -2079,6 +2131,10 @@ export class GroupChat {
       void this.recall(message);
     });
     items.push({
+      label: this.forward.active ? t('加入多选') : t('多选消息'),
+      run: () => { this.forward.toggle(this.forwardItem(message)); },
+    });
+    items.push({
       label: t("复制文字"),
       run: () => {
         void navigator.clipboard?.writeText(message.body).catch(() => {});
@@ -2151,6 +2207,10 @@ export class GroupChat {
       return;
     }
     showContextMenu(event, [
+      {
+        label: this.forward.active ? t('加入多选') : t('多选消息'),
+        run: () => { this.forward.toggle(this.forwardItem(message)); },
+      },
       {
         label: t("用默认程序打开"),
         run: () => {
