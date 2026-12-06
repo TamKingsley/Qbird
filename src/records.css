@@ -7,8 +7,8 @@
   display: flex;
   flex-direction: column;
   height: 100vh;
-  background: #f7f2ec;
-  color: #3d342a;
+  background: var(--bg);
+  color: var(--text);
 }
 
 .records-titlebar {
@@ -16,7 +16,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 10px 14px;
-  border-bottom: 1px solid #e4d9cc;
+  border-bottom: 1px solid var(--line);
   user-select: none;
 }
 
@@ -34,14 +34,14 @@
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: #8b7b6a;
+  color: var(--text-2);
   font-size: 14px;
   cursor: pointer;
 }
 
 .records-close:hover {
-  background: #ece2d5;
-  color: #3d342a;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 /* Toolbar: every control shares one height so the row reads as a single band. */
@@ -50,7 +50,7 @@
   align-items: center;
   gap: 10px;
   padding: 10px 14px;
-  border-bottom: 1px solid #e4d9cc;
+  border-bottom: 1px solid var(--line);
 }
 
 .records-toolbar input[type="search"] {
@@ -58,9 +58,9 @@
   min-width: 0;
   height: 34px;
   padding: 0 10px;
-  border: 1px solid #d8cbbd;
+  border: 1px solid var(--line-input);
   border-radius: 8px;
-  background: #fffdf9;
+  background: var(--surface);
   color: inherit;
 }
 
@@ -84,29 +84,29 @@
 
 .records-tab {
   background: transparent;
-  color: #8b7d6b;
+  color: var(--text-2);
 }
 
 .records-tab:hover {
-  background: #efe7db;
+  background: var(--surface-hover);
 }
 
 .records-tab.active {
-  background: #e9dcc9;
-  color: #3d342a;
+  background: var(--accent-wash);
+  color: var(--text);
   font-weight: 600;
 }
 
 .records-query {
-  border-color: #b98a6d;
-  background: #b98a6d;
-  color: #fff;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
   font-weight: 600;
 }
 
 .records-query:hover {
-  border-color: #a97a5d;
-  background: #a97a5d;
+  border-color: var(--accent-soft);
+  background: var(--accent-soft);
 }
 
 .records-select-all {
@@ -128,23 +128,23 @@
 }
 
 .records-toolbar .outline {
-  border-color: #d8cbbd;
-  background: #fffdf9;
-  color: #6d5d4b;
+  border-color: var(--line-input);
+  background: var(--surface);
+  color: var(--text-2);
 }
 
 .records-toolbar .outline:hover:not(:disabled) {
-  background: #f4ece2;
+  background: var(--surface-hover);
 }
 
 .records-toolbar .danger {
-  border-color: #e0b6a8;
+  border-color: var(--danger-wash);
   background: transparent;
-  color: #b3402a;
+  color: var(--danger);
 }
 
 .records-toolbar .danger:hover:not(:disabled) {
-  background: #f7e6e0;
+  background: var(--danger-wash);
 }
 
 /* Date row: previously unstyled, so labels wrapped and the hint overflowed. */
@@ -154,8 +154,8 @@
   align-items: center;
   gap: 8px 12px;
   padding: 10px 14px;
-  border-bottom: 1px solid #e4d9cc;
-  background: #faf6f0;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-warm);
 }
 
 .records-date-filter label {
@@ -163,16 +163,16 @@
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: #6d5d4b;
+  color: var(--text-2);
   white-space: nowrap;
 }
 
 .records-date-filter input[type="date"] {
   height: 30px;
   padding: 0 8px;
-  border: 1px solid #d8cbbd;
+  border: 1px solid var(--line-input);
   border-radius: 8px;
-  background: #fffdf9;
+  background: var(--surface);
   color: inherit;
   font: inherit;
 }
@@ -181,7 +181,7 @@
   flex: 1 1 100%;
   font-size: 11px;
   line-height: 1.5;
-  color: #9a8c7e;
+  color: var(--text-3);
 }
 
 .records-list {
@@ -192,12 +192,12 @@
 
 .records-empty {
   text-align: center;
-  color: #8b7b6a;
+  color: var(--text-2);
   padding: 32px 0;
 }
 
 .records-error {
-  color: #b3402a;
+  color: var(--danger);
 }
 
 .records-row {
@@ -211,11 +211,11 @@
 }
 
 .records-row:hover {
-  background: #efe7db;
+  background: var(--surface-hover);
 }
 
 .records-row.selected {
-  background: #e9dcc9;
+  background: var(--accent-wash);
 }
 
 .records-meta {
@@ -231,7 +231,7 @@
 
 .records-meta time {
   font-size: 12px;
-  color: #8b7b6a;
+  color: var(--text-2);
 }
 
 .records-body {
@@ -247,17 +247,17 @@
   gap: 10px;
   padding: 8px 14px;
   font-size: 12px;
-  color: #6d5d4b;
+  color: var(--text-2);
 }
 
 .records-pagination .outline {
   height: 28px;
   margin: 0;
   padding: 0 12px;
-  border: 1px solid #d8cbbd;
+  border: 1px solid var(--line-input);
   border-radius: 8px;
-  background: #fffdf9;
-  color: #6d5d4b;
+  background: var(--surface);
+  color: var(--text-2);
 }
 
 .records-export {
@@ -265,17 +265,17 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px 14px;
-  border-top: 1px solid #e4d9cc;
-  background: #faf6f0;
+  border-top: 1px solid var(--line);
+  background: var(--surface-warm);
 }
 
 .records-export > input {
   width: min(100%, 360px);
   height: 32px;
   padding: 0 10px;
-  border: 1px solid #d8cbbd;
+  border: 1px solid var(--line-input);
   border-radius: 8px;
-  background: #fffdf9;
+  background: var(--surface);
   color: inherit;
 }
 
@@ -299,27 +299,27 @@
   height: 30px;
   margin: 0;
   padding: 0 12px;
-  border: 1px solid #d8cbbd;
+  border: 1px solid var(--line-input);
   border-radius: 8px;
-  background: #fffdf9;
-  color: #a35d42;
+  background: var(--surface);
+  color: var(--accent);
 }
 
 .records-export-actions .outline:hover:not(:disabled) {
-  background: #f4ece2;
+  background: var(--surface-hover);
 }
 
 .records-export p {
   margin: 0;
   min-height: 1.2em;
   font-size: 12px;
-  color: #6d5d4b;
+  color: var(--text-2);
   overflow-wrap: anywhere;
 }
 
 .records-foot {
   padding: 8px 14px;
-  border-top: 1px solid #e4d9cc;
+  border-top: 1px solid var(--line);
   font-size: 12px;
-  color: #8b7b6a;
+  color: var(--text-2);
 }

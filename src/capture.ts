@@ -6,6 +6,9 @@
 // handed back to the chat as a staged attachment (never sent directly).
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { initTheme } from "./theme";
+
+void initTheme();
 import {
   captureScale,
   clamp,

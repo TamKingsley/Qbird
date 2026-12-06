@@ -142,6 +142,15 @@ const dict: Record<string, Entry> = {
   'settings.eyebrow': { zh: 'SETTINGS / 设置', tw: 'SETTINGS / 設定', en: 'SETTINGS' },
   'settings.language': { zh: '语言 / Language', tw: '語言 / Language', en: 'Language / 语言' },
   'settings.languageHint': { zh: '切换后立即生效。界面框架层已支持三种语言；聊天界面与后端错误提示暂为简体中文，将在后续阶段补齐。', tw: '切換後立即生效。介面框架層已支援三種語言；聊天介面與後端錯誤提示暫為簡體中文，將在後續階段補齊。', en: 'Applies immediately. The app frame supports all three languages; chat surfaces and backend error messages remain Simplified Chinese for now.' },
+  'settings.appearance': { zh: '外观', tw: '外觀', en: 'Appearance' },
+  'settings.themePalette': { zh: '主题配色', tw: '主題配色', en: 'Colour theme' },
+  'settings.themeClassic': { zh: '原版（暖色）', tw: '原版（暖色）', en: 'Classic (warm)' },
+  'settings.themeBlush': { zh: '樱粉', tw: '櫻粉', en: 'Blush' },
+  'settings.themeMode': { zh: '明暗模式', tw: '明暗模式', en: 'Light / dark mode' },
+  'settings.modeSystem': { zh: '跟随系统', tw: '跟隨系統', en: 'Follow system' },
+  'settings.modeLight': { zh: '亮色', tw: '亮色', en: 'Light' },
+  'settings.modeDark': { zh: '暗色', tw: '暗色', en: 'Dark' },
+  'settings.appearanceHint': { zh: '所有窗口同时生效；跟随系统时标题栏与界面一起切换。设置保存在本机。', tw: '所有視窗同時生效；跟隨系統時標題列與介面一起切換。設定儲存在本機。', en: 'Applies to every window. In Follow system mode the titlebar and app switch together. Stored locally.' },
 
   // settings · general
   'general.open': { zh: '消息列表、联系人、发现与聊天功能已开放；插件与部分设置仍在后续阶段。', tw: '訊息列表、聯絡人、發現與聊天功能已開放；外掛與部分設定仍在後續階段。', en: 'Messages, contacts, discovery and chat are available; plugins and some settings come later.' },
