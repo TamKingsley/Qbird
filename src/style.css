@@ -4876,3 +4876,58 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
 
 /* ── Atomic @mention chip: backspace removes the whole mention ─────────────── */
 .compose-editor .mention-chip{display:inline-block;padding:0 4px;margin:0 1px;border:1px solid var(--accent);border-radius:5px;color:var(--accent);background:var(--surface-sunken);line-height:1.4;user-select:none}
+/* ── Forward flow ───────────────────────────────────────────────────────── */
+
+/* ── Multi-select: every row carries a circle, the row itself is the toggle ── */
+.message-row.selecting{position:relative;padding-left:30px;cursor:pointer}
+.message-row.selecting:hover{background:var(--surface-sunken);border-radius:10px}
+.message-row.selected{background:var(--surface-sunken);border-radius:10px}
+.select-circle{position:absolute;left:8px;top:50%;transform:translateY(-50%);width:16px;height:16px;border-radius:50%;border:1.5px solid var(--line);background:transparent;box-sizing:border-box}
+.select-circle.on{background:var(--accent);border-color:var(--accent)}
+.select-circle.on::after{content:"";position:absolute;left:4px;top:2px;width:5px;height:9px;border:1.6px solid var(--surface-warm);border-top:0;border-left:0;transform:rotate(45deg)}
+/* ── Multi-select toolbar and forward picker ─────────────────────────────── */
+.forward-bar{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:2px;padding:5px 6px;border:0.5px solid var(--line);border-radius:var(--r-lg);background:var(--surface-warm);box-shadow:0 10px 26px rgba(60,45,30,.16);white-space:nowrap}
+.forward-bar-count{padding:0 10px 0 6px;font-size:12px;color:var(--text-2)}
+.forward-bar button{border:0;background:transparent;color:var(--text);font-size:13px;padding:6px 11px;border-radius:var(--r-sm)}
+.forward-bar button:hover:not(:disabled){background:var(--surface-sunken)}
+.forward-bar button:disabled{color:var(--text-3);cursor:default}
+.forward-bar button.danger{color:#b4442f}
+.forward-bar button.danger:hover:not(:disabled){background:#fbeae4}
+
+.forward-backdrop{position:fixed;inset:0;z-index:95;display:flex;align-items:center;justify-content:center;background:rgba(38,32,27,.42)}
+.forward-picker{display:grid;grid-template-columns:280px minmax(0,1fr);width:min(720px,calc(100vw - 80px));height:min(480px,calc(100vh - 100px));border:1px solid var(--line);border-radius:var(--r-xl);background:var(--surface);overflow:hidden;box-shadow:0 24px 60px rgba(60,45,30,.24)}
+.forward-picker-left{display:flex;flex-direction:column;min-height:0;padding:14px 12px;border-right:1px solid var(--line);background:var(--surface-warm)}
+.forward-search{width:100%;padding:7px 10px;border:1px solid var(--line-input);border-radius:999px;background:var(--surface);font-size:13px}
+.forward-picker-label{display:flex;align-items:center;justify-content:space-between;margin:14px 2px 8px;font-size:12px;color:var(--text-3)}
+.forward-recent{display:flex;gap:10px;flex-wrap:wrap}
+.forward-recent-item{width:38px;height:38px;border:0;border-radius:10px;background:var(--surface-sunken);color:var(--text-2);font-size:14px;display:flex;align-items:center;justify-content:center}
+.forward-recent-item.selected{box-shadow:0 0 0 2px var(--accent)}
+.forward-list{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:2px}
+.forward-row{display:flex;align-items:center;gap:10px;width:100%;padding:9px 8px;border:0;border-radius:var(--r-sm);background:transparent;text-align:left;font-size:13px;color:var(--text)}
+.forward-row:hover{background:var(--surface-sunken)}
+.forward-row.selected{background:var(--accent-tint)}
+.forward-radio{flex:none;width:16px;height:16px;border-radius:50%;border:1.5px solid var(--line-input);box-sizing:border-box}
+.forward-row.selected .forward-radio{border-color:var(--accent);background:var(--accent);box-shadow:inset 0 0 0 3px var(--surface)}
+.forward-row-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.forward-row small{color:var(--text-3);font-size:11px}
+.forward-empty{margin:18px 8px;font-size:12px;color:var(--text-3)}
+.forward-picker-right{display:flex;flex-direction:column;min-height:0;padding:18px 20px}
+.forward-picker-heading{margin:0 0 14px;font-size:15px;font-weight:500;color:var(--text)}
+.forward-preview{flex:1;min-height:0;overflow-y:auto;padding:12px;border-radius:var(--r-md);background:var(--surface-sunken)}
+.forward-preview-title{font-size:12px;color:var(--text-2);margin-bottom:8px}
+.forward-preview-line{font-size:12px;color:var(--text-3);line-height:1.7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.forward-caption{width:100%;margin-top:12px;padding:8px 10px;border:1px solid var(--line-input);border-radius:var(--r-sm);background:var(--surface);font-size:13px}
+.forward-picker-status{min-height:16px;margin:8px 0 0;font-size:12px;color:var(--text-3)}
+.forward-picker-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:12px}
+.forward-picker-actions .outline{margin:0;padding:8px 22px}
+.forward-send{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.forward-send:hover:not(:disabled){background:var(--accent-soft)}
+/* ── Merged-forward chat-log card ─────────────────────────────────────────── */
+.forward-card{display:flex;flex-direction:column;gap:4px;max-width:260px;padding:10px 12px;border:1px solid var(--accent);border-radius:10px;background:var(--surface-warm);cursor:pointer;text-align:left}
+.forward-card-title{font-size:13px;font-weight:500;color:var(--text-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.forward-card-preview{font-size:12px;color:var(--text-3);line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.forward-detail{max-width:min(560px,calc(100vw - 40px))}
+.forward-detail-list{display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto;margin:12px 0;padding-right:4px}
+.forward-detail-row{padding:8px 10px;border:0.5px solid var(--border);border-radius:var(--border-radius-md,8px);background:var(--surface-sunken)}
+.forward-detail-head{font-size:11px;color:var(--text-3);margin-bottom:4px}
+.forward-detail-body{font-size:13px;color:var(--text-1);line-height:1.6;white-space:pre-wrap;word-break:break-word}

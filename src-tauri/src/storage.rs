@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 32;
+const SCHEMA_VERSION: i64 = 33;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -1274,6 +1274,25 @@ impl Store {
             )?;
             transaction.commit()?;
         }
+        if version < 33 {
+            let transaction = connection.transaction()?;
+            // Merged-forward cards keep the original entries in a child table so
+            // the message list stays unchanged: one row shows one chat-log bubble.
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS forward_entries (
+                    message_id TEXT NOT NULL CHECK(length(message_id) = 32),
+                    position INTEGER NOT NULL,
+                    sender_name TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    body TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK(kind IN ('text', 'file')),
+                    file_name TEXT,
+                    PRIMARY KEY (message_id, position)
+                );
+                PRAGMA user_version = 33;",
+            )?;
+            transaction.commit()?;
+        }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
     }
 
@@ -1775,6 +1794,50 @@ impl Store {
             recalled_at: None,
             reply_to: reply_to.map(str::to_owned), reply_sender, reply_preview,
         })
+    }
+
+    /// Attach a merged-forward bundle to an already queued text message.
+    /// The message body is the compact chat-log summary shown in the list.
+    pub fn store_forward_entries(&self, message_id: &str, entries: &[crate::protocol::ForwardEntry]) -> Result<()> {
+        if !valid_message_id(message_id) { return Err(rusqlite::Error::InvalidQuery); }
+        let tx = self.connection.unchecked_transaction()?;
+        for (position, entry) in entries.iter().enumerate() {
+            tx.execute(
+                "INSERT OR REPLACE INTO forward_entries(message_id, position, sender_name, created_at, body, kind, file_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![message_id, position as i64, entry.sender_name, entry.created_at, entry.body, entry.kind, entry.file_name],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Returns the stored bundle entries for a chat-log card, in original order.
+    pub fn list_forward_entries(&self, message_id: &str) -> Result<Vec<crate::protocol::ForwardEntry>> {
+        let mut statement = self.connection.prepare(
+            "SELECT sender_name, created_at, body, kind, file_name FROM forward_entries
+             WHERE message_id = ?1 ORDER BY position",
+        )?;
+        let rows = statement.query_map([message_id], |row| {
+            Ok(crate::protocol::ForwardEntry {
+                sender_name: row.get(0)?, created_at: row.get(1)?, body: row.get(2)?,
+                kind: row.get(3)?, file_name: row.get(4)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn has_forward_entries(&self, message_id: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM forward_entries WHERE message_id = ?1)", [message_id], |r| r.get(0))?)
+    }
+
+    /// All message ids carrying a chat-log bundle, used by the UI to render cards.
+    pub fn list_forward_message_ids(&self) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT DISTINCT message_id FROM forward_entries ORDER BY message_id")?;
+        let rows = statement.query_map([], |r| r.get(0))?;
+        rows.collect()
     }
 
     /// `peer` must be the fingerprint authenticated by the transport, never a payload claim.
@@ -5729,6 +5792,33 @@ mod tests {
         let file = store.queue_direct_file(&self_id, &peer, "pending.bin", 4, &"e".repeat(64), Path::new("pending.bin"), 1).unwrap();
         let selected = vec![file.id];
         assert!(store.archive_export_with_options("direct", &peer, &self_id, 0, 0, Some(&selected), true, true, true).is_err());
+    }
+
+    #[test]
+    fn forward_bundles_round_trip_and_are_listed_as_cards() {
+        let store = memory_store();
+        let self_id = "a".repeat(64);
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        let plain = store.queue_direct(&self_id, &peer, "hello", 1).unwrap();
+        let card = store.queue_direct(&self_id, &peer, "聊天记录（2 条）", 2).unwrap();
+        let entries = vec![
+            crate::protocol::ForwardEntry {
+                sender_name: "Alice".to_owned(), created_at: 10, body: "first".to_owned(),
+                kind: "text".to_owned(), file_name: None,
+            },
+            crate::protocol::ForwardEntry {
+                sender_name: "Carol".to_owned(), created_at: 11, body: "report.pdf".to_owned(),
+                kind: "file".to_owned(), file_name: Some("report.pdf".to_owned()),
+            },
+        ];
+        store.store_forward_entries(&card.id, &entries).unwrap();
+
+        // Only the card is reported, and its entries keep the original order.
+        assert_eq!(store.list_forward_message_ids().unwrap(), vec![card.id.clone()]);
+        assert!(!store.has_forward_entries(&plain.id).unwrap());
+        assert_eq!(store.list_forward_entries(&card.id).unwrap(), entries);
     }
 
     #[test]

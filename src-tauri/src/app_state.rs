@@ -136,6 +136,59 @@ pub fn v1_queue_direct(state: tauri::State<'_, AppState>, peer: String, body: St
         .map_err(|_| "联系人未确认，或消息为空、过长或无法保存".to_owned())
 }
 
+/// Queue a merged-forward chat-log card in a direct conversation.
+/// The card is a normal text message; entries are stored alongside it and
+/// attached to the wire frame at send time, so queue/retry/ack stay unchanged.
+#[tauri::command]
+pub fn v1_queue_forward_direct(
+    state: tauri::State<'_, AppState>, peer: String, title: String,
+    entries: Vec<crate::protocol::ForwardEntry>,
+) -> Result<crate::storage::DirectMessage, String> {
+    if entries.is_empty() || entries.len() > crate::protocol::MAX_FORWARD_ENTRIES {
+        return Err("转发的消息数量无效".to_owned());
+    }
+    let created_at = unix_now()?;
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    let message = store.queue_direct(&state.identity.fingerprint(), &peer, &title, created_at)
+        .map_err(|_| "联系人未确认，或消息无法保存".to_owned())?;
+    store.store_forward_entries(&message.id, &entries)
+        .map_err(|_| "无法保存聊天记录".to_owned())?;
+    Ok(message)
+}
+
+/// Queue a merged-forward chat-log card in a group conversation.
+#[tauri::command]
+pub fn v1_queue_forward_group(
+    state: tauri::State<'_, AppState>, group_id: String, title: String,
+    entries: Vec<crate::protocol::ForwardEntry>,
+) -> Result<crate::storage::GroupMessage, String> {
+    if entries.is_empty() || entries.len() > crate::protocol::MAX_FORWARD_ENTRIES {
+        return Err("转发的消息数量无效".to_owned());
+    }
+    let created_at = unix_now()?;
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    let message = store.queue_group(&state.identity.fingerprint(), &group_id, &title, None, &[], created_at)
+        .map_err(|_| "消息无法保存，或你已不在该群中".to_owned())?;
+    store.store_forward_entries(&message.id, &entries)
+        .map_err(|_| "无法保存聊天记录".to_owned())?;
+    Ok(message)
+}
+
+/// Message ids that carry a merged-forward bundle.
+#[tauri::command]
+pub fn v1_forward_message_ids(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .list_forward_message_ids().map_err(|_| "无法读取聊天记录列表".to_owned())
+}
+
+/// Read the entries behind a chat-log card for the detail dialog.
+#[tauri::command]
+pub fn v1_forward_entries(state: tauri::State<'_, AppState>, message_id: String)
+    -> Result<Vec<crate::protocol::ForwardEntry>, String> {
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .list_forward_entries(&message_id).map_err(|_| "无法读取聊天记录".to_owned())
+}
+
 /// Queue a file picked by the user. Hashing happens off the UI thread; the
 /// source file is referenced in place and re-verified on every attempt.
 #[tauri::command]
@@ -168,6 +221,14 @@ pub fn v1_file_progress(state: tauri::State<'_, AppState>, peer: String) -> Resu
 pub struct AttachmentPreview {
     pub name: String,
     pub data_url: String,
+}
+
+/// A completed local attachment resolved for forwarding. The path comes from the
+/// database only; the frontend passes the message id, never a filesystem path.
+#[derive(serde::Serialize)]
+pub struct AttachmentSource {
+    pub name: String,
+    pub path: String,
 }
 
 /// Only completed image attachments up to the preview limit are returned; the
@@ -289,6 +350,29 @@ pub fn v1_reveal_group_attachment(state: tauri::State<'_, AppState>, group_id: S
         return Err("文件尚未接收完成或已被移动".into());
     };
     reveal_path(&path)
+}
+
+/// Resolves a completed local attachment to the path used when forwarding it.
+/// Only the database path is returned; the UI never supplies a filesystem path.
+#[tauri::command]
+pub fn v1_attachment_for_forward(state: tauri::State<'_, AppState>, message_id: String)
+    -> Result<Option<AttachmentSource>, String> {
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    let Some((name, path)) = store.attachment_path(&message_id).map_err(|_| "无法读取附件".to_owned())? else {
+        return Ok(None);
+    };
+    Ok(Some(AttachmentSource { name, path: path.to_string_lossy().into_owned() }))
+}
+
+/// Group variant of `v1_attachment_for_forward`; membership is checked by storage.
+#[tauri::command]
+pub fn v1_group_attachment_for_forward(state: tauri::State<'_, AppState>, group_id: String, message_id: String)
+    -> Result<Option<AttachmentSource>, String> {
+    let self_id = state.identity.fingerprint();
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    let Some((name, path)) = store.group_attachment_path(&group_id, &self_id, &message_id)
+        .map_err(|_| "无法读取群文件".to_owned())? else { return Ok(None); };
+    Ok(Some(AttachmentSource { name, path: path.to_string_lossy().into_owned() }))
 }
 
 /// Opens the system file manager with the received/sent attachment selected.

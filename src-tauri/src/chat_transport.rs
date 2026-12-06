@@ -144,6 +144,22 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 gate.outbound(&ack)?;
                 protocol::write_frame(&mut stream, &ack)?;
             }
+            Payload::ForwardDirect { id, title, entries, body, created_at, logical, .. } => {
+                let result = store.lock().map_err(|_| invalid("store unavailable"))?
+                    .receive_direct_with_reply(&peer, &id, &body, created_at, logical, None, None, None)?;
+                if !matches!(result, IncomingResult::Inserted | IncomingResult::Duplicate) {
+                    return Err(invalid("message rejected").into());
+                }
+                if result == IncomingResult::Inserted {
+                    let guard = store.lock().map_err(|_| invalid("store unavailable"))?;
+                    guard.store_forward_entries(&id, &entries)?;
+                    drop(guard);
+                    crate::notice::incoming("direct", &peer, crate::notice::preview(&title));
+                }
+                let ack = Payload::Ack { id };
+                gate.outbound(&ack)?;
+                protocol::write_frame(&mut stream, &ack)?;
+            }
             Payload::FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content } => {
                 receive_file(&mut stream, &mut gate, store, &peer,
                     FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content })?;
@@ -158,6 +174,21 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 }
                 if result == IncomingResult::Inserted {
                     crate::notice::incoming("group", &group_id, crate::notice::preview(&body));
+                }
+                acknowledge(&mut stream, &mut gate, &id)?;
+            }
+            Payload::ForwardGroup { id, group_id, name, owner, members, title, entries, body, created_at, logical, .. } => {
+                let result = store.lock().map_err(|_| invalid("store unavailable"))?
+                    .receive_group(&self_id, &peer, &group_id, &name, &owner, &members, &id, &body, created_at, logical,
+                        None, None, None, &[], unix_now())?;
+                if !matches!(result, IncomingResult::Inserted | IncomingResult::Duplicate | IncomingResult::NotMember) {
+                    return Err(invalid("group message rejected").into());
+                }
+                if result == IncomingResult::Inserted {
+                    let guard = store.lock().map_err(|_| invalid("store unavailable"))?;
+                    guard.store_forward_entries(&id, &entries)?;
+                    drop(guard);
+                    crate::notice::incoming("group", &group_id, crate::notice::preview(&title));
                 }
                 acknowledge(&mut stream, &mut gate, &id)?;
             }
@@ -796,12 +827,22 @@ pub fn send_group_one(identity: &Identity, store: &Mutex<Store>, member: &str, a
         .ok_or_else(|| invalid("group message not found"))?;
     if dispatch.kind == "file" { return send_group_file(identity, store, member, address, &dispatch); }
     let (mut stream, mut gate) = connect(identity, member, address)?;
-    let text = Payload::GroupText {
-        id: dispatch.message_id.clone(), group_id: dispatch.group_id, name: dispatch.group_name,
-        owner: dispatch.owner, members: dispatch.members, body: dispatch.body,
-        created_at: dispatch.created_at, logical: dispatch.logical,
-        reply_to: dispatch.reply_to, reply_sender: dispatch.reply_sender,
-        reply_preview: dispatch.reply_preview, mentions: dispatch.mentions,
+    let bundle = store.lock().map_err(|_| invalid("store unavailable"))?.list_forward_entries(&dispatch.message_id)?;
+    let text = if bundle.is_empty() {
+        Payload::GroupText {
+            id: dispatch.message_id.clone(), group_id: dispatch.group_id, name: dispatch.group_name,
+            owner: dispatch.owner, members: dispatch.members, body: dispatch.body,
+            created_at: dispatch.created_at, logical: dispatch.logical,
+            reply_to: dispatch.reply_to, reply_sender: dispatch.reply_sender,
+            reply_preview: dispatch.reply_preview, mentions: dispatch.mentions,
+        }
+    } else {
+        Payload::ForwardGroup {
+            id: dispatch.message_id.clone(), bundle_id: dispatch.message_id.clone(), group_id: dispatch.group_id,
+            name: dispatch.group_name, owner: dispatch.owner, members: dispatch.members,
+            title: dispatch.body.clone(), entries: bundle, body: dispatch.body,
+            created_at: dispatch.created_at, logical: dispatch.logical,
+        }
     };
     gate.outbound(&text)?;
     {
@@ -1072,9 +1113,17 @@ fn connect(identity: &Identity, peer: &str, address: SocketAddr) -> ChatResult<(
 
 fn send_text(identity: &Identity, store: &Mutex<Store>, peer: &str, address: SocketAddr, message: &DirectMessage) -> ChatResult<()> {
     let (mut stream, mut gate) = connect(identity, peer, address)?;
-    let text = Payload::Text {
-        id: message.id.clone(), body: message.body.clone(), created_at: message.created_at, logical: message.logical,
-        reply_to: message.reply_to.clone(), reply_sender: message.reply_sender.clone(), reply_preview: message.reply_preview.clone(),
+    let bundle = store.lock().map_err(|_| invalid("store unavailable"))?.list_forward_entries(&message.id)?;
+    let text = if bundle.is_empty() {
+        Payload::Text {
+            id: message.id.clone(), body: message.body.clone(), created_at: message.created_at, logical: message.logical,
+            reply_to: message.reply_to.clone(), reply_sender: message.reply_sender.clone(), reply_preview: message.reply_preview.clone(),
+        }
+    } else {
+        Payload::ForwardDirect {
+            id: message.id.clone(), bundle_id: message.id.clone(), title: message.body.clone(),
+            entries: bundle, body: message.body.clone(), created_at: message.created_at, logical: message.logical,
+        }
     };
     gate.outbound(&text)?;
     {

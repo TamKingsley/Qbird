@@ -6,6 +6,8 @@ import { base64ToBytes } from "./plugin_view";
 import { workspace, type LoadedTab } from "./workspace";
 import { linkifiedText } from "./linkify";
 import { recallItems, showContextMenu } from "./context_menu";
+import { ForwardFlow, type ForwardItem, type ForwardTarget } from "./forward_flow";
+import { isForwardCard, openForwardDetail, sendMergedForward } from "./merged_forward";
 import { t, trError } from "./i18n";
 import { formatStamp } from "./chat_prefs";
 import { loadUntilFound } from "./search_navigation";
@@ -123,10 +125,44 @@ export class DirectChat {
   /// What clicking a file bubble does; the workspace previews it or the system app opens it.
   fileOpenMode: "workspace" | "system" = "workspace";
 
+  private forward: ForwardFlow;
+
   constructor(
     private root: HTMLElement,
     private onChange: () => void,
   ) {
+    this.forward = new ForwardFlow({
+      resolve: (id) => this.forwardItemById(id),
+      send: (items, target, progress) => this.sendForward(items, target, progress),
+      copy: (items) => void this.copyForwardItems(items),
+      remove: (ids) => this.deleteLocalMany(ids),
+      caption: async (target, text) => {
+        await invoke("v1_queue_direct", { peer: target.id, body: text });
+      },
+      merged: (items, target) => sendMergedForward(items, target),
+      repaint: () => this.paint("preserve"),
+      notify: (message) => workspace.notify(message),
+      refresh: async () => {
+        await this.load(false, true);
+      },
+    });
+    // Selection mode swallows clicks on bubbles: the whole row is the toggle.
+    this.root.addEventListener(
+      "click",
+      (event) => {
+        if (!this.forward.active) return;
+        const row = (event.target as HTMLElement | null)?.closest<HTMLElement>(".message-row");
+        const id = row?.dataset.id;
+        if (!row || !id) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.forward.toggle(id);
+        const on = this.forward.isSelected(id);
+        row.classList.toggle("selected", on);
+        row.querySelector(".select-circle")?.classList.toggle("on", on);
+      },
+      true,
+    );
     this.root.addEventListener("change", (event) => {
       const target = event.target as HTMLInputElement | null;
       if (target?.id === "direct-info-muted") {
@@ -409,7 +445,47 @@ export class DirectChat {
     }
   }
 
+  /// Forwards selected messages one by one. Text carries the original sender
+  /// and time; attachments are re-queued from the path resolved by the backend
+  /// from the message id, never from a path supplied by the UI.
+  private async sendForward(
+    items: ForwardItem[],
+    target: ForwardTarget,
+    progress: (done: number, total: number) => void,
+  ): Promise<void> {
+    let done = 0;
+    for (const item of items) {
+      if (target.kind === "direct") {
+        if (item.kind === "file") {
+          const source = await invoke<{ name: string; path: string } | null>(
+            "v1_attachment_for_forward",
+            { messageId: item.id },
+          );
+          if (!source) throw new Error(t("文件尚未接收完成或已被移动"));
+          await invoke("v1_queue_direct_file", { peer: target.id, path: source.path });
+        } else {
+          const label = `${t("转发自")} ${item.sender_name} · ${formatStamp(item.created_at)}`;
+          await invoke("v1_queue_direct", { peer: target.id, body: `${label}\n${item.body}` });
+        }
+      } else {
+        if (item.kind === "file") {
+          const source = await invoke<{ name: string; path: string } | null>(
+            "v1_group_attachment_for_forward",
+            { groupId: target.id, messageId: item.id },
+          );
+          if (!source) throw new Error(t("文件尚未接收完成或已被移动"));
+          await invoke("v1_queue_group_file", { groupId: target.id, path: source.path });
+        } else {
+          const label = `${t("转发自")} ${item.sender_name} · ${formatStamp(item.created_at)}`;
+          await invoke("v1_queue_group", { groupId: target.id, body: `${label}\n${item.body}` });
+        }
+      }
+      progress(++done, items.length);
+    }
+  }
+
   clear(): void {
+    this.forward.reset();
     this.peer = "";
     this.generation++;
     this.offers = [];
@@ -937,10 +1013,51 @@ export class DirectChat {
     return this.openSystemById(message.id);
   }
 
+  private forwardItem(message: DirectMessage): ForwardItem {
+    return {
+      id: message.id,
+      sender_name: message.sender === this.peer ? this.displayName() : t("我"),
+      created_at: message.created_at,
+      body: message.body,
+      kind: message.kind === "file" ? "file" : "text",
+      file_name: message.file_name,
+    };
+  }
+
+  private forwardItemById(id: string): ForwardItem | null {
+    const message = this.messages.find((item) => item.id === id);
+    return message ? this.forwardItem(message) : null;
+  }
+
+  private async copyForwardItems(items: ForwardItem[]): Promise<void> {
+    const text = items
+      .map((item) =>
+        item.kind === "file" ? `[${t("文件")}] ${item.file_name ?? item.body}` : item.body,
+      )
+      .join("\n");
+    try {
+      await navigator.clipboard?.writeText(text);
+    } catch {
+      workspace.notify(t("复制失败"));
+    }
+  }
+
+  private async deleteLocalMany(ids: string[]): Promise<void> {
+    if (!isTauri() || !ids.length) return;
+    await invoke("v1_delete_messages", { kind: "direct", id: this.peer, ids });
+    await this.load();
+  }
+
   /// Text bubble menu: withdraw inside the two-minute window, copy otherwise.
   private textMenu(event: MouseEvent, message: DirectMessage): void {
     const items = recallItems(message.sender !== this.peer, this.canRecall(message), () => {
       void this.recall(message);
+    });
+    items.push({
+      label: t("多选消息"),
+      run: () => {
+        this.forward.begin(message.id);
+      },
     });
     items.push({
       label: t("复制文字"),
@@ -1018,6 +1135,12 @@ export class DirectChat {
       return;
     }
     showContextMenu(event, [
+      {
+        label: t("多选消息"),
+        run: () => {
+          this.forward.begin(message.id);
+        },
+      },
       {
         label: t("用默认程序打开"),
         run: () => {
@@ -1439,6 +1562,14 @@ export class DirectChat {
       row.className = `message-row${incoming ? " incoming" : ""}`;
       row.dataset.id = message.id;
       if (groupedMessage(previous, message)) row.classList.add("grouped");
+      if (this.forward.active) {
+        row.classList.add("selecting");
+        if (this.forward.isSelected(message.id)) row.classList.add("selected");
+        const circle = document.createElement("span");
+        circle.className = `select-circle${this.forward.isSelected(message.id) ? " on" : ""}`;
+        circle.setAttribute("aria-hidden", "true");
+        row.append(circle);
+      }
       const column = document.createElement("div");
       column.className = "message-column";
       const avatar = messageAvatar(
@@ -1596,6 +1727,24 @@ export class DirectChat {
         }
         column.append(bubble);
         this.ensurePreview(message);
+      } else if (isForwardCard(message.id)) {
+        const body = document.createElement("div");
+        body.className = "message-bubble";
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "forward-card";
+        const title = document.createElement("span");
+        title.className = "forward-card-title";
+        title.textContent = t("聊天记录");
+        const preview = document.createElement("span");
+        preview.className = "forward-card-preview";
+        preview.textContent = message.body;
+        card.append(title, preview);
+        card.addEventListener("click", () => {
+          void openForwardDetail(message.id, message.body);
+        });
+        body.append(card);
+        column.append(body);
       } else {
         const body = document.createElement("div");
         body.className = "message-bubble";

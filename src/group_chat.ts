@@ -4,6 +4,8 @@ import { composerTools } from './ui_icons';
 import { showImage } from './image_viewer';
 import { base64ToBytes } from './plugin_view';
 import { recallItems, showContextMenu, type ContextItem } from './context_menu';
+import { ForwardFlow, type ForwardItem, type ForwardTarget } from './forward_flow';
+import { isForwardCard, openForwardDetail, sendMergedForward } from './merged_forward';
 import { workspace, type LoadedTab } from './workspace';
 import { linkifiedText } from './linkify';
 import { t, trError } from './i18n';
@@ -161,9 +163,41 @@ export class GroupChat {
   /// What clicking a file card does; the workspace previews it or the system app opens it.
   fileOpenMode: "workspace" | "system" = "workspace";
 
+  private forward: ForwardFlow;
+
   constructor(private root: HTMLElement, private onChange: () => void, private selfName: () => string = () => '') {
+    this.forward = new ForwardFlow({
+      resolve: (id) => this.forwardItemById(id),
+      send: (items, target, progress) => this.sendForward(items, target, progress),
+      copy: (items) => void this.copyForwardItems(items),
+      remove: (ids) => this.deleteLocalMany(ids),
+      caption: async (target, text) => {
+        await invoke('v1_queue_group', { groupId: target.id, body: text, replyTo: null, mentions: [] });
+      },
+      merged: (items, target) => sendMergedForward(items, target),
+      repaint: () => this.paint('preserve'),
+      notify: (message) => this.notify(message),
+      refresh: async () => { await this.load(false, true); },
+    });
     // Both listeners are delegated: `view()` rebuilds the whole section on
     // every render, so per-node handlers would be dropped on the next tick.
+    // Selection mode swallows clicks on bubbles: the whole row is the toggle.
+    this.root.addEventListener(
+      'click',
+      (event) => {
+        if (!this.forward.active) return;
+        const row = (event.target as HTMLElement | null)?.closest<HTMLElement>('.message-row');
+        const id = row?.dataset.id;
+        if (!row || !id) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.forward.toggle(id);
+        const on = this.forward.isSelected(id);
+        row.classList.toggle('selected', on);
+        row.querySelector('.select-circle')?.classList.toggle('on', on);
+      },
+      true,
+    );
     this.root.addEventListener('input', (event) => {
       const target = event.target as HTMLElement | null;
       if (target?.id === 'group-pick-filter') {
@@ -312,7 +346,75 @@ export class GroupChat {
     </section>`;
   }
 
+  private forwardItem(message: GroupMessage): ForwardItem {
+    return {
+      id: message.id,
+      sender_name: message.sender === this.self ? (this.selfName() || t('我')) : message.sender_name,
+      created_at: message.created_at,
+      body: message.body,
+      kind: message.kind === 'file' ? 'file' : 'text',
+      file_name: message.file_name,
+    };
+  }
+
+  private forwardItemById(id: string): ForwardItem | null {
+    const message = this.messages.find((item) => item.id === id);
+    return message ? this.forwardItem(message) : null;
+  }
+
+  private async copyForwardItems(items: ForwardItem[]): Promise<void> {
+    const text = items
+      .map((item) =>
+        item.kind === 'file' ? `[${t('文件')}] ${item.file_name ?? item.body}` : item.body,
+      )
+      .join('\n');
+    try {
+      await navigator.clipboard?.writeText(text);
+    } catch {
+      this.notify(t('复制失败'));
+    }
+  }
+
+  private async deleteLocalMany(ids: string[]): Promise<void> {
+    if (!isTauri() || !ids.length || !this.groupId) return;
+    await invoke('v1_delete_messages', { kind: 'group', id: this.groupId, ids });
+    await this.load();
+  }
+
+  /// Mirrors DirectChat.sendForward: text carries its origin and attachments are
+  /// re-queued from the backend-resolved local path.
+  private async sendForward(
+    items: ForwardItem[],
+    target: ForwardTarget,
+    progress: (done: number, total: number) => void,
+  ): Promise<void> {
+    let done = 0;
+    for (const item of items) {
+      if (target.kind === 'direct') {
+        if (item.kind === 'file') {
+          const source = await invoke<{ name: string; path: string } | null>('v1_attachment_for_forward', { messageId: item.id });
+          if (!source) throw new Error(t('文件尚未接收完成或已被移动'));
+          await invoke('v1_queue_direct_file', { peer: target.id, path: source.path });
+        } else {
+          const label = `${t('转发自')} ${item.sender_name} · ${formatStamp(item.created_at)}`;
+          await invoke('v1_queue_direct', { peer: target.id, body: `${label}\n${item.body}` });
+        }
+      } else {
+        if (item.kind === 'file') {
+          const source = await invoke<{ name: string; path: string } | null>('v1_group_attachment_for_forward', { groupId: target.id, messageId: item.id });
+          if (!source) throw new Error(t('文件尚未接收完成或已被移动'));
+          await invoke('v1_queue_group_file', { groupId: target.id, path: source.path });
+        } else {
+          const label = `${t('转发自')} ${item.sender_name} · ${formatStamp(item.created_at)}`;
+          await invoke('v1_queue_group', { groupId: target.id, body: `${label}\n${item.body}` });
+        }
+      }
+      progress(++done, items.length);
+    }
+  }
+
   clear(): void {
+    this.forward.reset();
     if (this.groupId) invalidatePeerAvatars();
     this.groupId = ''; this.readOnly = false; this.generation++; this.notice = ''; this.noticeOpen = false; this.quoted = null;
     this.noticeExpanded = false; this.noticeOverflows = false; this.memberFilter = '';
@@ -2079,6 +2181,10 @@ export class GroupChat {
       void this.recall(message);
     });
     items.push({
+      label: t('多选消息'),
+      run: () => { this.forward.begin(message.id); },
+    });
+    items.push({
       label: t("复制文字"),
       run: () => {
         void navigator.clipboard?.writeText(message.body).catch(() => {});
@@ -2151,6 +2257,10 @@ export class GroupChat {
       return;
     }
     showContextMenu(event, [
+      {
+        label: t('多选消息'),
+        run: () => { this.forward.begin(message.id); },
+      },
       {
         label: t("用默认程序打开"),
         run: () => {
@@ -2227,6 +2337,14 @@ export class GroupChat {
       const incoming = message.sender !== this.self;
       const row = document.createElement('div'); row.className = `message-row${incoming ? ' incoming' : ''}`; row.dataset.id = message.id;
       if (groupedMessage(previous, message)) row.classList.add('grouped');
+      if (this.forward.active) {
+        row.classList.add('selecting');
+        if (this.forward.isSelected(message.id)) row.classList.add('selected');
+        const circle = document.createElement('span');
+        circle.className = `select-circle${this.forward.isSelected(message.id) ? ' on' : ''}`;
+        circle.setAttribute('aria-hidden', 'true');
+        row.append(circle);
+      }
       if (incoming && message.mentions.includes(this.self)) row.classList.add('mentioned-row');
       const senderName = incoming ? message.sender_name : this.selfName() || t('我');
       const avatar = messageAvatar(incoming ? message.sender : 'self', senderName);
@@ -2442,6 +2560,19 @@ export class GroupChat {
           toggle.addEventListener('click', (event) => { event.stopPropagation(); void this.toggleTransfer(message.id, paused); });
           card.append(toggle);
         }
+        bubble.append(card);
+      } else if (isForwardCard(message.id)) {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "forward-card";
+        const title = document.createElement("span");
+        title.className = "forward-card-title";
+        title.textContent = t('聊天记录');
+        const preview = document.createElement("span");
+        preview.className = "forward-card-preview";
+        preview.textContent = message.body;
+        card.append(title, preview);
+        card.addEventListener('click', () => { void openForwardDetail(message.id, message.body); });
         bubble.append(card);
       } else {
         const body = document.createElement("div");

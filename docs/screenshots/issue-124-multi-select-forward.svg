@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="600" viewBox="0 0 680 600" font-family="'Segoe UI','Microsoft YaHei',sans-serif">
+  <rect width="680" height="600" fill="#f4eee7"/>
+  <text x="20" y="30" font-size="15" font-weight="600" fill="#3f352f">多选转发与目标选择（issue #124）</text>
+  <!-- multi-select rows -->
+  <text x="20" y="64" font-size="12" fill="#6f6257">多选：每行圆圈，点整行切换选中</text>
+  <rect x="20" y="76" width="640" height="40" rx="9" fill="#fffdfa" stroke="#e6dccf"/>
+  <circle cx="46" cy="96" r="9" fill="none" stroke="#e6dccf" stroke-width="1.5"/>
+  <rect x="70" y="86" width="120" height="20" rx="6" fill="#f8f1e9"/><text x="130" y="100" text-anchor="middle" font-size="12" fill="#3f352f">收到，马上处理</text>
+  <rect x="20" y="120" width="640" height="40" rx="9" fill="#f8f1e9" stroke="#e6dccf"/>
+  <circle cx="46" cy="140" r="9" fill="#a35d42"/><path d="M42 140 l3 3 l6 -7" fill="none" stroke="#fffaf5" stroke-width="1.6"/>
+  <rect x="70" y="130" width="120" height="20" rx="6" fill="#fffdfa"/><text x="130" y="144" text-anchor="middle" font-size="12" fill="#3f352f">文件我发你了</text>
+  <rect x="20" y="164" width="640" height="40" rx="9" fill="#fffdfa" stroke="#e6dccf"/>
+  <circle cx="46" cy="184" r="9" fill="none" stroke="#e6dccf" stroke-width="1.5"/>
+  <rect x="70" y="174" width="90" height="20" rx="6" fill="#f8f1e9"/><text x="115" y="188" text-anchor="middle" font-size="12" fill="#3f352f">好的没问题</text>
+  <!-- bar -->
+  <rect x="180" y="216" width="320" height="34" rx="14" fill="#fffaf5" stroke="#e6dccf"/>
+  <text x="200" y="238" font-size="12" fill="#6f6257">已选 1 条</text>
+  <text x="278" y="238" font-size="12" fill="#3f352f">逐条转发</text>
+  <text x="350" y="238" font-size="12" fill="#3f352f">合并转发</text>
+  <text x="422" y="238" font-size="12" fill="#3f352f">复制</text>
+  <text x="462" y="238" font-size="12" fill="#b4442f">删除</text>
+  <!-- two-pane picker -->
+  <text x="20" y="286" font-size="12" fill="#6f6257">转发目标：双栏面板（搜索 + 最近转发 + 会话列表 / 消息预览 + 留言）</text>
+  <rect x="20" y="298" width="640" height="280" rx="18" fill="#fffdfa" stroke="#e6dccf"/>
+  <rect x="20" y="298" width="250" height="280" rx="18" fill="#fffaf5" stroke="#e6dccf"/>
+  <rect x="36" y="314" width="218" height="28" rx="14" fill="#fffdfa" stroke="#ddcbbb"/><text x="48" y="333" font-size="12" fill="#9a8c7e">搜索</text>
+  <text x="36" y="368" font-size="11" fill="#9a8c7e">最近转发</text>
+  <rect x="36" y="378" width="38" height="38" rx="10" fill="#f3e2d9"/><text x="55" y="403" text-anchor="middle" font-size="14" fill="#a35d42">张</text>
+  <rect x="84" y="378" width="38" height="38" rx="10" fill="#f8f1e9"/><text x="103" y="403" text-anchor="middle" font-size="14" fill="#6f6257">群</text>
+  <rect x="132" y="378" width="38" height="38" rx="10" fill="#f8f1e9"/><text x="151" y="403" text-anchor="middle" font-size="14" fill="#6f6257">王</text>
+  <text x="36" y="446" font-size="11" fill="#9a8c7e">最近聊天</text>
+  <circle cx="46" cy="468" r="8" fill="none" stroke="#ddcbbb" stroke-width="1.5"/>
+  <text x="64" y="473" font-size="12" fill="#3f352f">张伟</text>
+  <rect x="28" y="490" width="224" height="34" rx="6" fill="#f3e2d9"/>
+  <circle cx="46" cy="507" r="8" fill="#a35d42" stroke="#a35d42" stroke-width="2"/><circle cx="46" cy="507" r="3" fill="#fffdfa"/>
+  <text x="64" y="512" font-size="12" fill="#3f352f">项目讨论群</text><text x="240" y="512" text-anchor="end" font-size="11" fill="#9a8c7e">群</text>
+  <circle cx="46" cy="544" r="8" fill="none" stroke="#ddcbbb" stroke-width="1.5"/>
+  <text x="64" y="549" font-size="12" fill="#3f352f">设计评审群</text>
+  <!-- right pane -->
+  <text x="292" y="330" font-size="15" font-weight="600" fill="#3f352f">发送给 项目讨论群</text>
+  <rect x="292" y="344" width="348" height="120" rx="10" fill="#f8f1e9"/>
+  <text x="306" y="366" font-size="12" fill="#6f6257">聊天记录（3 条）</text>
+  <text x="306" y="390" font-size="12" fill="#9a8c7e">李雷：收到，我马上处理</text>
+  <text x="306" y="412" font-size="12" fill="#9a8c7e">我：这个文件我发你了</text>
+  <text x="306" y="434" font-size="12" fill="#9a8c7e">李雷：好的没问题</text>
+  <rect x="292" y="476" width="348" height="32" rx="6" fill="#fffdfa" stroke="#ddcbbb"/><text x="306" y="497" font-size="12" fill="#9a8c7e">给朋友留言</text>
+  <rect x="534" y="524" width="52" height="30" rx="6" fill="none" stroke="#ddcbbb"/><text x="560" y="544" text-anchor="middle" font-size="12" fill="#6f6257">取消</text>
+  <rect x="594" y="524" width="46" height="30" rx="6" fill="#a35d42"/><text x="617" y="544" text-anchor="middle" font-size="12" fill="#fffdfa">发送</text>
+  <!-- merged card -->
+  <text x="20" y="596" font-size="11" fill="#9a8c7e">合并转发以聊天记录卡片呈现，点开可查看各条原始发送者、时间与内容</text>
+</svg>
