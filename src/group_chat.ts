@@ -18,6 +18,10 @@ import { caretTextBefore, createImageNode, editorParts, editorQueueParts, editor
 
 type TextPreview = { name: string; kind: string; text: string };
 
+/// Sentinel for the owner/admin "mention everyone" action. It is never sent on the wire:
+/// the picker expands it into one entry per active member, so the protocol stays unchanged.
+const MENTION_ALL = '@all';
+
 type GroupMessage = {
   id: string;
   group_id: string;
@@ -1400,9 +1404,22 @@ export class GroupChat {
   }
 
   selectMention(member: string): void {
-    const target = this.members.find((item) => item.member === member && item.active);
     const input = this.root.querySelector<HTMLElement>("#group-input");
-    if (!target || !input) return;
+    if (!input) return;
+    if (member === MENTION_ALL) {
+      if (!this.canManage) return;
+      const targets = this.members.filter((item) => item.active && item.member !== this.self);
+      if (!targets.length) return;
+      replaceCaretMention(input, t("@所有人"));
+      this.drafts.set(this.groupId, editorText(input));
+      for (const target of targets) this.mentioned.set(target.member, target.display_name);
+      this.mentionQuery = null;
+      this.paintMentionPicker();
+      input.focus();
+      return;
+    }
+    const target = this.members.find((item) => item.member === member && item.active);
+    if (!target) return;
     const name = target.display_name;
     replaceCaretMention(input, name);
     this.drafts.set(this.groupId, editorText(input));
@@ -1454,12 +1471,21 @@ export class GroupChat {
         member.member !== this.self &&
         (query === "" || member.display_name.toLowerCase().includes(query)),
     );
-    if (!candidates.length) {
+    const canMentionAll = this.canManage && "@所有人".toLowerCase().includes(query);
+    if (!candidates.length && !canMentionAll) {
       box.hidden = true;
       return;
     }
     box.hidden = false;
-    for (const member of candidates.slice(0, 8)) {
+    if (canMentionAll) {
+      const all = document.createElement("button");
+      all.className = "outline mention-all";
+      all.textContent = t("@所有人");
+      all.dataset.action = "group-mention";
+      all.dataset.member = MENTION_ALL;
+      box.append(all);
+    }
+    for (const member of candidates.slice(0, canMentionAll ? 7 : 8)) {
       const button = document.createElement("button");
       button.className = "outline";
       button.textContent = member.display_name;
@@ -2539,7 +2565,7 @@ export class GroupChat {
     if (input) {
       // Rebuild inline sticker nodes after a full page re-render so the staged
       // entry never outlives its DOM node ("图片节点已改变" dead-end).
-      if (this.editorSnapshot && this.staged.length)
+      if (this.editorSnapshot)
         setEditorFromSnapshot(input, this.editorSnapshot, this.imageRefs());
       else {
         setEditorText(input, this.drafts.get(this.groupId) ?? "");
