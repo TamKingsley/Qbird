@@ -8,6 +8,38 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+## [0.1.18] - 2026-12-06
+
+### Added / 新增
+
+- WeChat-style multi-select forwarding for direct and group chats: forward a batch of messages as one bundled chat-log card (merged) or as individual messages (one by one), preserving images and files.
+- 微信式多选转发：单聊与群聊均可将多条消息打包为一张聊天记录卡片（合并转发），或逐条原样转发，图片与文件都会一并转发。
+- A two-pane forward target picker with search, recent targets and a message preview, plus an optional note.
+- 双栏转发目标选择器：支持搜索、最近转发与消息预览，并可附一句留言。
+- Group owners and admins can mention everyone with a single `@所有人` entry; ordinary members do not see it.
+- 群主与管理员可通过 `@所有人` 一键提及全体成员；普通成员不显示该项。
+- Incoming file offers raise a notification once per offer, so the recipient sees a prompt without spamming on retries.
+- 文件请求到达时提醒接收方，且同一请求只提醒一次，重试不会重复刷屏。
+- A unified pending banner groups mentions, files to receive and unread chats under the chat header; it stays on one line until expanded.
+- 会话标题下方新增统一待处理横幅，按提及、待接收文件与未读消息分组，默认收起为一行。
+
+### Changed / 变更
+
+- Selected `@mentions` in the composer are atomic chips: backspace removes them whole instead of one character at a time.
+- 输入框中选中的 `@提及` 为原子节点：退格会整体删除，不会逐字删除。
+- A completed file bubble offers *Open file* and *Show in folder*; image bubbles keep *Preview*.
+- 已完成的文件气泡提供「打开文件」与「打开文件夹」；图片气泡仍为「预览」。
+
+### Fixed / 修复
+
+- The everyone mention no longer renders a double at sign (`@@所有人`).
+- 修复 `@所有人` 显示为双 `@`（`@@所有人`）的问题。
+- Deferred file offers no longer block later messages from being notified.
+- 修复待确认的文件请求阻塞后续消息通知的问题。
+- After the recipient accepts a file, the sender sees a centred "recipient received the file" receipt.
+- 接收方接收文件后，发送方会看到居中的「对方已接收文件」提示。
+
+
 ## [0.1.17] - 2026-12-04
 
 > [!WARNING]
