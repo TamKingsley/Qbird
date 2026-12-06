@@ -8,6 +8,44 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+## [0.1.19] - 2026-12-06
+
+### Added / 新增
+
+- Theme switching in Settings → General → Appearance: follow system, light or dark, combined with the classic warm palette or the new blush palette.
+- 设置 → 常规 → 外观：明暗支持跟随系统 / 亮色 / 暗色，配色支持原版暖色与新增加的樱粉两套。
+- The native Windows titlebar follows the app theme, so a dark app no longer sits under a light caption bar.
+- Windows 原生标题栏跟随应用主题，暗色界面配暗色标题栏。
+- All four windows (main, chat records, notice overlay, capture overlay) resolve the same palette.
+- 四个窗口（主窗口、聊天记录、通知浮层、截图浮层）共用一套配色。
+- Traditional Chinese and English are now complete for the settings, contacts, discovery, group, viewer and cropper surfaces: 86 missing dictionary keys were added and 179 hardcoded Chinese strings now go through the translator.
+- 繁体中文与英文补全：设置、通讯录、发现、群组、看图器与头像裁剪页共补齐 86 个缺失字典项，179 处硬编码中文改为走翻译函数。
+
+### Changed / 变更
+
+- Every hardcoded colour in the stylesheets now resolves through theme tokens, so palettes and dark mode apply consistently instead of leaving cream blocks behind.
+- 样式表中所有硬编码颜色改为主题变量，切换配色与暗色时不再残留米色块。
+- Dynamic strings use whole sentences with placeholders rather than glued Chinese measure words, so English word order and punctuation hold.
+- 动态文案改用带占位符的整句，不再拼接中文量词，英文语序与标点正确。
+
+### Fixed / 修复
+
+- Dark mode showed near-white blocks and unreadable text in menus, settings tabs, the About cards and the records window.
+- 修复暗色模式下菜单、设置页标签、关于卡片与聊天记录窗出现亮色块、文字看不清的问题。
+- The blush palette left several surfaces on the classic cream colour.
+- 修复樱粉配色下部分区域仍是原版米色的问题。
+- The titlebar did not follow theme changes, and a failed theme call was silently swallowed.
+- 修复标题栏不跟随主题切换、主题调用失败被静默忽略的问题。
+- With "hide the main window while capturing" enabled, the screenshot could still contain Qbird mid fade-out.
+- 修复开启「截图时隐藏主窗口」后画面里仍出现 Qbird 的问题。
+- The notice overlay's dismiss button always showed Chinese, because its label was never applied from the dictionary.
+- 修复通知浮层「忽略全部」按钮始终显示中文的问题（文案从未被赋值）。
+
+### Internal / 内部
+
+- New static gates in `pnpm verify`: `scripts/theme.test.mjs` checks token completeness and WCAG contrast for every palette, `scripts/i18n-keys.test.mjs` checks that every `t()` literal exists, that no English entry contains Chinese, and that placeholders match across languages.
+- `pnpm verify` 新增两项静态门禁：`scripts/theme.test.mjs` 校验四套配色的 token 完整性与 WCAG 对比度，`scripts/i18n-keys.test.mjs` 校验 `t()` 字面量均有定义、英文列无中文、占位符三语一致。
+
 ## [0.1.18] - 2026-12-06
 
 ### Added / 新增
@@ -27,7 +65,7 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 - Selected `@mentions` in the composer are atomic chips: backspace removes them whole instead of one character at a time.
 - 输入框中选中的 `@提及` 为原子节点：退格会整体删除，不会逐字删除。
-- A completed file bubble offers *Open file* and *Show in folder*; image bubbles keep *Preview*.
+- A completed file bubble offers _Open file_ and _Show in folder_; image bubbles keep _Preview_.
 - 已完成的文件气泡提供「打开文件」与「打开文件夹」；图片气泡仍为「预览」。
 
 ### Fixed / 修复
@@ -38,7 +76,6 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 - 修复待确认的文件请求阻塞后续消息通知的问题。
 - After the recipient accepts a file, the sender sees a centred "recipient received the file" receipt.
 - 接收方接收文件后，发送方会看到居中的「对方已接收文件」提示。
-
 
 ## [0.1.17] - 2026-12-04
 
