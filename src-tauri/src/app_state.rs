@@ -1490,6 +1490,54 @@ pub fn v1_save_temp_image(state: tauri::State<'_, AppState>, bytes: Vec<u8>, ext
     path.to_str().map(str::to_owned).ok_or_else(|| "截图路径无效".to_owned())
 }
 
+/// Waits for `frames` presented frames. Hiding a window is asynchronous: DWM can
+/// keep painting it for a frame or two, and a desktop BitBlt taken in that window
+/// captures the app itself. Flushing is cheaper and more precise than sleeping.
+#[cfg(windows)]
+fn flush_compositor(frames: usize) {
+    use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+    for _ in 0..frames {
+        // SAFETY: DwmFlush takes no arguments and has no preconditions.
+        let _ = unsafe { DwmFlush() };
+    }
+}
+
+#[cfg(not(windows))]
+fn flush_compositor(_frames: usize) {}
+
+/// Hides a window through Win32 instead of Tauri's dispatcher.
+///
+/// `WebviewWindow::hide()` posts a message and returns: if the event loop is
+/// busy the window is still on screen when the grab runs, which is exactly how
+/// Qbird used to end up in its own screenshots. ShowWindow blocks until the
+/// owning thread has applied it, so the window is gone before we return.
+#[cfg(windows)]
+fn force_hide(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    if let Ok(hwnd) = window.hwnd() {
+        // SAFETY: hwnd belongs to a live window; hiding an already hidden window
+        // is a documented no-op.
+        unsafe { ShowWindow(hwnd.0, SW_HIDE); }
+    }
+}
+
+#[cfg(not(windows))]
+fn force_hide(_window: &tauri::WebviewWindow) {}
+
+/// Mirror of [`force_hide`]; Tauri's `show()` is called first so its internal
+/// visibility flag stays in sync, then Win32 guarantees the window is back.
+#[cfg(windows)]
+fn force_show(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
+    if let Ok(hwnd) = window.hwnd() {
+        // SAFETY: same as force_hide; showing a visible window is a no-op.
+        unsafe { ShowWindow(hwnd.0, SW_SHOW); }
+    }
+}
+
+#[cfg(not(windows))]
+fn force_show(_window: &tauri::WebviewWindow) {}
+
 /// Rolls a failed capture start all the way back: no overlay window, no stale
 /// shot, and the main window visible again. Callers only supply the message.
 fn abort_capture(
@@ -1498,7 +1546,11 @@ fn abort_capture(
     message: &str,
 ) -> Result<(), String> {
     if let Some(overlay) = overlay { let _ = overlay.destroy(); }
-    if let Some(main) = app.get_webview_window("main") { let _ = main.show(); let _ = main.set_focus(); }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        force_show(&main);
+        let _ = main.set_focus();
+    }
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(mut slot) = state.capture.lock() { *slot = None; }
     }
@@ -1515,18 +1567,21 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
     if app.get_webview_window("capture").is_some() { return Ok(()); }
     let hide_main = hide_main.unwrap_or(true);
     if hide_main {
-        if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.hide();
+            force_hide(&window);
+        }
+        // The grab must not see the window mid-hide. DwmFlush returns once the
+        // next composed frame has been presented, which is both correct and
+        // cheaper than the fixed 180 ms sleep this replaces.
+        flush_compositor(3);
     }
     // Kick the grab off first and build the overlay while it runs. Creating the
     // webview takes a few hundred milliseconds and the overlay must stay invisible
     // until its page has painted the shot, so doing the two in sequence left the
     // desktop uncovered for the whole round trip — visible as a pause between the
     // main window vanishing and the overlay appearing.
-    let job = tauri::async_runtime::spawn_blocking(move || {
-        // Give the compositor a moment so the hidden window is not part of the shot.
-        if hide_main { std::thread::sleep(std::time::Duration::from_millis(180)); }
-        crate::capture::capture()
-    });
+    let job = tauri::async_runtime::spawn_blocking(move || crate::capture::capture());
     // A fullscreen window only covers the primary monitor. Place a borderless
     // window at the virtual desktop origin with its exact physical size instead,
     // so secondary monitors (including ones at negative coordinates) are selectable.
@@ -1571,7 +1626,11 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
     window.on_window_event(move |event| {
         // Safety net: the app must never stay invisible if the overlay goes away.
         if let tauri::WindowEvent::Destroyed = event {
-            if let Some(main) = handle.get_webview_window("main") { let _ = main.show(); let _ = main.set_focus(); }
+            if let Some(main) = handle.get_webview_window("main") {
+                let _ = main.show();
+                force_show(&main);
+                let _ = main.set_focus();
+            }
             if let Some(state) = handle.try_state::<AppState>() {
                 if let Ok(mut slot) = state.capture.lock() { *slot = None; }
             }
@@ -1633,6 +1692,7 @@ pub fn v1_end_capture(app: tauri::AppHandle, path: Option<String>) -> Result<(),
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.unminimize();
         let _ = main.show();
+        force_show(&main);
         let _ = main.set_focus();
     }
     if let Some(path) = path { let _ = app.emit("qbird://capture-done", path); }

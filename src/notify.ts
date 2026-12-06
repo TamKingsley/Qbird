@@ -2,8 +2,17 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./notify.css";
 import { t } from "./i18n";
+import { initTheme } from "./theme";
 
-type Notice = { kind: "direct" | "group" | "invite"; id: string; preview: string; ts: number; name?: string };
+void initTheme();
+
+type Notice = {
+  kind: "direct" | "group" | "invite";
+  id: string;
+  preview: string;
+  ts: number;
+  name?: string;
+};
 type Entry = Notice & { name: string; count: number };
 
 const COLLAPSED_ROWS = 3;
@@ -26,8 +35,9 @@ let hideTimer: number | null = null;
 const keyOf = (payload: { kind: string; id: string }): string => `${payload.kind}:${payload.id}`;
 
 function fallbackName(entry: Notice): string {
-  return entry.name || (
-    entry.kind === "group" ? t("群消息") : entry.kind === "invite" ? t("群聊邀请") : t("新的消息")
+  return (
+    entry.name ||
+    (entry.kind === "group" ? t("群消息") : entry.kind === "invite" ? t("群聊邀请") : t("新的消息"))
   );
 }
 

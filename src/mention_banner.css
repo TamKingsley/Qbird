@@ -9,22 +9,22 @@
   width: 100%;
   margin: 0 0 10px;
   padding: 8px 12px;
-  border: 1px solid #e3b899;
+  border: 1px solid var(--line-input);
   border-radius: 9px;
-  background: #fff3e8;
-  color: #8a4f2d;
+  background: var(--accent-wash);
+  color: var(--text);
   font: inherit;
   font-size: 13px;
   font-weight: 600;
   text-align: left;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(120, 80, 50, 0.08);
+  box-shadow: 0 2px 8px var(--shadow);
 }
 .mention-banner[hidden] {
   display: none;
 }
 .mention-banner:hover {
-  background: #ffe9d6;
+  background: var(--accent-tint);
 }
 .mention-banner:focus-visible {
   outline: 2px solid var(--accent);
@@ -37,8 +37,8 @@
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: #d77a45;
-  color: #fff;
+  background: var(--accent);
+  color: var(--on-accent);
   font-size: 13px;
   line-height: 1;
 }
@@ -50,8 +50,8 @@
   min-width: 20px;
   padding: 1px 6px;
   border-radius: 999px;
-  background: #d77a45;
-  color: #fff;
+  background: var(--accent);
+  color: var(--on-accent);
   font-size: 11px;
   font-weight: 700;
   text-align: center;

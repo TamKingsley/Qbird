@@ -123,7 +123,7 @@ test("the manage-mode ✕ keeps its own size instead of inheriting the thumbnail
   const badge = css.slice(css.indexOf(".sticker-remove {"), css.indexOf(".sticker-remove:hover"));
   assert.match(badge, /position:\s*absolute/, "badge floats over the corner");
   assert.match(badge, /width:\s*20px/, "badge stays small");
-  assert.match(badge, /background:\s*#c0563d/, "badge stays visible");
+  assert.match(badge, /background:\s*var\(--danger\)/, "badge stays visible");
 });
 
 test("every sticker action string has a translation", () => {

@@ -4,6 +4,7 @@ pub mod avatar;
 pub mod base64;
 pub mod network_info;
 pub mod notice;
+mod titlebar;
 mod tray_lang;
 pub mod plugins;
 pub mod backup;
@@ -281,6 +282,7 @@ pub fn run() {
             app_state::v1_pending_file_offers,
             app_state::v1_resolve_file_offer,
             app_state::v1_capture_screen,
+            titlebar::v1_set_titlebar_dark,
             app_state::v1_begin_capture,
             app_state::v1_capture_current,
             app_state::v1_capture_windows,

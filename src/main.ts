@@ -25,6 +25,9 @@ import { loadUntilFound } from './search_navigation';
 import { moreMenuHtml } from './more_menu';
 import { isComposerInput } from './emoji_panel';
 import { PendingBanner } from './pending_banner';
+import { initTheme, getPalette, getAppearance, setPalette, setAppearance } from './theme';
+
+void initTheme();
 
 type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile";
 const root = document.querySelector<HTMLDivElement>("#app");
@@ -1970,6 +1973,20 @@ function generalSettingsHtml(): string {
       <label for="app-language">${t("settings.language")}</label>
       <div class="probe-row"><select id="app-language">${langs}</select></div>
       <small>${t("settings.languageHint")}</small>
+    </div>
+    <div class="probe-box"><h3>${t("settings.appearance")}</h3>
+      <label for="theme-palette">${t("settings.themePalette")}</label>
+      <div class="probe-row"><select id="theme-palette">
+        <option value="classic" ${getPalette() === "classic" ? "selected" : ""}>${t("settings.themeClassic")}</option>
+        <option value="blush" ${getPalette() === "blush" ? "selected" : ""}>${t("settings.themeBlush")}</option>
+      </select></div>
+      <label for="theme-mode">${t("settings.themeMode")}</label>
+      <div class="probe-row"><select id="theme-mode">
+        <option value="system" ${getAppearance() === "system" ? "selected" : ""}>${t("settings.modeSystem")}</option>
+        <option value="light" ${getAppearance() === "light" ? "selected" : ""}>${t("settings.modeLight")}</option>
+        <option value="dark" ${getAppearance() === "dark" ? "selected" : ""}>${t("settings.modeDark")}</option>
+      </select></div>
+      <small>${t("settings.appearanceHint")}</small>
     </div>
     <div class="probe-box"><h3>${t("settings.chatDisplay")}</h3>
       <p><label><input id="chat-show-seconds" type="checkbox" ${getShowSeconds() ? "checked" : ""}> ${t("settings.showSeconds")}</label></p>
@@ -5746,6 +5763,15 @@ app.addEventListener("change", (event) => {
     setLang(target.value as Lang);
     syncLangToBackend(getLang());
     render();
+    return;
+  }
+  if (target instanceof HTMLSelectElement && target.id === "theme-palette") {
+    void setPalette(target.value === "blush" ? "blush" : "classic");
+    return;
+  }
+  if (target instanceof HTMLSelectElement && target.id === "theme-mode") {
+    const value = target.value;
+    void setAppearance(value === "light" || value === "dark" ? value : "system");
     return;
   }
   if (target instanceof HTMLInputElement && target.dataset.exportTarget) {

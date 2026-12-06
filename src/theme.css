@@ -1,13 +1,20 @@
 /*
  * Shared design tokens for every Qbird window.
  *
- * style.css (main window) and capture.css (capture overlay) both import this
- * file, so a theme change only has to touch these variables. Keep this file to
- * tokens only: no element selectors, no layout rules.
+ * style.css (main window), capture.css (capture overlay) and the other
+ * windows import this file, so a theme change only has to touch these
+ * variables. Keep this file to tokens only: no element selectors, no layout
+ * rules.
  *
- * Future themes: add a `[data-theme="dark"]` block below that overrides the same
- * variable names. The capture overlay is a separate WebView, so whatever sets
- * the theme attribute on the main window must set it on capture.html as well.
+ * Two independent settings are expressed as attributes on <html>:
+ *   data-palette="classic" | "blush"   (colour family)
+ *   data-theme="light" | "dark"        (brightness)
+ * Declaration order below is intentional: later, more specific blocks win.
+ * The capture overlay is a separate WebView, so the theme script runs there
+ * too and keeps these attributes in sync.
+ *
+ * Contrast values are verified by scripts/theme.test.mjs: body text >= 4.5:1,
+ * meta text >= 3:1, focus ring >= 3:1. No surface may be pure white or black.
  */
 :root {
   /* surfaces */
@@ -18,13 +25,13 @@
   --surface-hover: #efe4d8;
 
   /* lines */
-  --line: #e6dccf;
+  --line: #d9ccba;
   --line-input: #ddcbbb;
 
   /* text */
   --text: #3f352f;
   --text-2: #6f6257;
-  --text-3: #9a8c7e;
+  --text-3: #88796c;
 
   /* accent */
   --accent: #a35d42;
@@ -32,7 +39,18 @@
   --accent-wash: #f0e4d8;
   --accent-tint: #f8f1e9;
   --on-accent: #ffffff;
+  --on-accent-soft: #1a1412;
+  --on-danger: #ffffff;
   --warn-bg: #f5e9df;
+  --focus-ring: #a35d42;
+  --ok: #4f6b3f;
+  --warn: #96563f;
+  --danger: #b3402a;
+  --danger-wash: #f7e6e0;
+
+  /* depth */
+  --shadow: rgba(80, 60, 40, 0.1);
+  --overlay: rgba(63, 53, 47, 0.32);
 
   /* radii */
   --r-xl: 16px;
@@ -49,4 +67,89 @@
   --fs-mini: 11px;
 
   font-family: var(--font-ui);
+}
+
+:root[data-palette="blush"] {
+  --bg: #fff8fb;
+  --surface: #fdfaff;
+  --surface-warm: #fff4f9;
+  --surface-sunken: #fdf0f6;
+  --surface-hover: #f6e4ed;
+  --line: #e2cad6;
+  --line-input: #d6bbc9;
+  --text: #3d3038;
+  --text-2: #74596a;
+  --text-3: #8c6e80;
+  --accent: #b8567b;
+  --accent-soft: #d38aa6;
+  --accent-wash: #efd5e2;
+  --accent-tint: #fdf0f6;
+  --on-accent: #ffffff;
+  --on-accent-soft: #1a1412;
+  --on-danger: #ffffff;
+  --warn-bg: #f7e4ec;
+  --focus-ring: #b8567b;
+  --ok: #4f6b3f;
+  --warn: #96563f;
+  --danger: #b3402a;
+  --danger-wash: #f7e6e0;
+  --shadow: rgba(176, 120, 150, 0.12);
+  --overlay: rgba(63, 53, 47, 0.32);
+}
+
+:root[data-theme="dark"] {
+  --bg: #1e1916;
+  --surface: #28211d;
+  --surface-warm: #2e2723;
+  --surface-sunken: #221c19;
+  --surface-hover: #332b25;
+  --line: #3b312a;
+  --line-input: #4a3d34;
+  --text: #ece2d8;
+  --text-2: #ac9b8c;
+  --text-3: #9c8b7c;
+  --accent: #d68f6c;
+  --accent-soft: #a96f52;
+  --accent-wash: #3d2b22;
+  --accent-tint: #2e2723;
+  --on-accent: #1a1412;
+  --on-accent-soft: #120d0b;
+  --on-danger: #1a1412;
+  --warn-bg: #3a2a22;
+  --focus-ring: #d68f6c;
+  --ok: #7fa568;
+  --warn: #cf9166;
+  --danger: #e0715f;
+  --danger-wash: #3d221e;
+  --shadow: rgba(10, 7, 5, 0.55);
+  --overlay: rgba(8, 6, 5, 0.62);
+  color-scheme: dark;
+}
+
+:root[data-palette="blush"][data-theme="dark"] {
+  --bg: #2a2328;
+  --surface: #342931;
+  --surface-warm: #3a2e36;
+  --surface-sunken: #2f262d;
+  --surface-hover: #40333c;
+  --line: #463941;
+  --line-input: #574550;
+  --text: #ddcdd6;
+  --text-2: #b89aa8;
+  --text-3: #9a7d8c;
+  --accent: #e2a0b8;
+  --accent-soft: #c9839e;
+  --accent-wash: #523b4a;
+  --accent-tint: #3a2e36;
+  --on-accent: #1a1412;
+  --on-accent-soft: #120d0b;
+  --on-danger: #1a1412;
+  --warn-bg: #422a34;
+  --focus-ring: #e2a0b8;
+  --ok: #7fa568;
+  --warn: #cf9166;
+  --danger: #e0715f;
+  --danger-wash: #3d221e;
+  --shadow: rgba(12, 8, 11, 0.55);
+  --overlay: rgba(10, 7, 9, 0.62);
 }
