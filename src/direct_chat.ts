@@ -1080,6 +1080,13 @@ export class DirectChat {
     }
   }
 
+  /// Open a received file with the system default application.
+  async openById(messageId: string): Promise<void> {
+    const message = this.messages.find((item) => item.id === messageId);
+    if (!message) return;
+    await this.openWithSystem(message);
+  }
+
   async reveal(messageId: string): Promise<void> {
     if (!isTauri()) return;
     try {
@@ -1383,6 +1390,7 @@ export class DirectChat {
       await invoke("v1_resolve_file_offer", { id, accept, dir: options.dir ?? null });
       this.offers = this.offers.filter((offer) => offer.message_id !== id);
       this.paintOffers();
+      document.dispatchEvent(new CustomEvent("qbird:offer-resolved", { detail: id }));
       const saved = options.dir ? t("，将保存到你选择的文件夹") : "";
       this.status(
         "#direct-file-status",
@@ -1554,18 +1562,37 @@ export class DirectChat {
         if (message.file_status === "completed") {
           const actions = document.createElement("div");
           actions.className = "file-actions";
-          const preview = document.createElement("button");
-          preview.className = "linkish";
-          preview.textContent = t("预览");
-          preview.dataset.action = "direct-preview";
-          preview.dataset.id = message.id;
+          if (this.isImageMessage(message)) {
+            const preview = document.createElement("button");
+            preview.className = "linkish";
+            preview.textContent = t("预览");
+            preview.dataset.action = "direct-preview";
+            preview.dataset.id = message.id;
+            actions.append(preview);
+          } else {
+            const open = document.createElement("button");
+            open.className = "linkish";
+            open.textContent = t("打开文件");
+            open.dataset.action = "direct-open";
+            open.dataset.id = message.id;
+            actions.append(open);
+          }
           const reveal = document.createElement("button");
           reveal.className = "linkish";
-          reveal.textContent = t("打开所在目录");
+          reveal.textContent = t("打开文件夹");
           reveal.dataset.action = "direct-reveal";
           reveal.dataset.id = message.id;
-          actions.append(preview, reveal);
+          actions.append(reveal);
           bubble.append(actions);
+          // The sender learns the transfer finished, so show it as a receipt.
+          if (!incoming) {
+            const receipt = document.createElement("div");
+            receipt.className = "file-receipt";
+            const label = document.createElement("span");
+            label.textContent = t("对方已接收文件");
+            receipt.append(label);
+            column.append(receipt);
+          }
         }
         column.append(bubble);
         this.ensurePreview(message);
@@ -1667,6 +1694,7 @@ function fileStatus(message: DirectMessage): string {
   if (status === "completed") return t("已完成");
   if (status === "failed") return message.file_error ?? t("失败");
   if (status === "paused") return message.file_error ?? t("已暂停");
+  if (message.file_error) return message.file_error;
   return t("等待对方");
 }
 
@@ -1779,6 +1807,7 @@ function fileMeta(message: DirectMessage, incoming: boolean): string {
       case "failed":
         return `${incoming ? t("接收中断") : t("发送失败")}${message.file_error ? `：${message.file_error}` : t(" · 重新连接后可续传")}`;
       default:
+        if (message.file_error) return message.file_error;
         return incoming ? t("等待接收") : t("等待对方在线");
     }
   })();

@@ -23,6 +23,7 @@ import { t, trError, getLang, setLang, syncLangToBackend, LANG_LABEL, type Lang 
 import { loadUntilFound } from './search_navigation';
 import { moreMenuHtml } from './more_menu';
 import { isComposerInput } from './emoji_panel';
+import { PendingBanner } from './pending_banner';
 
 type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile";
 const root = document.querySelector<HTMLDivElement>("#app");
@@ -5885,6 +5886,7 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'group-image') { void groupChat.pick('image'); return; }
   if (action?.dataset.action === 'direct-screenshot' || action?.dataset.action === 'group-screenshot') { void takeScreenshot(); return; }
   if (action?.dataset.action === 'group-file') { void groupChat.pick('file'); return; }
+  if (action?.dataset.action === 'group-open-file' && action.dataset.id) { void groupChat.openFileById(action.dataset.id); return; }
   if (action?.dataset.action === 'group-reveal-file' && action.dataset.id) {
     void invoke('v1_reveal_group_attachment', { groupId: groupChat.groupId, messageId: action.dataset.id })
       .catch((error) => { groupChat.notify(displayError(error)); });
@@ -5939,6 +5941,7 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'direct-older') { void direct.load(true); return; }
   if (action?.dataset.action === 'direct-preview' && action.dataset.id) { direct.openPreviewById(action.dataset.id); return; }
   if (action?.dataset.action === 'direct-reveal' && action.dataset.id) { void direct.reveal(action.dataset.id); return; }
+  if (action?.dataset.action === 'direct-open' && action.dataset.id) { void direct.openById(action.dataset.id); return; }
   if (action?.dataset.action === 'save-storage-quota') { void saveQuota(); return; }
   if (action?.dataset.action === 'debug-scan' || action?.dataset.action === 'debug-space') { void refreshDebugReports(); return; }
   if (action?.dataset.action === 'debug-log-view') {
@@ -6474,6 +6477,23 @@ if (isTauri()) {
   void listen<{ kind: "direct" | "group" | "invite"; id: string }>("qbird://open-chat", (event) => {
     void openFromNotice(event.payload);
   }).catch(() => undefined);
+  // One banner carries pending files, unread conversations and mentions.
+  const pendingBanner = new PendingBanner();
+  pendingBanner.start();
+  document.addEventListener("qbird:open-conversation", (event) => {
+    const detail = (event as CustomEvent<{ kind: string; id: string }>).detail;
+    if (!detail?.id) return;
+    if (detail.kind === "group" || detail.kind === "direct") {
+      void openFromNotice({ kind: detail.kind, id: detail.id });
+    }
+  });
+  // Group chat has no message poll; refresh its offer cards alongside the banner
+  // so a deferred file shows up without having to leave and reopen the group.
+  window.setInterval(() => {
+    if (page === "messages" && groupChat.groupId && !document.hidden) {
+      void groupChat.refreshOffers();
+    }
+  }, 3000);
   void refreshNoticeState();
   void refreshPrivacyState();
   void refreshContactRequests();

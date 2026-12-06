@@ -67,7 +67,9 @@ impl RetryQueue {
                 };
                 if let Some(item) = direct {
                     direct_cursor = Some(item.peer.clone());
-                    let key = format!("direct:{}", item.peer);
+                    // Backoff is per message, not per peer: a file stuck waiting for the
+                    // recipient's confirmation must not throttle that peer's later messages.
+                    let key = format!("direct:{}:{}", item.peer, item.id);
                     if ready(&backoff, &key) && !busy.swap(true, Ordering::AcqRel) {
                         let _gate = Gate(Arc::clone(&busy));
                         let success = address::parse_manual_address(&item.address).is_ok_and(|address| {
@@ -88,7 +90,9 @@ impl RetryQueue {
                 };
                 if let Some(item) = group {
                     group_cursor = Some(item.member.clone());
-                    let key = format!("group:{}", item.member);
+                    // A deferred group file must only back off itself, not every message
+                    // to this member. See the direct branch above.
+                    let key = format!("group:{}:{}", item.member, item.message_id);
                     if ready(&backoff, &key) && !busy.swap(true, Ordering::AcqRel) {
                         let _gate = Gate(Arc::clone(&busy));
                         let success = address::parse_manual_address(&item.address).is_ok_and(|address| {

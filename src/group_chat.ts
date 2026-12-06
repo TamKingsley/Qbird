@@ -473,6 +473,10 @@ export class GroupChat {
   }
 
   /// Group files waiting for a local yes/no after the sender's offer was deferred.
+  async refreshOffers(): Promise<void> {
+    await this.loadOffers();
+  }
+
   private async loadOffers(): Promise<void> {
     if (!isTauri() || !this.groupId) return;
     const groupId = this.groupId,
@@ -544,6 +548,7 @@ export class GroupChat {
       await invoke("v1_resolve_file_offer", { id, accept, dir: options.dir ?? null });
       this.offers = this.offers.filter((offer) => offer.message_id !== id);
       this.paintOffers();
+      document.dispatchEvent(new CustomEvent("qbird:offer-resolved", { detail: id }));
       this.status(
         "#group-file-status",
         accept ? t("已接受，等待对方重新发送") : t("已拒绝该群文件"),
@@ -784,7 +789,7 @@ export class GroupChat {
     const done = message.file_transferred ?? 0;
     if (message.file_status === 'completed') return t('已完成');
     if (message.file_status === 'failed') return message.file_error ?? t('传输失败');
-    if (message.file_status === 'paused') return t('已暂停');
+    if (message.file_status === 'paused') return message.file_error ?? t('已暂停');
     if (message.file_status === 'transferring') {
       const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
       const bits = speed > 0 ? ` · ${formatSpeed(speed)}` : '';
@@ -792,6 +797,9 @@ export class GroupChat {
       const etaText = eta >= 60 ? ` · ${t('剩余 {minutes} 分钟', { minutes: Math.ceil(eta / 60) })}` : eta > 0 ? ` · ${t('剩余 {seconds} 秒', { seconds: Math.ceil(eta) })}` : '';
       return `${t('传输中')}${percent}%${bits}${etaText}`;
     }
+    // A pending transfer with an error is waiting on the recipient's yes/no,
+    // not stuck in an unexplained "waiting to transfer" state.
+    if (message.file_error) return message.file_error;
     return t("等待传输");
   }
 
@@ -1995,6 +2003,13 @@ export class GroupChat {
     }
   }
 
+  /// Open a group file with the system default application.
+  async openFileById(messageId: string): Promise<void> {
+    const message = this.messages.find((item) => item.id === messageId);
+    if (!message) return;
+    await this.openWithSystem(message);
+  }
+
   private openWithSystem(message: GroupMessage): Promise<void> {
     return this.openSystemById(message.id);
   }
@@ -2372,13 +2387,29 @@ export class GroupChat {
           card.append(meta);
         }
         if (message.file_status === 'completed') {
-          const preview = document.createElement('button');
-          preview.className = 'linkish'; preview.textContent = t('预览');
-          preview.dataset.action = 'group-preview-file'; preview.dataset.id = message.id;
+          if (this.isImageMessage(message)) {
+            const preview = document.createElement('button');
+            preview.className = 'linkish'; preview.textContent = t('预览');
+            preview.dataset.action = 'group-preview-file'; preview.dataset.id = message.id;
+            card.append(preview);
+          } else {
+            const open = document.createElement('button');
+            open.className = 'linkish'; open.textContent = t('打开文件');
+            open.dataset.action = 'group-open-file'; open.dataset.id = message.id;
+            card.append(open);
+          }
           const reveal = document.createElement('button');
-          reveal.className = 'linkish'; reveal.textContent = t('打开所在目录');
+          reveal.className = 'linkish'; reveal.textContent = t('打开文件夹');
           reveal.dataset.action = 'group-reveal-file'; reveal.dataset.id = message.id;
-          card.append(preview, reveal);
+          card.append(reveal);
+          if (!incoming) {
+            const receipt = document.createElement('div');
+            receipt.className = 'file-receipt';
+            const label = document.createElement('span');
+            label.textContent = t('对方已接收文件');
+            receipt.append(label);
+            column.append(receipt);
+          }
         } else if (message.file_status === 'transferring' || message.file_status === 'paused') {
           const toggle = document.createElement('button'); toggle.className = 'linkish';
           const paused = message.file_status === 'paused'; toggle.textContent = paused ? t('继续') : t('暂停');

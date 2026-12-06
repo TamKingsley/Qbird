@@ -1285,6 +1285,14 @@ pub fn v1_group_file_offer_requests(state: tauri::State<'_, AppState>, group_id:
         .list_group_file_offer_requests(&group_id).map_err(|_| "无法读取待确认文件".to_owned())
 }
 
+/// Cross-conversation pending offers for the global "files waiting" banner.
+#[tauri::command]
+pub fn v1_pending_file_offers(state: tauri::State<'_, AppState>)
+    -> Result<Vec<crate::storage::FileOfferRequest>, String> {
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .list_pending_file_offers().map_err(|_| "无法读取待确认文件".to_owned())
+}
+
 /// Accepting a deferred offer lets the sender's next retry proceed automatically.
 /// `dir` is an optional one-shot "save as" destination for this file.
 #[tauri::command]
