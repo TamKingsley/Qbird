@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 /// Shared line icons for the composer toolbar. One visual language, meaning supplied by
 /// the button's aria-label/title, so the toolbar never turns into a row of text buttons.
 const PATHS: Record<string, string> = {
@@ -40,19 +41,19 @@ export function toolIcon(name: string): string {
 export function composerTools(sendAction: string, hint: string, media = true): string {
   return `<div class="compose-toolbar">
     <div class="tool-left">
-      <button type="button" class="tool-btn" data-action="toggle-emoji" aria-label="表情" title="表情" aria-expanded="false">${toolIcon("smile")}</button>
+      <button type="button" class="tool-btn" data-action="toggle-emoji" aria-label="${t("表情")}" title="${t("表情")}" aria-expanded="false">${toolIcon("smile")}</button>
       ${
         media
-          ? `<button type="button" class="tool-btn" data-action="${sendAction}-image" aria-label="图片" title="图片">${toolIcon("image")}</button>
-      <button type="button" class="tool-btn" data-action="${sendAction}-file" aria-label="文件" title="文件">${toolIcon("folder")}</button>
-      <button type="button" class="tool-btn" data-action="${sendAction}-screenshot" aria-label="截图" title="截图">${toolIcon("crop")}</button>`
+          ? `<button type="button" class="tool-btn" data-action="${sendAction}-image" aria-label="${t("图片")}" title="${t("图片")}">${toolIcon("image")}</button>
+      <button type="button" class="tool-btn" data-action="${sendAction}-file" aria-label="${t("文件")}" title="${t("文件")}">${toolIcon("folder")}</button>
+      <button type="button" class="tool-btn" data-action="${sendAction}-screenshot" aria-label="${t("截图")}" title="${t("截图")}">${toolIcon("crop")}</button>`
           : ""
       }
-      <button type="button" class="tool-btn" aria-label="语音" title="语音（后续支持）" disabled>${toolIcon("mic")}</button>
+      <button type="button" class="tool-btn" aria-label="${t("语音")}" title="${t("语音（后续支持）")}" disabled>${toolIcon("mic")}</button>
     </div>
     <div class="tool-right">
       <span class="compose-hint">${hint}</span>
-      <button type="button" class="send-btn" data-action="${sendAction}-send">发送</button>
+      <button type="button" class="send-btn" data-action="${sendAction}-send">${t("发送")}</button>
     </div>
   </div>`;
 }

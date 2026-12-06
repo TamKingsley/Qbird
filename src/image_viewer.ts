@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 // Zoomable, rotatable and draggable image viewer shared by the lightbox overlay and
 // the right workspace. It only ever receives a data/blob URL already in memory.
 export type ViewerHandle = {
@@ -6,12 +7,12 @@ export type ViewerHandle = {
 };
 
 /// Builds a viewer that fills its container; used by the workspace image tab.
-export function attachImageViewer(src: string, alt = "图片"): ViewerHandle {
+export function attachImageViewer(src: string, alt = t("图片")): ViewerHandle {
   return buildViewer(src, alt, { overlay: false });
 }
 
 /// Kept for existing call sites: opens the full-screen lightbox.
-export function showImage(src: string, alt = "图片"): void {
+export function showImage(src: string, alt = t("图片")): void {
   const viewer = buildViewer(src, alt, { overlay: true });
   document.body.append(viewer.element);
   viewer.element.querySelector<HTMLButtonElement>('[data-viewer="close"]')?.focus();
@@ -24,14 +25,14 @@ function buildViewer(src: string, alt: string, options: { overlay: boolean }): V
   const toolbar = document.createElement("div");
   toolbar.className = "viewer-toolbar";
   toolbar.innerHTML = `
-    <button type="button" data-viewer="zoom-out" aria-label="缩小">−</button>
+    <button type="button" data-viewer="zoom-out" aria-label="${t("缩小")}">−</button>
     <span class="viewer-scale">100%</span>
-    <button type="button" data-viewer="zoom-in" aria-label="放大">+</button>
-    <button type="button" data-viewer="rotate" aria-label="旋转 90 度">旋转</button>
-    <button type="button" data-viewer="fit">适应</button>
+    <button type="button" data-viewer="zoom-in" aria-label="${t("放大")}">+</button>
+    <button type="button" data-viewer="rotate" aria-label="${t("旋转 90 度")}">${t("旋转")}</button>
+    <button type="button" data-viewer="fit">${t("适应")}</button>
     <button type="button" data-viewer="actual">100%</button>
-    <button type="button" data-viewer="reset">复位</button>
-    ${options.overlay ? '<button type="button" data-viewer="close">关闭</button>' : ""}`;
+    <button type="button" data-viewer="reset">${t("复位")}</button>
+    ${options.overlay ? `<button type="button" data-viewer="close">${t("关闭")}</button>` : ""}`;
   const stage = document.createElement("div");
   stage.className = "viewer-stage";
   const image = document.createElement("img");

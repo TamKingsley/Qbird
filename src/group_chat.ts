@@ -2583,7 +2583,7 @@ export class GroupChat {
       if (incoming && message.mentions.includes(this.self)) {
         const badge = document.createElement("small");
         badge.className = "mention-badge";
-        badge.textContent = "@我";
+        badge.textContent = t("@我");
         bubble.append(badge);
       }
       column.append(bubble);

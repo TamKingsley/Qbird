@@ -25,7 +25,12 @@ type RecRow = {
   isFile: boolean;
 };
 
-type Contact = { fingerprint: string; display_name: string; remark: string | null; username: string | null };
+type Contact = {
+  fingerprint: string;
+  display_name: string;
+  remark: string | null;
+  username: string | null;
+};
 type GroupSummary = { id: string; name: string };
 type HistoryHit = {
   id: string;
@@ -110,16 +115,12 @@ async function resolveTitle(): Promise<void> {
     if (kind === "direct") {
       const contacts = await invoke<Contact[]>("v1_list_contacts");
       const name = resolveRecordsPeerName("direct", peerId, contacts, []);
-      title = name
-        ? `${t("与「")}${name}${t("」的聊天记录")}`
-        : t("聊天记录");
+      title = name ? `${t("与「")}${name}${t("」的聊天记录")}` : t("聊天记录");
       return;
     }
     const groups = await invoke<GroupSummary[]>("v1_list_groups");
     const name = resolveRecordsPeerName("group", peerId, [], groups);
-    title = name
-      ? `${t("与「")}${name}${t("」的聊天记录")}`
-      : t("聊天记录");
+    title = name ? `${t("与「")}${name}${t("」的聊天记录")}` : t("聊天记录");
   } catch {
     title = t("聊天记录");
   }
@@ -449,7 +450,7 @@ async function exportArchive(selectedOnly: boolean): Promise<void> {
   const path = await saveFileDialog({
     title: t(selectedOnly ? "导出所选聊天记录" : "导出全部聊天记录"),
     defaultPath: `qbird-chat-${safeTitle}-${stamp}.qchat`,
-    filters: [{ name: "Qbird 聊天记录", extensions: ["qchat"] }],
+    filters: [{ name: t("Qbird 聊天记录"), extensions: ["qchat"] }],
   }).catch(() => null);
   if (!path) return;
   const messageIds = selectedOnly ? [...selected] : null;
