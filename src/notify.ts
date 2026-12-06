@@ -115,6 +115,9 @@ function paint(): void {
     expand.hidden = entries.length <= COLLAPSED_ROWS;
     expand.textContent = expanded ? t("notification.collapse") : t("notification.viewAll");
   }
+  // The button used to keep the markup label forever, so English and Traditional
+  // Chinese users always saw 忽略全部.
+  if (dismiss) dismiss.textContent = t("notification.ignoreAll");
   void fitWindow();
 }
 

@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 // Splits plain chat text into text nodes and anchors. Nothing from the message is
 // inserted as HTML: every piece becomes a text node, so a crafted message cannot
 // inject markup into the app origin.
@@ -21,7 +22,7 @@ export function linkifiedText(text: string): DocumentFragment {
     anchor.dataset.action = "open-url";
     anchor.dataset.url = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
     anchor.textContent = raw;
-    anchor.title = "在右侧工作区打开";
+    anchor.title = t("在右侧工作区打开");
     fragment.append(anchor);
     index = match.index + raw.length;
   }

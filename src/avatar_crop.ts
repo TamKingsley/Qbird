@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 // Interactive avatar cropper.
 //
 // Picking a file used to centre-crop immediately, so the user could not see the
@@ -49,7 +50,7 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("无法读取所选图片"));
+    image.onerror = () => reject(new Error(t("无法读取所选图片")));
     image.src = url;
   });
 }
@@ -65,12 +66,12 @@ async function paintSquare(
   canvas.width = edge;
   canvas.height = edge;
   const context = canvas.getContext("2d");
-  if (!context) throw new Error("无法创建画布");
+  if (!context) throw new Error(t("无法创建画布"));
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "high";
   context.drawImage(image, sx, sy, side, side, 0, 0, edge, edge);
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-  if (!blob) throw new Error("无法生成头像");
+  if (!blob) throw new Error(t("无法生成头像"));
   return new Uint8Array(await blob.arrayBuffer());
 }
 
@@ -102,7 +103,7 @@ async function renderOutput(
     last = await paintSquare(image, sx, sy, side, edge);
     if (last.length <= maxBytes) return last;
   }
-  if (!last) throw new Error("无法生成头像");
+  if (!last) throw new Error(t("无法生成头像"));
   return last;
 }
 
@@ -120,7 +121,7 @@ export async function cropAvatarInteractively(
   }
   if (!image.naturalWidth || !image.naturalHeight) {
     URL.revokeObjectURL(url);
-    throw new Error("无法读取所选图片");
+    throw new Error(t("无法读取所选图片"));
   }
 
   return new Promise<Uint8Array | null>((resolve) => {
@@ -128,21 +129,21 @@ export async function cropAvatarInteractively(
     backdrop.className = "crop-backdrop";
     backdrop.innerHTML = `
       <div class="crop-dialog" role="dialog" aria-modal="true" aria-labelledby="crop-dialog-title">
-        <span class="eyebrow">AVATAR / 头像</span>
-        <h2 id="crop-dialog-title">${options.title ?? "调整头像"}</h2>
-        <p class="crop-hint">${options.hint ?? "拖动图片调整位置，滚轮或下方滑块缩放；圆形区域会保存为正方形图片。"}</p>
+        <span class="eyebrow">${t("AVATAR / 头像")}</span>
+        <h2 id="crop-dialog-title">${options.title ?? t("调整头像")}</h2>
+        <p class="crop-hint">${options.hint ?? t("拖动图片调整位置，滚轮或下方滑块缩放；圆形区域会保存为正方形图片。")}</p>
         <div class="crop-stage" id="crop-stage">
-          <img class="crop-image" id="crop-image" alt="待裁剪的头像" draggable="false">
+          <img class="crop-image" id="crop-image" alt="${t("待裁剪的头像")}" draggable="false">
         </div>
         <div class="crop-zoom-row">
-          <span>缩小</span>
-          <input type="range" id="crop-zoom" min="${MIN_ZOOM}" max="${MAX_ZOOM}" step="0.01" value="1" aria-label="缩放">
-          <span>放大</span>
+          <span>${t("缩小")}</span>
+          <input type="range" id="crop-zoom" min="${MIN_ZOOM}" max="${MAX_ZOOM}" step="0.01" value="1" aria-label="${t("缩放")}">
+          <span>${t("放大")}</span>
         </div>
         <div class="crop-actions">
-          <button type="button" class="linkish" data-crop="cancel">取消</button>
-          <button type="button" class="outline" data-crop="reset">重置</button>
-          <button type="button" class="ob-primary" data-crop="apply" id="crop-apply">使用此头像</button>
+          <button type="button" class="linkish" data-crop="cancel">${t("取消")}</button>
+          <button type="button" class="outline" data-crop="reset">${t("重置")}</button>
+          <button type="button" class="ob-primary" data-crop="apply" id="crop-apply">${t("使用此头像")}</button>
         </div>
       </div>`;
     document.body.append(backdrop);
@@ -277,7 +278,7 @@ export async function cropAvatarInteractively(
           .catch(() => {
             if (button) button.disabled = false;
             const hint = backdrop.querySelector<HTMLElement>(".crop-hint");
-            if (hint) hint.textContent = "无法生成头像，请换一张图片重试。";
+            if (hint) hint.textContent = t("无法生成头像，请换一张图片重试。");
           });
       }
     });

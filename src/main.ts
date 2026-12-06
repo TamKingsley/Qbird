@@ -291,7 +291,7 @@ let stickerManage = false;
 let emojiNotice = "";
 let workspaceStickersLoading = false;
 type StickerGroup = { id: string; name: string };
-let stickerGroups: StickerGroup[] = [{ id: "favorites", name: "我的收藏" }];
+let stickerGroups: StickerGroup[] = [{ id: "favorites", name: t("我的收藏") }];
 let stickerGroup = "favorites";
 const stickerGroupCache = new Map<string, string>();
 type Profile = { nickname: string; email: string; username: string };
@@ -587,15 +587,15 @@ function appendUnread(button: HTMLButtonElement, count: number, muted = false): 
     // A muted conversation still counts, it just refuses to shout a number.
     const dot = document.createElement("span");
     dot.className = "unread-dot";
-    dot.title = `${count} 条未读（消息免打扰）`;
-    dot.setAttribute("aria-label", `${count} 条未读消息，已开启免打扰`);
+    dot.title = t("{n} 条未读（消息免打扰）", { n: count });
+    dot.setAttribute("aria-label", t("{n} 条未读消息，已开启免打扰", { n: count }));
     button.append(dot);
     return;
   }
   const badge = document.createElement("span");
   badge.className = "unread-badge";
   badge.textContent = count > 99 ? "99+" : String(count);
-  badge.setAttribute("aria-label", `${count} 条未读消息`);
+  badge.setAttribute("aria-label", t("{n} 条未读消息", { n: count }));
   button.append(badge);
 }
 
@@ -711,7 +711,7 @@ async function hideConversation(conversation: Conversation, label: string): Prom
     }
     // render() repaints the list and the open pane in one pass.
     render();
-    workspace.notify(`已隐藏「${label}」；收到新消息时会重新出现。`);
+    workspace.notify(t("已隐藏「{name}」；收到新消息时会重新出现。", { name: label }));
   } catch (error) {
     workspace.notify(displayError(error));
   }
@@ -822,7 +822,7 @@ async function refreshConversations(): Promise<void> {
         const name = document.createElement('strong');
         name.classList.add('group-name');
         name.append(groupMark(), document.createTextNode(group.name));
-        const preview = document.createElement('span'); preview.textContent = conversation.last_body || `${group.member_count} 位成员`;
+        const preview = document.createElement('span'); preview.textContent = conversation.last_body || t("{n} 位成员", { n: group.member_count });
         if (conversation.muted) button.classList.add('muted');
         if (conversation.pinned) button.classList.add('pinned');
         button.append(name, preview);
@@ -995,7 +995,7 @@ function selfChatView(): string {
     <aside class="chat-side${selfSideOpen ? "" : " collapsed"}" id="self-side" style="--side-width:280px" aria-label="${escapeText(t("自聊"))}">
       <div class="side-body">
         <section class="side-card">
-          <div class="direct-info-identity"><span class="chat-avatar">我</span><div><strong>自己</strong><small>仅保存在本机</small></div></div>
+          <div class="direct-info-identity"><span class="chat-avatar">${t("我")}</span><div><strong>${t("自己")}</strong><small>${t("仅保存在本机")}</small></div></div>
         </section>
         <section class="side-card">
           <button class="detail-row" data-action="self-find"><span>${t("查找聊天内容")}</span><small class="row-chev">›</small></button>
@@ -1059,40 +1059,40 @@ function formatBytes(bytes: number): string {
 
 function profileView(): string {
   return `<section class="card settings-card">
-    <span class="eyebrow">PROFILE / 我的资料</span><h2>个人资料</h2>
-    <p>昵称、用户名和邮箱只保存在本机，不改变身份。用户名用于局域网搜索，昵称可以随时修改。</p>
-    <p class="hint">Qbird ID <code>${shortId(fingerprint)}</code> · 由身份密钥生成，安装后不变</p>
+    <span class="eyebrow">${t("PROFILE / 我的资料")}</span><h2>${t("个人资料")}</h2>
+    <p>${t("昵称、用户名和邮箱只保存在本机，不改变身份。用户名用于局域网搜索，昵称可以随时修改。")}</p>
+    <p class="hint">Qbird ID <code>${shortId(fingerprint)}</code> · ${t("由身份密钥生成，安装后不变")}</p>
     <div class="avatar-row">
       <div class="avatar-preview">${avatarMarkup()}</div>
       <div class="avatar-actions">
         <button class="outline" data-action="choose-avatar" ${avatarBusy ? "disabled" : ""}>${avatarUrl ? t("更换头像…") : t("选择头像…")}</button>
-        <button class="outline" data-action="clear-avatar" ${avatarUrl && !avatarBusy ? "" : "disabled"}>移除头像</button>
-        <small>选择图片后可预览、拖动与缩放，确认后保存为正方形（最大 512 像素）；已验证好友和共同群成员可通过加密连接获取头像。</small>
+        <button class="outline" data-action="clear-avatar" ${avatarUrl && !avatarBusy ? "" : "disabled"}>${t("移除头像")}</button>
+        <small>${t("选择图片后可预览、拖动与缩放，确认后保存为正方形（最大 512 像素）；已验证好友和共同群成员可通过加密连接获取头像。")}</small>
       </div>
     </div>
-    <label for="profile-nickname">昵称</label>
+    <label for="profile-nickname">${t("昵称")}</label>
     <input id="profile-nickname" type="text" maxlength="64" autocomplete="off">
-    <label for="profile-username">用户名</label>
-    <input id="profile-username" type="text" maxlength="20" autocomplete="off" spellcheck="false" placeholder="2–20 位英文字母、数字或下划线">
-    <p class="hint">只能使用${USERNAME_HINT}；用户名用于局域网搜索，不能以数字开头。</p>
-    <label for="profile-email">邮箱（可选）</label>
+    <label for="profile-username">${t("用户名")}</label>
+    <input id="profile-username" type="text" maxlength="20" autocomplete="off" spellcheck="false" placeholder="${escapeText(t("2–20 位英文字母、数字或下划线"))}">
+    <p class="hint">${t("只能使用{rule}；用户名用于局域网搜索，不能以数字开头。", { rule: t(USERNAME_HINT) })}</p>
+    <label for="profile-email">${t("邮箱（可选）")}</label>
     <input id="profile-email" type="text" maxlength="128" autocomplete="off">
-    <div class="probe-row"><button class="outline" data-action="save-profile">保存资料</button></div>
+    <div class="probe-row"><button class="outline" data-action="save-profile">${t("保存资料")}</button></div>
     <p id="profile-notice" role="status">${profileNotice}</p>
-    <div class="probe-box"><h3>联系人添加</h3>
-      <p>同一局域网的同事添加你时，会生成一条好友申请；你可以接受或拒绝，接受后双方才能互发消息。</p>
-      <p><label><input id="auto-accept-contacts" type="checkbox" ${autoAcceptContacts ? "checked" : ""}> 自动接受好友添加（关闭后需要验证信息并由你确认）</label></p>
+    <div class="probe-box"><h3>${t("联系人添加")}</h3>
+      <p>${t("同一局域网的同事添加你时，会生成一条好友申请；你可以接受或拒绝，接受后双方才能互发消息。")}</p>
+      <p><label><input id="auto-accept-contacts" type="checkbox" ${autoAcceptContacts ? "checked" : ""}> ${t("自动接受好友添加（关闭后需要验证信息并由你确认）")}</label></p>
       <p id="contact-sync-notice" class="hint" role="status">${contactSyncNotice}</p>
     </div>
-    <div class="probe-box"><h3>联系人悬浮信息</h3>
-      <p>悬停联系人时显示：${hover.show_ip ? "IP 地址" : t("不显示 IP")}${hover.show_mac ? "、MAC 地址" : "、不显示 MAC"}。</p>
-      <p><label><input id="hover-show-ip" type="checkbox" ${hover.show_ip ? "checked" : ""}> 显示 IP 地址（来自本机保存的联系人地址）</label></p>
-      <p><label><input id="hover-show-mac" type="checkbox" ${hover.show_mac ? "checked" : ""}> 显示 MAC 地址（读取本机 ARP 表，取不到时显示“未获取”）</label></p>
-      <div class="probe-row"><button class="outline" data-action="save-hover-settings">保存悬浮设置</button></div>
+    <div class="probe-box"><h3>${t("联系人悬浮信息")}</h3>
+      <p>${t("悬停联系人时显示：")}${hover.show_ip ? t("IP 地址") : t("不显示 IP")}${hover.show_mac ? t("、MAC 地址") : t("、不显示 MAC")}。</p>
+      <p><label><input id="hover-show-ip" type="checkbox" ${hover.show_ip ? "checked" : ""}> ${t("显示 IP 地址（来自本机保存的联系人地址）")}</label></p>
+      <p><label><input id="hover-show-mac" type="checkbox" ${hover.show_mac ? "checked" : ""}> ${t("显示 MAC 地址（读取本机 ARP 表，取不到时显示“未获取”）")}</label></p>
+      <div class="probe-row"><button class="outline" data-action="save-hover-settings">${t("保存悬浮设置")}</button></div>
       <p id="hover-notice" role="status">${hoverNotice}</p>
-      <small>IP 与 MAC 只作参考，不构成身份凭证；跨网段或系统未缓存时 MAC 无法获取，界面不会虚构。</small>
+      <small>${t("IP 与 MAC 只作参考，不构成身份凭证；跨网段或系统未缓存时 MAC 无法获取，界面不会虚构。")}</small>
     </div>
-    <p>本机身份指纹（SHA-256）：<br><code class="fingerprint">${fingerprint}</code></p>
+    <p>${t("本机身份指纹（SHA-256）：")}<br><code class="fingerprint">${fingerprint}</code></p>
     <p id="avatar-notice" role="status">${avatarNotice}</p>
   </section>`;
 }
@@ -1131,7 +1131,7 @@ async function saveProfile(): Promise<void> {
   const notice = app.querySelector<HTMLElement>("#profile-notice");
   if (!isTauri()) return;
   if (!USERNAME_PATTERN.test(username.trim())) {
-    profileNotice = `用户名须为${USERNAME_HINT}`;
+    profileNotice = t("用户名须为{rule}", { rule: t(USERNAME_HINT) });
     if (notice) notice.textContent = profileNotice;
     return;
   }
@@ -1713,8 +1713,8 @@ function paintEmojiNotices(): void {
 
 function sendHint(): string {
   return composer.send_shortcut === "ctrl+enter"
-    ? "Ctrl+Enter 发送 · Enter 换行"
-    : "Enter 发送 · Shift+Enter 换行";
+    ? t("Ctrl+Enter 发送 · Enter 换行")
+    : t("Enter 发送 · Shift+Enter 换行");
 }
 
 function isSendKey(event: KeyboardEvent): boolean {
@@ -1763,7 +1763,7 @@ async function startScan(): Promise<void> {
   try {
     scanHits = await invoke<ScanHit[]>("v1_scan_range", { cidr, port });
     scanNotice = scanHits.length
-      ? `发现 ${scanHits.length} 个候选，请用独立渠道核对完整指纹。`
+      ? t("发现 {n} 个候选，请用独立渠道核对完整指纹。", { n: scanHits.length })
       : t("本次未发现候选；端口未开放或对方未启动服务。");
   } catch (error) {
     scanNotice = displayError(error);
@@ -2030,9 +2030,9 @@ function generalSettingsHtml(): string {
       <small>${t('general.noticeInviteHint')}</small>
       <div class="probe-row"><button class="outline" data-action="save-notice-settings">${t('general.saveNotice')}</button></div>
       <p id="notice-settings-status" role="status">${noticeNotice}</p>
-      <small>浮窗只在本机显示，不上传任何内容；应用锁生效时浮窗不显示消息摘要。</small>
+      <small>${t("浮窗只在本机显示，不上传任何内容；应用锁生效时浮窗不显示消息摘要。")}</small>
     </div>
-    <p>本机身份指纹（SHA-256）：<br><code class="fingerprint">${fingerprint}</code></p>
+    <p>${t("本机身份指纹（SHA-256）：")}<br><code class="fingerprint">${fingerprint}</code></p>
     <div class="probe-box"><h3>${t("close.section")}</h3>
       <p>${t("close.current")}：<strong>${CLOSE_ACTION_LABEL[windowSettings.close_action]()}</strong></p>
       <label for="close-action">${t("close.whenClick")}</label>
@@ -2123,8 +2123,8 @@ async function runExportWizard(): Promise<void> {
       },
     );
     chatArchiveNotice = report.skipped.length
-      ? `${t("已导出")} ${report.exported} ${t("个会话到")} ${report.dir}；${t("失败")} ${report.skipped.length} ${t("个")}：${report.skipped.join("；")}`
-      : `${t("已导出")} ${report.exported} ${t("个会话到")} ${report.dir}。`;
+      ? t("archive.exportedWithSkipped", { exported: report.exported, dir: report.dir, failed: report.skipped.length, list: report.skipped.join(t("；")) })
+      : t("archive.exportedTo", { n: report.exported, dir: report.dir });
   } catch (error) {
     chatArchiveNotice = displayError(error);
   } finally {
@@ -2348,7 +2348,7 @@ function networkReportHtml(): string {
     (report.service_running && report.service_port === report.default_port);
   const port = `${report.default_port} · ${report.default_port_available ? t("空闲") : portOk ? t("由本机监听占用") : t("被其他程序占用")}`;
   const discovery = report.discovery_started
-    ? `${t("已启动 · 候选")} ${report.lan_candidates} ${t("个")}`
+    ? t("diag.candidates", { n: report.lan_candidates })
     : t("未启动");
   return `<div class="diag-grid">
       ${diagLine(t("平台 / 主机"), `${report.platform} · ${report.hostname}`)}
@@ -2683,7 +2683,7 @@ async function importChatArchive(): Promise<void> {
   }
   const picked = await openFileDialog({
     multiple: false,
-    filters: [{ name: "Qbird 聊天记录", extensions: ["qchat"] }],
+    filters: [{ name: t("Qbird 聊天记录"), extensions: ["qchat"] }],
   }).catch(() => null);
   if (!picked || typeof picked !== "string") return;
   chatArchiveBusy = true;
@@ -2698,7 +2698,9 @@ async function importChatArchive(): Promise<void> {
       conflicts: number;
       restored_attachments: number;
     }>("v1_import_chat_archive", { password, path: picked });
-    chatArchiveNotice = `已导入「${report.name}」：新增 ${report.inserted} 条，跳过重复 ${report.skipped} 条，恢复附件 ${report.restored_attachments} 个${report.conflicts ? `，冲突 ${report.conflicts} 条（未覆盖）` : ""}。`;
+    chatArchiveNotice = report.conflicts
+      ? t("archive.importedConflicts", { name: report.name, inserted: report.inserted, skipped: report.skipped, restored: report.restored_attachments, conflicts: report.conflicts })
+      : t("archive.imported", { name: report.name, inserted: report.inserted, skipped: report.skipped, restored: report.restored_attachments });
     if (groupChat.groupId) void groupChat.load(false, true);
     if (direct.peer) void direct.load(false, true);
   } catch (error) {
@@ -2722,7 +2724,7 @@ async function exportBackup(): Promise<void> {
   const target = await saveFileDialog({
     title: t("导出 Qbird 备份"),
     defaultPath: `qbird-backup-${stamp}.qbird`,
-    filters: [{ name: "Qbird 备份", extensions: ["qbird"] }],
+    filters: [{ name: t("Qbird 备份"), extensions: ["qbird"] }],
   }).catch(() => null);
   if (!target) return;
   backupBusy = true;
@@ -2749,7 +2751,7 @@ async function chooseBackup(): Promise<void> {
   const selected = await openFileDialog({
     title: t("选择 Qbird 备份"),
     multiple: false,
-    filters: [{ name: "Qbird 备份", extensions: ["qbird"] }],
+    filters: [{ name: t("Qbird 备份"), extensions: ["qbird"] }],
   }).catch(() => null);
   if (!selected || Array.isArray(selected)) return;
   backupPath = selected;
@@ -2794,8 +2796,16 @@ async function restoreBackup(overwrite: boolean): Promise<void> {
     });
     backupNotice =
       report.conflicts > 0
-        ? `发现 ${report.conflicts} 条相同 ID 但内容不同的消息，已中止恢复，未修改任何数据。`
-        : `恢复完成：${report.mode === "overwrite" ? t("覆盖") : t("合并")}，新增 ${report.inserted} 条消息${report.skipped ? `，跳过 ${report.skipped} 条已有消息` : ""}${report.restored_attachments ? `，恢复附件 ${report.restored_attachments} 个文件` : ""}。${report.snapshot_path ? t("恢复前快照已保存在本机数据目录。") : ""}`;
+        ? t("archive.restoreConflicts", { conflicts: report.conflicts })
+        : t("archive.restored", {
+            mode: report.mode === "overwrite" ? t("覆盖") : t("合并"),
+            inserted: report.inserted,
+            extra: [
+              report.skipped ? t("，跳过 {n} 条已有消息", { n: report.skipped }) : "",
+              report.restored_attachments ? t("，恢复附件 {n} 个文件", { n: report.restored_attachments }) : "",
+            ].join(""),
+            snapshot: report.snapshot_path ? t("恢复前快照已保存在本机数据目录。") : "",
+          });
     await refreshConversations();
   } catch (error) {
     backupNotice = trError(error, t("恢复失败，现有数据未被修改"));
@@ -3080,7 +3090,7 @@ function paintUsernameState(): void {
   if (!input || !state) return;
   const value = input.value.trim();
   const valid = USERNAME_PATTERN.test(value);
-  state.textContent = valid ? t("可用") : value ? `格式不正确：${USERNAME_HINT}` : t("待填写");
+  state.textContent = valid ? t("可用") : value ? t("格式不正确：{rule}", { rule: t(USERNAME_HINT) }) : t("待填写");
   state.className = valid ? "ok" : "warn";
 }
 
@@ -3095,7 +3105,7 @@ async function submitOnboarding(): Promise<void> {
     return;
   }
   if (!USERNAME_PATTERN.test(username)) {
-    onboardingNotice = `用户名须为${USERNAME_HINT}`;
+    onboardingNotice = t("用户名须为{rule}", { rule: t(USERNAME_HINT) });
     paintOnboarding();
     return;
   }
@@ -3140,7 +3150,7 @@ async function submitOnboarding(): Promise<void> {
 /* ---------- LAN people ---------- */
 
 function lanPersonRow(person: LanPerson, allowOpen = true): string {
-  const name = person.nickname || person.username || `Qbird 用户 ${person.qbird_id.slice(-4)}`;
+  const name = person.nickname || person.username || t("Qbird 用户 {id}", { id: person.qbird_id.slice(-4) });
   const initial = escapeText(name.slice(0, 1).toUpperCase());
   const handle = person.username
     ? `<span class="p-user">@${escapeText(person.username)}</span>`
@@ -3152,8 +3162,8 @@ function lanPersonRow(person: LanPerson, allowOpen = true): string {
     ${
       person.known
         ? allowOpen
-          ? `<button class="btn-add is-added" data-action="open-direct" data-peer="${person.fingerprint}" data-name="${escapeText(person.nickname || name)}">发消息</button>`
-          : '<span class="btn-add is-added" role="status">已添加</span>'
+          ? `<button class="btn-add is-added" data-action="open-direct" data-peer="${person.fingerprint}" data-name="${escapeText(person.nickname || name)}">${t("发消息")}</button>`
+          : `<span class="btn-add is-added" role="status">${t("已添加")}</span>`
         : `<button class="btn-add" data-action="lan-add" data-address="${person.address}" data-fingerprint="${person.fingerprint}" data-name="${escapeText(name)}" data-username="${person.username ? escapeText(person.username) : ""}" ${lanAddBusy === person.fingerprint ? "disabled" : ""}>${lanAddBusy === person.fingerprint ? t("添加中…") : t("添加")}</button>`
     }
   </li>`;
@@ -3176,49 +3186,49 @@ function paintLanPeopleList(list: HTMLUListElement | null, allowOpen = true): vo
 
 function discoveryView(): string {
   const since = lanRefreshedAt
-    ? `${Math.max(1, Math.round((Date.now() - lanRefreshedAt) / 1000))} 秒前刷新`
+    ? t("{n} 秒前刷新", { n: Math.max(1, Math.round((Date.now() - lanRefreshedAt) / 1000)) })
     : t("尚未刷新");
   const subnet = lanPeople[0]?.address.replace(/\.\d+:\d+$/, ".0/24") || t("同网段");
   return `<section class="lan-page">
     <header class="lan-head">
-      <div><span class="eyebrow">DISCOVERY / 局域网</span><h2>局域网用户</h2>
-        <p>他们正在使用 Qbird，并且和你在同一个网络。</p></div>
-      <span class="pill ${probeStatus.running ? "pill-live" : ""}">${probeStatus.running ? `<span class="pulse"></span>监听中 · ${probeStatus.port}` : t("未监听")}</span>
+      <div><span class="eyebrow">${t("DISCOVERY / 局域网")}</span><h2>${t("局域网用户")}</h2>
+        <p>${t("他们正在使用 Qbird，并且和你在同一个网络。")}</p></div>
+      <span class="pill ${probeStatus.running ? "pill-live" : ""}">${probeStatus.running ? `<span class="pulse"></span>${t("监听中 · {port}", { port: probeStatus.port ?? "" })}` : t("未监听")}</span>
     </header>
     <div class="lan-bar">
-      <span class="lan-net">网段 <code>${escapeText(subnet)}</code></span>
+      <span class="lan-net">${t("网段")} <code>${escapeText(subnet)}</code></span>
       <input id="lan-search" type="search" maxlength="64" placeholder="${escapeText(t("搜索昵称或用户名"))}" aria-label="${escapeText(t("搜索局域网用户"))}" value="${escapeText(lanQuery)}">
       <button class="outline" data-action="lan-refresh" ${lanLoading ? "disabled" : ""}>${lanLoading ? t("刷新中…") : t("立即刷新")}</button>
       ${
         probeStatus.running
-          ? '<button class="outline" data-action="lan-stop">停止监听</button>'
-          : '<button class="outline" data-action="lan-start">开始监听</button>'
+          ? `<button class="outline" data-action="lan-stop">${t("停止监听")}</button>`
+          : `<button class="outline" data-action="lan-start">${t("开始监听")}</button>`
       }
     </div>
     <p id="lan-status" class="lan-status" role="status">${escapeText(lanStatus)} · ${since}</p>
     <ul id="lan-list" class="people lan-list"></ul>
 
     <details class="lan-advanced">
-      <summary>其他网段与手动地址</summary>
+      <summary>${t("其他网段与手动地址")}</summary>
       <div class="lan-advanced-body">
-        <div class="field"><label for="lan-manual">手动添加地址</label>
-          <div class="probe-row"><input id="lan-manual" type="text" placeholder="192.168.2.8:42853"><input id="lan-manual-name" type="text" maxlength="24" placeholder="${escapeText(t("对方昵称（可选）"))}"><button class="outline" data-action="lan-manual-add">探测并添加</button></div>
-          <p class="hint">适用于跨 VLAN、VPN 或已知 IP 的同事。添加前会探测地址，确认对方身份与列表一致。</p></div>
-        <div class="field"><label for="scan-cidr">扫描指定网段</label>
+        <div class="field"><label for="lan-manual">${t("手动添加地址")}</label>
+          <div class="probe-row"><input id="lan-manual" type="text" placeholder="192.168.2.8:42853"><input id="lan-manual-name" type="text" maxlength="24" placeholder="${escapeText(t("对方昵称（可选）"))}"><button class="outline" data-action="lan-manual-add">${t("探测并添加")}</button></div>
+          <p class="hint">${t("适用于跨 VLAN、VPN 或已知 IP 的同事。添加前会探测地址，确认对方身份与列表一致。")}</p></div>
+        <div class="field"><label for="scan-cidr">${t("扫描指定网段")}</label>
           <div class="probe-row"><input id="scan-cidr" type="text" maxlength="24" spellcheck="false" placeholder="192.168.2.0/24" value="${escapeText(scanCidr)}"><button class="outline" data-action="scan-start" ${scanBusy ? "disabled" : ""}>${scanBusy ? t("扫描中…") : t("开始扫描")}</button></div>
-          <p class="hint">限速扫描（4 并发、单地址 400 毫秒），只用于发现候选。结果仍需点「添加」并探测确认。</p>
+          <p class="hint">${t("限速扫描（4 并发、单地址 400 毫秒），只用于发现候选。结果仍需点「添加」并探测确认。")}</p>
           <p id="scan-status" class="hint" role="status">${escapeText(scanNotice)}</p>
-          <ul class="people">${scanHits.map((hit) => `<li><span class="av av-40">?</span><div class="p-body"><div class="p-name"><strong>${escapeText(hit.address)}</strong></div><div class="p-meta"><span>扫描候选 · ${escapeText(hit.fingerprint.slice(0, 8))}…</span></div></div><button class="btn-add" data-action="lan-add" data-address="${escapeText(hit.address)}" data-fingerprint="${hit.fingerprint}" data-name="Qbird 用户 ${escapeText(hit.fingerprint.slice(0, 4))}">添加</button></li>`).join("")}</ul>
-          <label for="scan-block">黑名单（IP 或 CIDR，逗号分隔）</label>
-          <div class="probe-row"><input id="scan-block" type="text" maxlength="512" spellcheck="false" value="${escapeText(scanBlacklistDraft)}"><button class="outline" data-action="save-scan-blacklist">保存</button></div>
+          <ul class="people">${scanHits.map((hit) => `<li><span class="av av-40">?</span><div class="p-body"><div class="p-name"><strong>${escapeText(hit.address)}</strong></div><div class="p-meta"><span>${t("扫描候选 · {id}", { id: escapeText(hit.fingerprint.slice(0, 8)) })}…</span></div></div><button class="btn-add" data-action="lan-add" data-address="${escapeText(hit.address)}" data-fingerprint="${hit.fingerprint}" data-name="${t("Qbird 用户 {id}", { id: escapeText(hit.fingerprint.slice(0, 4)) })}">${t("添加")}</button></li>`).join("")}</ul>
+          <label for="scan-block">${t("黑名单（IP 或 CIDR，逗号分隔）")}</label>
+          <div class="probe-row"><input id="scan-block" type="text" maxlength="512" spellcheck="false" value="${escapeText(scanBlacklistDraft)}"><button class="outline" data-action="save-scan-blacklist">${t("保存")}</button></div>
           <p class="hint" role="status">${escapeText(scanBlacklistNotice)}</p></div>
       </div>
     </details>
 
     <div class="lan-identity">
       <span class="lan-shield">${icon("lock")}</span>
-      <div><strong>关于身份</strong><p>添加时以 Qbird ID 识别用户，昵称和用户名可以随时修改，ID 不变。需要更强确认时，可以核对完整身份指纹。</p></div>
-      <button class="outline" data-action="lan-identity">查看我的身份</button>
+      <div><strong>${t("关于身份")}</strong><p>${t("添加时以 Qbird ID 识别用户，昵称和用户名可以随时修改，ID 不变。需要更强确认时，可以核对完整身份指纹。")}</p></div>
+      <button class="outline" data-action="lan-identity">${t("查看我的身份")}</button>
     </div>
     <p id="lan-notice" class="hint" role="status">${escapeText(lanNotice)}</p>
   </section>`;
@@ -3234,7 +3244,7 @@ function paintLan(): void {
   const status = app.querySelector<HTMLElement>("#lan-status");
   if (status) {
     const since = lanRefreshedAt
-      ? `${Math.max(1, Math.round((Date.now() - lanRefreshedAt) / 1000))} 秒前刷新`
+      ? t("{n} 秒前刷新", { n: Math.max(1, Math.round((Date.now() - lanRefreshedAt) / 1000)) })
       : t("尚未刷新");
     status.textContent = `${lanStatus} · ${since}`;
   }
@@ -3250,7 +3260,7 @@ async function refreshLanPeople(force = false): Promise<void> {
   try {
     lanPeople = await invoke<LanPerson[]>("v1_lan_people");
     lanRefreshedAt = Date.now();
-    lanStatus = lanPeople.length ? `发现 ${lanPeople.length} 位用户` : t("暂未发现其他用户");
+    lanStatus = lanPeople.length ? t("发现 {n} 位用户", { n: lanPeople.length }) : t("暂未发现其他用户");
   } catch {
     lanPeople = [];
     lanStatus = t("局域网发现不可用，请检查网络和防火墙");
@@ -3276,9 +3286,9 @@ function askContactReason(): Promise<string | null> {
     const backdrop = document.createElement("div");
     backdrop.className = "close-dialog-backdrop";
     backdrop.innerHTML = `<section class="close-dialog" role="dialog" aria-modal="true" aria-labelledby="contact-reason-title">
-      <h2 id="contact-reason-title">填写验证信息</h2><p>对方开启了好友验证，请告诉对方你是谁。</p>
-      <input id="contact-reason-input" type="text" maxlength="200" aria-label="验证信息" style="width:100%;margin-top:14px">
-      <p id="contact-reason-error" role="alert"></p><div class="close-dialog-actions"><button class="outline" data-cancel>取消</button><button class="outline" data-submit>发送申请</button></div></section>`;
+      <h2 id="contact-reason-title">${t("填写验证信息")}</h2><p>${t("对方开启了好友验证，请告诉对方你是谁。")}</p>
+      <input id="contact-reason-input" type="text" maxlength="200" aria-label="${escapeText(t("验证信息"))}" style="width:100%;margin-top:14px">
+      <p id="contact-reason-error" role="alert"></p><div class="close-dialog-actions"><button class="outline" data-cancel>${t("取消")}</button><button class="outline" data-submit>${t("发送申请")}</button></div></section>`;
     document.body.append(backdrop);
     const input = backdrop.querySelector<HTMLInputElement>("#contact-reason-input")!;
     const close = (value: string | null): void => {
@@ -3347,7 +3357,7 @@ async function addLanPerson(button: HTMLButtonElement): Promise<void> {
         person.known = true;
         person.verified = true;
       }
-      lanNotice = `已添加「${name || "Qbird 用户"}」。`;
+      lanNotice = t("已添加「{name}」。", { name: name || t("Qbird 用户") });
     } else if (result === "pending") lanNotice = t("好友申请已发送，等待对方确认。");
     else lanNotice = t("已取消好友申请。");
   } catch (error) {
@@ -3410,7 +3420,7 @@ async function addManualLan(): Promise<void> {
     });
     lanNotice =
       result === "accepted"
-        ? `已添加 ${name || address} 到联系人。`
+        ? t("已添加 {name} 到联系人。", { name: name || address })
         : result === "pending"
           ? t("好友申请已发送，等待对方确认。")
           : t("已取消好友申请。");
@@ -3770,7 +3780,7 @@ async function searchGroups(): Promise<void> {
   try {
     groupSearchHits = await invoke<GroupSearchHit[]>("v1_search_groups", { query });
     groupSearchStatus = groupSearchHits.length
-      ? `找到 ${groupSearchHits.length} 个群`
+      ? t("找到 {n} 个群", { n: groupSearchHits.length })
       : t("没有找到匹配的群；需要联系人同时在线。");
   } catch (error) {
     groupSearchStatus = displayError(error);
@@ -3783,7 +3793,7 @@ async function requestJoin(groupId: string, name: string, owner: string): Promis
   if (!isTauri()) return;
   try {
     await invoke("v1_request_join_group", { groupId, name, owner });
-    joinNotice = `已向群主提交加入「${name}」的申请。`;
+    joinNotice = t("已向群主提交加入「{name}」的申请。", { name });
   } catch (error) {
     joinNotice = displayError(error);
   }
@@ -3839,7 +3849,7 @@ function paintJoinRequests(): void {
       text.className = "offer-text";
       const title = document.createElement("div");
       title.className = "file-title";
-      title.textContent = `${request.applicant_name || request.applicant.slice(0, 12)} 申请加入「${request.group_name}」`;
+      title.textContent = t("{name} 申请加入「{group}」", { name: request.applicant_name || request.applicant.slice(0, 12), group: request.group_name });
       const meta = document.createElement("small");
       meta.className = "file-meta";
       meta.textContent = new Date(request.created_at * 1000).toLocaleString();
@@ -3868,7 +3878,7 @@ function paintJoinRequests(): void {
       row.className = "offer-card";
       const title = document.createElement("div");
       title.className = "file-title";
-      title.textContent = `${request.group_name} · 等待群主处理`;
+      title.textContent = t("{group} · 等待群主处理", { group: request.group_name });
       row.append(title);
       box.append(row);
     }
@@ -3891,7 +3901,7 @@ function paintGroupSearch(): void {
     const item = document.createElement("li");
     const title = document.createElement("span");
     title.className = "contact-title";
-    title.textContent = `${hit.name} · ${hit.member_count} 人 · 群主 ${hit.owner.slice(0, 12)}…`;
+    title.textContent = t("{name} · {n} 人 · 群主 {owner}…", { name: hit.name, n: hit.member_count, owner: hit.owner.slice(0, 12) });
     item.append(title);
     const actions = document.createElement("div");
     actions.className = "contact-actions";
@@ -3932,14 +3942,14 @@ function sideContactRow(contact: Contact): string {
   const sub = contact.username ? `@${contact.username}` : shortId(contact.fingerprint);
   return `<li><button class="side-row" data-action="open-direct" data-peer="${contact.fingerprint}" data-name="${escapeText(name)}" title="${escapeText(name)}">
     <span class="av av-32">${escapeText(contactInitial(name))}</span>
-    <span class="side-row-body"><strong>${escapeText(name)}${contact.trust_state === "verified" ? presenceDot(contact.fingerprint, false) : ""}</strong><small>${escapeText(sub)}${contact.trust_state === "verified" ? "" : " · 待确认"}</small></span>
+    <span class="side-row-body"><strong>${escapeText(name)}${contact.trust_state === "verified" ? presenceDot(contact.fingerprint, false) : ""}</strong><small>${escapeText(sub)}${contact.trust_state === "verified" ? "" : t(" · 待确认")}</small></span>
   </button></li>`;
 }
 
 function sideGroupRow(group: Group): string {
   return `<li><button class="side-row" data-action="open-group" data-group="${group.id}" data-name="${escapeText(group.name)}" title="${escapeText(group.name)}">
-    <span class="av av-32 av-group">群</span>
-    <span class="side-row-body"><strong>${escapeText(group.name)}</strong><small>${group.member_count} 位成员</small></span>
+    <span class="av av-32 av-group">${t("群")}</span>
+    <span class="side-row-body"><strong>${escapeText(group.name)}</strong><small>${t("{n} 位成员", { n: group.member_count })}</small></span>
   </button></li>`;
 }
 
@@ -3947,30 +3957,30 @@ function contactSidebarView(): string {
   const verified = contactsCache.filter((contact) => contact.trust_state === "verified");
   const friends = contactsCache.length
     ? contactsCache.map(sideContactRow).join("")
-    : '<li class="side-list-empty">还没有好友，去「添加联系人」发现同网段同事。</li>';
+    : `<li class="side-list-empty">${t("还没有好友，去「添加联系人」发现同网段同事。")}</li>`;
   const groupsHtml = groups.length
     ? groups.map(sideGroupRow).join("")
-    : '<li class="side-list-empty">还没有群聊。</li>';
+    : `<li class="side-list-empty">${t("还没有群聊。")}</li>`;
   const requests = incomingRequests.length
     ? `<div class="side-section" id="side-requests">
-      <div class="side-section-head"><span>待处理申请</span><small>${incomingRequests.length}</small></div>
+      <div class="side-section-head"><span>${t("待处理申请")}</span><small>${incomingRequests.length}</small></div>
       <ul class="side-list">${incomingRequests
         .map(
           (request) => `<li class="side-row request-row" data-id="${request.id}">
         <span class="av av-32">${escapeText(contactInitial(request.nickname || request.peer.slice(0, 4)))}</span>
         <span class="side-row-body"><strong>${escapeText(request.nickname || request.peer.slice(0, 8))}</strong><small>${escapeText(request.reason || t("请求添加好友"))}</small></span>
-        <span class="request-actions"><button class="outline" data-action="accept-request" data-id="${request.id}">接受</button><button class="linkish" data-action="reject-request" data-id="${request.id}">拒绝</button></span>
+        <span class="request-actions"><button class="outline" data-action="accept-request" data-id="${request.id}">${t("接受")}</button><button class="linkish" data-action="reject-request" data-id="${request.id}">${t("拒绝")}</button></span>
       </li>`,
         )
         .join("")}</ul>
     </div>`
     : "";
   return `${requests}<div class="side-section">
-      <div class="side-section-head"><span>好友</span><small id="side-contact-count">${verified.length}</small></div>
-      <ul id="side-contacts" class="side-list"><li><button class="side-row" data-action="open-self"><span class="av av-32">我</span><span class="side-row-body"><strong>自己</strong><small>本地自聊</small></span></button></li>${friends}</ul>
+      <div class="side-section-head"><span>${t("好友")}</span><small id="side-contact-count">${verified.length}</small></div>
+      <ul id="side-contacts" class="side-list"><li><button class="side-row" data-action="open-self"><span class="av av-32">${t("我")}</span><span class="side-row-body"><strong>${t("自己")}</strong><small>${t("本地自聊")}</small></span></button></li>${friends}</ul>
     </div>
     <div class="side-section">
-      <div class="side-section-head"><span>群聊</span><small id="side-group-count">${groups.length}</small></div>
+      <div class="side-section-head"><span>${t("群聊")}</span><small id="side-group-count">${groups.length}</small></div>
       <ul id="side-groups" class="side-list">${groupsHtml}</ul>
     </div>`;
 }
@@ -3981,7 +3991,7 @@ function contactCardRow(contact: Contact): string {
   const meta = [
     contact.username ? `@${contact.username}` : null,
     `QBird ID ${shortId(contact.fingerprint)}`,
-    contact.category ? `分组 ${contact.category}` : null,
+    contact.category ? t("分组 {name}", { name: contact.category }) : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -3989,21 +3999,21 @@ function contactCardRow(contact: Contact): string {
     <span class="av av-44">${escapeText(contactInitial(name))}</span>
     <div class="contact-card-body">
       <div class="contact-card-title"><strong>${escapeText(name)}</strong>${verified ? presenceDot(contact.fingerprint) : ""}<span class="chip ${verified ? "chip-ok" : "chip-warn"}">${verified ? t("已添加") : t("待确认")}</span></div>
-      ${contact.remark && contact.remark !== contact.display_name ? `<div class="contact-card-sub">昵称 ${escapeText(contact.display_name)}</div>` : ""}
+      ${contact.remark && contact.remark !== contact.display_name ? `<div class="contact-card-sub">${t("昵称 {name}", { name: escapeText(contact.display_name) })}</div>` : ""}
       <div class="contact-card-sub">${escapeText(meta)}</div>
-      <details class="contact-card-more"><summary>备注与分组</summary>
+      <details class="contact-card-more"><summary>${t("备注与分组")}</summary>
         <div class="probe-row">
           <input type="text" maxlength="64" placeholder="${escapeText(t("备注"))}" value="${escapeText(contact.remark ?? "")}" data-remark-for="${escapeText(contact.fingerprint)}" aria-label="${escapeText(t("联系人备注"))}">
           <input type="text" maxlength="64" placeholder="${escapeText(t("分组"))}" value="${escapeText(contact.category ?? "")}" data-category-for="${escapeText(contact.fingerprint)}" aria-label="${escapeText(t("联系人分组"))}">
-          <button class="outline" data-action="save-contact-profile" data-peer="${contact.fingerprint}">保存</button>
+          <button class="outline" data-action="save-contact-profile" data-peer="${contact.fingerprint}">${t("保存")}</button>
         </div>
       </details>
     </div>
     <div class="contact-card-actions">
       ${
         verified
-          ? `<button class="outline" data-action="open-direct" data-peer="${contact.fingerprint}" data-name="${escapeText(name)}">发消息</button>`
-          : `<button class="outline" data-action="accept-contact" data-peer="${contact.fingerprint}">接受</button><button class="linkish" data-action="decline-contact" data-peer="${contact.fingerprint}">删除</button>`
+          ? `<button class="outline" data-action="open-direct" data-peer="${contact.fingerprint}" data-name="${escapeText(name)}">${t("发消息")}</button>`
+          : `<button class="outline" data-action="accept-contact" data-peer="${contact.fingerprint}">${t("接受")}</button><button class="linkish" data-action="decline-contact" data-peer="${contact.fingerprint}">${t("删除")}</button>`
       }
     </div>
   </li>`;
@@ -4011,13 +4021,13 @@ function contactCardRow(contact: Contact): string {
 
 function groupCardRow(group: Group): string {
   return `<li class="contact-card" data-group-drop="${group.id}">
-    <span class="av av-44 av-group">群</span>
+    <span class="av av-44 av-group">${t("群")}</span>
     <div class="contact-card-body">
-      <div class="contact-card-title"><strong>${escapeText(group.name)}</strong>${group.is_owner ? '<span class="chip">我创建的</span>' : ""}</div>
-      <div class="contact-card-sub">${group.member_count} 位成员 · ${escapeText(group.last_body || t("暂无消息"))}</div>
+      <div class="contact-card-title"><strong>${escapeText(group.name)}</strong>${group.is_owner ? `<span class="chip">${t("我创建的")}</span>` : ""}</div>
+      <div class="contact-card-sub">${t("{n} 位成员", { n: group.member_count })} · ${escapeText(group.last_body || t("暂无消息"))}</div>
     </div>
     <div class="contact-card-actions">
-      <button class="outline" data-action="open-group" data-group="${group.id}" data-name="${escapeText(group.name)}">打开群聊</button>
+      <button class="outline" data-action="open-group" data-group="${group.id}" data-name="${escapeText(group.name)}">${t("打开群聊")}</button>
     </div>
   </li>`;
 }
@@ -4025,29 +4035,29 @@ function groupCardRow(group: Group): string {
 function groupTabView(): string {
   return `<section class="contact-group-pane">
     <ul id="groups-list" class="contact-cards"></ul>
-    <div class="probe-box" id="group-invite-box"><h3>群聊邀请</h3><div id="group-invitations"></div></div>
-    <div class="probe-box"><h3>新建群聊</h3>
-      <label for="group-name">群聊名称</label><input id="group-name" type="text" maxlength="128" placeholder="${escapeText(t("例如：项目组"))}">
+    <div class="probe-box" id="group-invite-box"><h3>${t("群聊邀请")}</h3><div id="group-invitations"></div></div>
+    <div class="probe-box"><h3>${t("新建群聊")}</h3>
+      <label for="group-name">${t("群聊名称")}</label><input id="group-name" type="text" maxlength="128" placeholder="${escapeText(t("例如：项目组"))}">
       <div id="group-members-pick" class="group-pick"></div>
-      <button class="outline" data-action="create-group">创建群聊</button>
+      <button class="outline" data-action="create-group">${t("创建群聊")}</button>
       <p id="group-create-status" aria-live="polite"></p>
-      <small>只能邀请已确认联系人；新成员只能看到加入之后的消息。也可以把左侧好友拖到群卡片上邀请。</small>
+      <small>${t("只能邀请已确认联系人；新成员只能看到加入之后的消息。也可以把左侧好友拖到群卡片上邀请。")}</small>
     </div>
-    <div class="probe-box"><h3>加入与设置</h3>
-      <label><input id="auto-join-groups" type="checkbox" ${autoJoinGroups ? "checked" : ""}> 被拉进群时自动加入</label>
+    <div class="probe-box"><h3>${t("加入与设置")}</h3>
+      <label><input id="auto-join-groups" type="checkbox" ${autoJoinGroups ? "checked" : ""}> ${t("被拉进群时自动加入")}</label>
       <div id="join-requests"></div>
-      <label for="group-search-name">按群名搜索并申请加入</label>
-      <div class="probe-row"><input id="group-search-name" type="text" maxlength="64" placeholder="${escapeText(t("群名关键词"))}"><button class="outline" data-action="search-groups" ${groupSearchBusy ? "disabled" : ""}>搜索</button></div>
+      <label for="group-search-name">${t("按群名搜索并申请加入")}</label>
+      <div class="probe-row"><input id="group-search-name" type="text" maxlength="64" placeholder="${escapeText(t("群名关键词"))}"><button class="outline" data-action="search-groups" ${groupSearchBusy ? "disabled" : ""}>${t("搜索")}</button></div>
       <p id="group-search-status" role="status">${escapeText(groupSearchStatus)}</p>
       <ul id="group-search-results" class="discovery-results"></ul>
-      <small>只会向已确认且有地址的联系人查询；申请直接发给群主。对方离线时不保证送达。</small>
+      <small>${t("只会向已确认且有地址的联系人查询；申请直接发给群主。对方离线时不保证送达。")}</small>
     </div>
-    <div class="probe-box"><h3>已退出的群聊</h3>
-      <p class="hint">退出后消息记录仍保留在本机，可随时查看或导出。</p>
+    <div class="probe-box"><h3>${t("已退出的群聊")}</h3>
+      <p class="hint">${t("退出后消息记录仍保留在本机，可随时查看或导出。")}</p>
       <ul id="left-groups-list" class="discovery-results"></ul>
     </div>
-    <div class="probe-box"><h3>无效群（已解散）</h3>
-      <p class="hint">群主解散后成员都会被移出，本机记录保留；只有你主动删除才会清空，删除会同时删除已下载的群文件。</p>
+    <div class="probe-box"><h3>${t("无效群（已解散）")}</h3>
+      <p class="hint">${t("群主解散后成员都会被移出，本机记录保留；只有你主动删除才会清空，删除会同时删除已下载的群文件。")}</p>
       <ul id="dissolved-groups-list" class="discovery-results"></ul>
     </div>
   </section>`;
@@ -4058,13 +4068,13 @@ function contactsPageView(): string {
   return `<section class="contacts-page">
     <header class="contacts-head">
       <div>
-        <span class="eyebrow">CONTACTS / 通讯录</span>
-        <h2>通讯录</h2>
-        <p>联系人保存在本机；添加对方需要对方同意，双方确认后才能互发消息。</p>
+        <span class="eyebrow">${t("CONTACTS / 通讯录")}</span>
+        <h2>${t("通讯录")}</h2>
+        <p>${t("联系人保存在本机；添加对方需要对方同意，双方确认后才能互发消息。")}</p>
       </div>
       <div class="segmented" role="tablist" aria-label="${escapeText(t("联系人与群聊"))}">
-        <button role="tab" class="${contactTab === "direct" ? "active" : ""}" data-action="contact-tab" data-tab="direct" aria-selected="${contactTab === "direct"}">单聊 · ${verified}</button>
-        <button role="tab" class="${contactTab === "group" ? "active" : ""}" data-action="contact-tab" data-tab="group" aria-selected="${contactTab === "group"}">群聊 · ${groups.length}</button>
+        <button role="tab" class="${contactTab === "direct" ? "active" : ""}" data-action="contact-tab" data-tab="direct" aria-selected="${contactTab === "direct"}">${t("单聊 · {n}", { n: verified })}</button>
+        <button role="tab" class="${contactTab === "group" ? "active" : ""}" data-action="contact-tab" data-tab="group" aria-selected="${contactTab === "group"}">${t("群聊 · {n}", { n: groups.length })}</button>
       </div>
     </header>
     <div class="contacts-body" id="contacts-body">
@@ -4072,7 +4082,7 @@ function contactsPageView(): string {
       contactTab === "direct"
         ? `<div class="contacts-toolbar">
         <input id="contact-search" type="search" maxlength="64" placeholder="${escapeText(t("搜索用户名、昵称或备注"))}" value="${escapeText(contactQuery)}" aria-label="${escapeText(t("搜索联系人"))}">
-        <button class="outline" data-action="contacts-add">添加联系人</button>
+        <button class="outline" data-action="contacts-add">${t("添加联系人")}</button>
       </div>
       <p id="contacts-status" role="status" aria-live="polite"></p>
       <ul id="contacts-list" class="contact-cards"></ul>`
@@ -4105,14 +4115,14 @@ function paintContactsSidebar(): void {
   if (groupCount) groupCount.textContent = String(groups.length);
   if (friendList)
     friendList.innerHTML =
-      `<li><button class="side-row" data-action="open-self"><span class="av av-32">我</span><span class="side-row-body"><strong>自己</strong><small>本地自聊</small></span></button></li>` +
+      `<li><button class="side-row" data-action="open-self"><span class="av av-32">${t("我")}</span><span class="side-row-body"><strong>${t("自己")}</strong><small>${t("本地自聊")}</small></span></button></li>` +
       (contactsCache.length
         ? contactsCache.map(sideContactRow).join("")
-        : '<li class="side-list-empty">还没有好友，点「添加联系人」发现同网段同事。</li>');
+        : `<li class="side-list-empty">${t("还没有好友，点「添加联系人」发现同网段同事。")}</li>`);
   if (groupList)
     groupList.innerHTML = groups.length
       ? groups.map(sideGroupRow).join("")
-      : '<li class="side-list-empty">还没有群聊。</li>';
+      : `<li class="side-list-empty">${t("还没有群聊。")}</li>`;
 }
 
 function paintContactCards(): void {
@@ -4248,7 +4258,7 @@ async function leaveGroupFromCard(group: Group): Promise<void> {
   if (!kind) return;
   try {
     await invoke(groupExitCommand(kind), { groupId: group.id });
-    contactNotice = `${t(kind === 'dissolve' ? '已解散' : '已退出')}「${group.name}」`;
+    contactNotice = t(kind === 'dissolve' ? "{name} 已解散" : "已退出「{name}」", { name: group.name });
     await refreshContacts();
   } catch (error) {
     contactNotice = displayError(error);
@@ -4284,7 +4294,10 @@ async function refreshContacts(): Promise<void> {
       status.textContent =
         contactNotice ||
         (contactsCache.length
-          ? `${verified} 位已添加联系人${incoming > 0 ? ` · ${incoming} 条待确认请求` : ""}`
+          ? t("{added} 位已添加联系人{incoming}", {
+              added: verified,
+              incoming: incoming > 0 ? t(" · {n} 条待确认请求", { n: incoming }) : "",
+            })
           : t("暂无联系人，可前往「局域网用户」添加。"));
       contactNotice = "";
     }
@@ -6020,7 +6033,7 @@ app.addEventListener("click", (event) => {
       }
       if (!onboardingDraft.username) onboardingDraft.username = suggestUsername();
       if (!USERNAME_PATTERN.test(onboardingDraft.username)) {
-        onboardingNotice = `用户名须为${USERNAME_HINT}`;
+        onboardingNotice = t("用户名须为{rule}", { rule: t(USERNAME_HINT) });
         paintOnboarding();
         return;
       }
