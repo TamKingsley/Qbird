@@ -2123,8 +2123,8 @@ async function runExportWizard(): Promise<void> {
       },
     );
     chatArchiveNotice = report.skipped.length
-      ? `${t("已导出")} ${report.exported} ${t("个会话到")} ${report.dir}；${t("失败")} ${report.skipped.length} ${t("个")}：${report.skipped.join("；")}`
-      : `${t("已导出")} ${report.exported} ${t("个会话到")} ${report.dir}。`;
+      ? t("archive.exportedWithSkipped", { exported: report.exported, dir: report.dir, failed: report.skipped.length, list: report.skipped.join(t("；")) })
+      : t("archive.exportedTo", { n: report.exported, dir: report.dir });
   } catch (error) {
     chatArchiveNotice = displayError(error);
   } finally {
@@ -2348,7 +2348,7 @@ function networkReportHtml(): string {
     (report.service_running && report.service_port === report.default_port);
   const port = `${report.default_port} · ${report.default_port_available ? t("空闲") : portOk ? t("由本机监听占用") : t("被其他程序占用")}`;
   const discovery = report.discovery_started
-    ? `${t("已启动 · 候选")} ${report.lan_candidates} ${t("个")}`
+    ? t("diag.candidates", { n: report.lan_candidates })
     : t("未启动");
   return `<div class="diag-grid">
       ${diagLine(t("平台 / 主机"), `${report.platform} · ${report.hostname}`)}
