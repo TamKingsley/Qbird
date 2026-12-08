@@ -28,9 +28,13 @@
     <h1 id="title">等待文件…</h1>
     <code id="out"></code>
     <script>
+      // The token is echoed back verbatim: it is how the host tells this frame's
+      // report apart from any other frame's.
+      let token = "";
       window.addEventListener("message", (event) => {
         const data = event.data;
         if (!data || data.type !== "qbird:preview" || !(data.bytes instanceof ArrayBuffer)) return;
+        token = typeof data.token === "string" ? data.token : "";
         const bytes = new Uint8Array(data.bytes);
         document.getElementById("title").textContent = data.name + " · " + bytes.length + " 字节";
         const head = bytes.subarray(0, 64);
@@ -38,7 +42,14 @@
           Array.from(head)
             .map((b) => b.toString(16).padStart(2, "0"))
             .join(" ") + (bytes.length > head.length ? "\n…" : "");
-        parent.postMessage({ type: "qbird:ready" }, "*");
+        parent.postMessage({ type: "qbird:ready", token }, "*");
+      });
+      // Without this an exception during startup would leave the host waiting.
+      window.addEventListener("error", (event) => {
+        parent.postMessage(
+          { type: "qbird:error", token, message: String(event.message || "插件脚本异常") },
+          "*",
+        );
       });
     </script>
   </body>

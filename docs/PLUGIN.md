@@ -90,17 +90,32 @@ Qbird 不内置 docx、pptx、xlsx、ofd 等查看器。这些格式由**本地�
 2. iframe 触发 `load` 后，宿主向插件发送一次消息：
 
 ```js
-{ type: "qbird:preview", name: "季度报告.docx", bytes: ArrayBuffer }
+{ type: "qbird:preview", token: "<每次实例随机>", name: "季度报告.docx", bytes: ArrayBuffer }
 ```
 
 `bytes` 是文件原始字节，别无其他数据；文件大于命中规则的 `maxBytes` 时不会调用插件。
 
-3. 插件自行渲染内容，可选回执（宿主仅用于诊断，不强制）：
+3. 插件渲染完（或失败）后回一条消息，**必须带同样的 `token`**：
 
 ```js
-parent.postMessage({ type: "qbird:ready" }, "*");
-parent.postMessage({ type: "qbird:error", message: "无法解析该文档" }, "*");
+parent.postMessage({ type: "qbird:ready", token }, "*");
+parent.postMessage({ type: "qbird:error", token, message: "无法解析该文档" }, "*");
 ```
+
+宿主只接受同时满足三个条件的消息：`event.source` 是本实例的 frame、`token` 完全一致、`type` 属于上面两种。其他消息一律忽略，不改变状态。
+
+`token` 的作用是让宿主能把“这个 frame 的回报”和“任何别的 frame 的回报”区分开——同一个页面可能同时开着多个插件标签。
+
+4. 超时与故障面板：从 `load` 起计时（取 manifest 的 `limits.timeoutMs`，缺省 10 秒）。
+
+| 情形               | 宿主表现                                                            |
+| ------------------ | ------------------------------------------------------------------- |
+| 收到 `qbird:ready` | 正常显示，计时停止                                                  |
+| 收到 `qbird:error` | 覆盖显示「插件报错」+ 插件给的原因 + 重试 / 仍然显示                |
+| 到时仍无任何回报   | 覆盖显示「插件无响应」+ 重试 / 仍然显示                             |
+| 关闭标签           | 清计时、移除监听、把 frame 指向 `about:blank`，插件侧定时器随之结束 |
+
+「仍然显示」会撤掉覆盖层但保留 frame，所以不懂 `token` 握手的第三方插件不会被永久挡在外面；「重试」则重新跑一次加载流程，拿到新的 `token`。
 
 最小示例：
 
@@ -110,16 +125,24 @@ parent.postMessage({ type: "qbird:error", message: "无法解析该文档" }, "*
   <body>
     <div id="out"></div>
     <script>
+      let token = "";
       window.addEventListener("message", (event) => {
         const data = event.data;
         if (!data || data.type !== "qbird:preview") return;
+        token = data.token;
         const bytes = new Uint8Array(data.bytes);
         document.getElementById("out").textContent = data.name + " · " + bytes.length + " 字节";
+        parent.postMessage({ type: "qbird:ready", token }, "*");
+      });
+      window.addEventListener("error", (event) => {
+        parent.postMessage({ type: "qbird:error", token, message: String(event.message) }, "*");
       });
     </script>
   </body>
 </html>
 ```
+
+最后注册 `error` 那一步不是可选的：启动期抛异常而没有回报，宿主只能等到超时，用户看到的是「插件无响应」而不是真实原因。
 
 ## 5. 安全边界
 

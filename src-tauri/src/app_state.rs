@@ -2056,6 +2056,9 @@ pub struct PluginPreview {
     pub entry: String,
     /// Byte budget the matched rule allows; the workspace checks it before sending.
     pub max_bytes: u64,
+    /// How long the workspace waits for the plugin's `qbird:ready` before it
+    /// shows the "no response" panel instead of an empty frame.
+    pub timeout_ms: u64,
 }
 
 /// The entry route for one file name, if the master switch, the plugin switch and
@@ -2064,10 +2067,15 @@ pub struct PluginPreview {
 pub fn v1_plugin_preview(state: tauri::State<'_, AppState>, file_name: String) -> Result<Option<PluginPreview>, String> {
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
     if !store.plugins_master_enabled() { return Ok(None); }
-    let Some((plugin_id, entry, max_bytes)) = crate::plugins::entry_route(&state.data_dir, &file_name, |id, extension| {
+    let Some(route) = crate::plugins::entry_route(&state.data_dir, &file_name, |id, extension| {
         store.is_plugin_enabled(id).unwrap_or(false) && store.is_plugin_extension_enabled(id, extension).unwrap_or(false)
     }) else { return Ok(None); };
-    Ok(Some(PluginPreview { plugin_id, entry, max_bytes }))
+    Ok(Some(PluginPreview {
+        plugin_id: route.plugin_id,
+        entry: route.entry,
+        max_bytes: route.max_bytes,
+        timeout_ms: route.timeout_ms,
+    }))
 }
 
 /// Base64 bytes for a completed attachment, bounded so the IPC payload stays sane.
