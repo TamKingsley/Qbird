@@ -2084,7 +2084,7 @@ export class GroupChat {
       return { kind: "pdf", bytes };
     }
     if (kind === "other") {
-      const plugin = await invoke<{ plugin_id: string; entry: string; max_bytes: number } | null>(
+      const plugin = await invoke<{ plugin_id: string; entry: string; max_bytes: number; timeout_ms: number } | null>(
         "v1_plugin_preview",
         { fileName: name },
       );
@@ -2103,6 +2103,7 @@ export class GroupChat {
         kind: "plugin",
         url: pluginUrl(plugin.plugin_id, plugin.entry),
         bytes: base64ToBytes(data),
+        timeoutMs: plugin.timeout_ms,
       };
     }
     const preview = await invoke<TextPreview | null>("v1_read_group_text_attachment", {

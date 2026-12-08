@@ -440,15 +440,24 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<(), String> {
     }
 }
 
-/// Finds a plugin rule for `file_name` and returns its id, entry file and the
-/// rule's byte budget. `gate(plugin_id, extension)` decides whether that
-/// combination may run: the caller folds the master switch, the plugin switch and
-/// the per-extension switch into it, so dispatch can never bypass the settings page.
+/// One dispatch decision: which plugin handles the file, which entry to load,
+/// how many bytes the rule accepts and how long the host waits for its handshake.
+pub struct Route {
+    pub plugin_id: String,
+    pub entry: String,
+    pub max_bytes: u64,
+    pub timeout_ms: u64,
+}
+
+/// Finds a plugin rule for `file_name`. `gate(plugin_id, extension)` decides
+/// whether that combination may run: the caller folds the master switch, the
+/// plugin switch and the per-extension switch into it, so dispatch can never
+/// bypass the settings page.
 pub fn entry_route(
     data_dir: &Path,
     file_name: &str,
     gate: impl Fn(&str, &str) -> bool,
-) -> Option<(String, String, u64)> {
+) -> Option<Route> {
     let extension = file_name.rsplit_once('.')?.1.to_ascii_lowercase();
     if !valid_extension(&extension) { return None; }
     let root = plugins_dir(data_dir);
@@ -461,7 +470,12 @@ pub fn entry_route(
         if !gate(&manifest.id, &extension) { continue; }
         for rule in &manifest.contributes.preview {
             if rule.extensions.iter().any(|item| item == &extension) && valid_entry(&dir, &rule.entry) {
-                return Some((manifest.id, rule.entry.clone(), rule.max_bytes.unwrap_or(MAX_PREVIEW_BYTES)));
+                return Some(Route {
+                    plugin_id: manifest.id.clone(),
+                    entry: rule.entry.clone(),
+                    max_bytes: rule.max_bytes.unwrap_or(MAX_PREVIEW_BYTES),
+                    timeout_ms: manifest.limits.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
+                });
             }
         }
     }
@@ -574,9 +588,10 @@ mod tests {
         let (view, _) = install(&data, &source).unwrap();
         assert_eq!(view.timeout_ms, 15_000);
         assert_eq!(view.rules[0].max_bytes, 1_048_576);
-        let (_, entry, budget) = entry_route(&data, "a.pdf", |_, _| true).unwrap();
-        assert_eq!(entry, "preview.html");
-        assert_eq!(budget, 1_048_576);
+        let route = entry_route(&data, "a.pdf", |_, _| true).unwrap();
+        assert_eq!(route.entry, "preview.html");
+        assert_eq!(route.max_bytes, 1_048_576);
+        assert_eq!(route.timeout_ms, 15_000);
         let _ = fs::remove_dir_all(&data);
         let _ = fs::remove_dir_all(&source);
     }
