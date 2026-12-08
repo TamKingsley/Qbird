@@ -225,11 +225,16 @@ pub fn run() {
                     .header("Cache-Control", "no-store")
                     .body(Cow::Owned(served.body))
                     .unwrap_or_else(|_| tauri::http::Response::builder().status(500).body(empty).unwrap()),
-                Err(_) => tauri::http::Response::builder()
-                    .status(404)
-                    .header("Content-Type", "text/plain; charset=utf-8")
-                    .body(empty)
-                    .unwrap_or_else(|_| tauri::http::Response::new(Cow::Borrowed(&[]))),
+                Err(error) => {
+                    // A refused entry looks like a blank frame to the user, so the
+                    // reason has to land in the log to be diagnosable.
+                    crate::log_warn!("插件资源请求被拒绝: {} ({})", request.uri().path(), error);
+                    tauri::http::Response::builder()
+                        .status(404)
+                        .header("Content-Type", "text/plain; charset=utf-8")
+                        .body(empty)
+                        .unwrap_or_else(|_| tauri::http::Response::new(Cow::Borrowed(&[])))
+                }
             }
         })
         .setup(|app| {

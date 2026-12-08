@@ -3561,14 +3561,28 @@ async function togglePluginExtension(id: string, extension: string, enabled: boo
   render();
 }
 
-async function installPlugin(): Promise<void> {
+/// Picks a plugin folder or a plugin archive; the dialog plugin cannot offer
+/// both in one prompt, so the two sources get their own entry points.
+async function pickPluginSource(archive: boolean): Promise<string | null> {
+  const picked = archive
+    ? await openFileDialog({
+        directory: false,
+        multiple: false,
+        title: t("选择插件 zip 压缩包"),
+        filters: [{ name: "zip", extensions: ["zip"] }],
+      }).catch(() => null)
+    : await openFileDialog({
+        directory: true,
+        multiple: false,
+        title: t("选择包含 plugin.json 的插件文件夹"),
+      }).catch(() => null);
+  return typeof picked === "string" && picked ? picked : null;
+}
+
+async function installPlugin(archive = false): Promise<void> {
   if (!isTauri()) return;
-  const picked = await openFileDialog({
-    directory: true,
-    multiple: false,
-    title: t("选择包含 plugin.json 的插件文件夹"),
-  }).catch(() => null);
-  if (!picked || typeof picked !== "string") return;
+  const picked = await pickPluginSource(archive);
+  if (!picked) return;
   pluginNotice = t("正在安装…");
   try {
     const view = await invoke<PluginView>("v1_install_plugin", { path: picked });
@@ -6290,6 +6304,7 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'remove-group-member' && action.dataset.member) { void groupChat.removeMember(action.dataset.member); return; }
   if (action?.dataset.action === 'create-group') { void createGroup(); return; }
   if (action?.dataset.action === 'install-plugin') { void installPlugin(); return; }
+  if (action?.dataset.action === 'install-plugin-zip') { void installPlugin(true); return; }
   if (action?.dataset.action === 'plugin-view' && action.dataset.view) {
     void selectPluginView(action.dataset.view === 'list' ? 'list' : 'card');
     return;

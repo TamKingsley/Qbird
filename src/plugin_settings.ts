@@ -170,7 +170,7 @@ export function pluginSettingsHtml(model: PluginPageModel, tr: Translate): strin
     </div>
     ${model.notice ? `<p class="plg-notice" role="status">${escape(model.notice)}</p>` : ""}
     ${body}
-    <div class="plg-actions"><button class="outline" data-action="install-plugin">${escape(tr("plg.install"))}</button></div>
+    <div class="plg-actions"><button class="outline" data-action="install-plugin">${escape(tr("plg.install"))}</button><button class="outline" data-action="install-plugin-zip">${escape(tr("plg.installZip"))}</button></div>
     <small class="plg-foot">${escape(tr("plg.footHint"))}</small>
   </div>`;
 }
