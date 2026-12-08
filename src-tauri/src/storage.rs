@@ -4714,15 +4714,28 @@ impl Store {
         Ok(())
     }
 
-    pub fn register_plugin(&self, id: &str, name: &str, version: &str, now: i64) -> Result<()> {
+    /// Records an install. Registering an id that is already there is an upgrade,
+    /// not a reset: the global switch and the per-format switches belong to the
+    /// user, so they survive a version bump. Rows for formats the new version no
+    /// longer ships are dropped, since a missing row already means "on".
+    pub fn register_plugin(&self, id: &str, name: &str, version: &str, now: i64, extensions: &[String]) -> Result<()> {
         self.connection.execute(
             "INSERT INTO plugins(id, name, version, enabled, installed_at) VALUES (?1, ?2, ?3, 1, ?4)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, version = excluded.version,
-                enabled = 1, installed_at = excluded.installed_at",
+                installed_at = excluded.installed_at",
             params![id, name, version, now])?;
-        // A fresh install starts with every extension on; stale overrides would
-        // silently keep a per-format switch off for the newly installed version.
-        self.connection.execute("DELETE FROM plugin_extensions WHERE plugin_id = ?1", [id])?;
+        let recorded: Vec<String> = {
+            let mut statement = self.connection.prepare(
+                "SELECT extension FROM plugin_extensions WHERE plugin_id = ?1")?;
+            let rows = statement.query_map([id], |row| row.get(0))?;
+            rows.collect::<Result<Vec<String>>>()?
+        };
+        for extension in recorded {
+            if extensions.iter().any(|item| item == &extension) { continue; }
+            self.connection.execute(
+                "DELETE FROM plugin_extensions WHERE plugin_id = ?1 AND extension = ?2",
+                params![id, extension])?;
+        }
         Ok(())
     }
 
@@ -5813,7 +5826,8 @@ mod tests {
         assert!(store.plugins_master_enabled());
         assert!(store.is_plugin_extension_enabled("demo.preview", "docx").unwrap());
 
-        store.register_plugin("demo.preview", "演示", "1.0.0", 1).unwrap();
+        let formats = vec!["docx".to_owned(), "xlsx".to_owned()];
+        store.register_plugin("demo.preview", "演示", "1.0.0", 1, &formats).unwrap();
         assert!(store.set_plugin_extension_enabled("demo.preview", "docx", false).unwrap());
         assert!(!store.is_plugin_extension_enabled("demo.preview", "docx").unwrap());
         // Switching one extension off must not touch its siblings.
@@ -5824,9 +5838,17 @@ mod tests {
         assert!(!store.set_plugin_extension_enabled("ghost", "docx", false).unwrap());
         assert!(store.disabled_plugin_extensions("ghost").unwrap().is_empty());
 
-        // Reinstalling resets the per-format overrides for that plugin.
-        store.register_plugin("demo.preview", "演示", "1.0.1", 2).unwrap();
-        assert!(store.disabled_plugin_extensions("demo.preview").unwrap().is_empty());
+        // Upgrading keeps the switch. The user turned .docx off on purpose;
+        // a version bump must not quietly turn it back on.
+        store.register_plugin("demo.preview", "演示", "1.0.1", 2, &formats).unwrap();
+        assert_eq!(store.disabled_plugin_extensions("demo.preview").unwrap(), vec!["docx".to_owned()]);
+
+        // A format the new version dropped is forgotten rather than kept as a
+        // stale switch that would apply again if it ever came back.
+        assert!(store.set_plugin_extension_enabled("demo.preview", "xlsx", false).unwrap());
+        store.register_plugin("demo.preview", "演示", "1.0.2", 3, &["docx".to_owned()]).unwrap();
+        assert_eq!(store.disabled_plugin_extensions("demo.preview").unwrap(), vec!["docx".to_owned()]);
+        assert!(store.is_plugin_extension_enabled("demo.preview", "xlsx").unwrap());
 
         // Master switch persists as a setting.
         store.set_plugins_master(false).unwrap();

@@ -307,28 +307,73 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
-/// Validates a plugin folder and copies it to `<data>/plugins/<id>`. Refuses to
-/// overwrite. A `.zip` source is unpacked into a staging folder first and then
-/// goes through exactly the same validation as a folder install.
+/// Validates a plugin folder and copies it to `<data>/plugins/<id>`, replacing an
+/// id that is already installed. A `.zip` source is unpacked into a staging
+/// folder first and then goes through exactly the same validation as a folder
+/// install.
 pub fn install(data_dir: &Path, source: &Path) -> Result<(PluginView, PathBuf), String> {
     if source.is_file() { return install_archive(data_dir, source); }
     install_folder(data_dir, source)
 }
 
+/// Copies into a staging tree outside `plugins/`, re-validates it there, and only
+/// then swaps it in with two renames.
+///
+/// Refusing an existing id meant that shipping a patch release required the user
+/// to uninstall first, which also throws away their per-format switches. The swap
+/// is what makes an upgrade safe instead: the installed copy is never touched
+/// until a complete, valid tree exists next to it, and a failed rename puts the
+/// old tree back. Staging lives outside `plugins/` on purpose — a half-written
+/// tree that happens to contain a `plugin.json` would otherwise be dispatchable.
 fn install_folder(data_dir: &Path, source: &Path) -> Result<(PluginView, PathBuf), String> {
-    let manifest = read_manifest(source)?;
+    let declared = read_manifest(source)?;
     let root = plugins_dir(data_dir);
     fs::create_dir_all(&root).map_err(|_| "无法创建插件目录".to_owned())?;
-    let target = root.join(&manifest.id);
-    if target.exists() { return Err("已安装同名插件，请先移除后再安装".into()); }
+    let target = root.join(&declared.id);
+
+    let staging_root = data_dir.join("plugin-install-staging");
+    let staging = staging_root.join(&declared.id);
+    let _ = fs::remove_dir_all(&staging);
     let mut files = 0usize;
     let mut bytes = 0u64;
-    copy_tree(source, &target, 0, &mut files, &mut bytes)?;
-    // Re-validate the copy so a partially failed install never registers.
-    let manifest = match read_manifest(&target) {
-        Ok(manifest) => manifest,
-        Err(error) => { let _ = fs::remove_dir_all(&target); return Err(error); }
+    if let Err(error) = copy_tree(source, &staging, 0, &mut files, &mut bytes) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    // Re-validate the copy so a partially failed install never reaches `plugins/`,
+    // and make sure the folder still describes the id we are about to replace.
+    let manifest = match read_manifest(&staging) {
+        Ok(manifest) if manifest.id == declared.id => manifest,
+        Ok(_) => { let _ = fs::remove_dir_all(&staging); return Err("插件 id 在复制过程中发生了变化".into()); }
+        Err(error) => { let _ = fs::remove_dir_all(&staging); return Err(error); }
     };
+
+    if !target.exists() {
+        if fs::rename(&staging, &target).is_err() {
+            let _ = fs::remove_dir_all(&staging);
+            return Err("无法写入插件文件".into());
+        }
+        let _ = fs::remove_dir_all(&staging_root);
+        return Ok((view(&manifest, true, &[]), target));
+    }
+
+    let retired_root = data_dir.join("plugin-install-retired");
+    let retired = retired_root.join(&manifest.id);
+    if let Some(parent) = retired.parent() { let _ = fs::create_dir_all(parent); }
+    let _ = fs::remove_dir_all(&retired);
+    if fs::rename(&target, &retired).is_err() {
+        let _ = fs::remove_dir_all(&staging);
+        return Err("无法替换已安装的插件：文件正被占用，请关闭该插件的预览后重试".into());
+    }
+    if fs::rename(&staging, &target).is_err() {
+        // Put the old tree back rather than leaving the id half-installed.
+        let _ = fs::rename(&retired, &target);
+        let _ = fs::remove_dir_all(&staging);
+        return Err("无法写入插件文件，已还原为原版本".into());
+    }
+    let _ = fs::remove_dir_all(&retired);
+    let _ = fs::remove_dir(&retired_root);
+    let _ = fs::remove_dir_all(&staging_root);
     Ok((view(&manifest, true, &[]), target))
 }
 
@@ -507,6 +552,9 @@ mod tests {
         fs::write(dir.join("preview.html"), "<h1>hi</h1>").unwrap();
     }
 
+    const MANIFEST_V1: &str = r#"{"id":"demo.preview","name":"演示","version":"1.0.0","api":1,"runtime":"sandbox-iframe","contributes":{"preview":[{"extensions":["docx"],"entry":"preview.html"}]}}"#;
+    const MANIFEST_V2: &str = r#"{"id":"demo.preview","name":"演示","version":"1.1.0","api":1,"runtime":"sandbox-iframe","contributes":{"preview":[{"extensions":["docx"],"entry":"preview.html"}]}}"#;
+
     #[test]
     fn installs_lists_and_removes_a_plugin() {
         let data = temp_dir("data");
@@ -520,8 +568,13 @@ mod tests {
         assert_eq!(view.rules[0].max_bytes, MAX_PREVIEW_BYTES);
         assert!(view.capabilities.is_empty());
         assert!(dir.starts_with(plugins_dir(&data)));
-        // Installing the same id again must not overwrite.
-        assert!(install(&data, &source).is_err());
+        // Re-installing the same id upgrades in place and must stay one folder:
+        // two copies would let one silently shadow the other at dispatch.
+        let (again, _) = install(&data, &source).unwrap();
+        assert_eq!(again.id, "demo.preview");
+        let folders: Vec<String> = fs::read_dir(plugins_dir(&data)).unwrap().flatten()
+            .map(|item| item.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(folders, vec!["demo.preview".to_owned()]);
         assert!(entry_route(&data, "报告.docx", |_, _| true).is_some());
         assert!(entry_route(&data, "报告.docx", |_, _| false).is_none());
         assert!(entry_route(&data, "报告.exe", |_, _| true).is_none());
@@ -674,5 +727,57 @@ mod tests {
 
         let _ = fs::remove_dir_all(&data);
         let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn upgrading_swaps_the_tree_without_leaving_the_old_files_behind() {
+        let data = temp_dir("data");
+        let source = temp_dir("src");
+        write_manifest(&source, MANIFEST_V1);
+        fs::write(source.join("preview.html"), "<h1>v1</h1>").unwrap();
+        install(&data, &source).unwrap();
+
+        // A newer version that drops a file: the old one must not survive the swap.
+        write_manifest(&source, MANIFEST_V2);
+        fs::write(source.join("preview.html"), "<h1>v2</h1>").unwrap();
+        let (view, dir) = install(&data, &source).unwrap();
+        assert_eq!(view.version, "1.1.0");
+        assert_eq!(fs::read_to_string(dir.join("preview.html")).unwrap(), "<h1>v2</h1>");
+        assert_eq!(serve(&data, "demo.preview/preview.html").unwrap().body, b"<h1>v2</h1>".to_vec());
+        assert!(!data.join("plugin-install-staging").exists(), "staging must not survive an upgrade");
+        assert!(!data.join("plugin-install-retired").exists(), "the old tree must not survive an upgrade");
+        let _ = fs::remove_dir_all(&data);
+        let _ = fs::remove_dir_all(&source);
+    }
+
+    #[test]
+    fn a_refused_upgrade_leaves_the_installed_version_running() {
+        let data = temp_dir("data");
+        let source = temp_dir("src");
+        write_manifest(&source, MANIFEST_V1);
+        fs::write(source.join("preview.html"), "<h1>v1</h1>").unwrap();
+        install(&data, &source).unwrap();
+
+        // A manifest the copy will fail to validate: nothing may be swapped in.
+        write_manifest(&source, r#"{"id":"demo.preview","name":"演示","version":"9.0.0","api":1,"runtime":"sandbox-iframe","capabilities":["net"],"contributes":{"preview":[{"extensions":["docx"],"entry":"preview.html"}]}}"#);
+        assert!(install(&data, &source).is_err());
+        assert_eq!(serve(&data, "demo.preview/preview.html").unwrap().body, b"<h1>v1</h1>".to_vec());
+        let route = entry_route(&data, "报告.docx", |_, _| true).expect("the old version still answers");
+        assert_eq!(route.entry, "preview.html");
+        let _ = fs::remove_dir_all(&data);
+        let _ = fs::remove_dir_all(&source);
+    }
+
+    #[test]
+    fn a_staged_tree_is_never_dispatched() {
+        // Staging sits outside `plugins/` precisely so this cannot happen; a
+        // half-written tree with a valid manifest would otherwise answer first.
+        let data = temp_dir("data");
+        let staged = data.join("plugin-install-staging").join("demo.preview");
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("plugin.json"), MANIFEST_V2).unwrap();
+        fs::write(staged.join("preview.html"), "<h1>v2</h1>").unwrap();
+        assert!(entry_route(&data, "报告.docx", |_, _| true).is_none());
+        let _ = fs::remove_dir_all(&data);
     }
 }
