@@ -3,5 +3,10 @@
   "name": "QDEMO 十六进制预览",
   "version": "1.0.0",
   "api": 1,
-  "preview": [{ "extensions": ["qdemo"], "entry": "preview.html" }]
+  "runtime": "sandbox-iframe",
+  "contributes": {
+    "preview": [{ "extensions": ["qdemo", "qdemo2"], "entry": "preview.html", "maxBytes": 8388608 }]
+  },
+  "capabilities": [],
+  "limits": { "timeoutMs": 15000 }
 }

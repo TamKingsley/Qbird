@@ -4,6 +4,10 @@
 //! extension. Entries run inside a sandboxed iframe: no same-origin access, no
 //! network, and they receive only the file bytes they were asked to preview — never
 //! paths, peers, identity or database access. v1 is read-only: nothing is written back.
+//!
+//! The manifest is validated fail-closed: unknown fields, a runtime the host cannot
+//! provide, and any capability outside the supported allow-list all reject the
+//! install instead of degrading silently.
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,25 +16,64 @@ use serde::{Deserialize, Serialize};
 pub const API_VERSION: u8 = 1;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_ENTRY_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_PLUGIN_FILES: usize = 200;
 pub const MAX_PLUGIN_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_DEPTH: usize = 4;
+pub const DEFAULT_TIMEOUT_MS: u64 = 10_000;
+pub const MIN_TIMEOUT_MS: u64 = 1_000;
+pub const MAX_TIMEOUT_MS: u64 = 60_000;
+
+/// The only runtime the host can guarantee today. A plugin asking for anything else
+/// is rejected so it never runs in a weaker sandbox than it expects.
+pub const RUNTIME_SANDBOX_FRAME: &str = "sandbox-iframe";
+
+/// Capabilities are additive and empty for now: `capabilities: []` is the only
+/// accepted value until a host feature backs a name.
+pub const SUPPORTED_CAPABILITIES: &[&str] = &[];
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Manifest {
     id: String,
     name: String,
     version: String,
     api: u8,
-    preview: Vec<PreviewRule>,
+    runtime: String,
+    contributes: Contributes,
+    #[serde(default)]
+    capabilities: Vec<String>,
+    #[serde(default)]
+    limits: Limits,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Contributes {
+    preview: Vec<PreviewRule>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PreviewRule {
     extensions: Vec<String>,
     entry: String,
+    #[serde(default)]
+    max_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Limits {
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+/// One preview rule as the settings page sees it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RuleView {
+    pub extensions: Vec<String>,
+    pub max_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -40,7 +83,14 @@ pub struct PluginView {
     pub version: String,
     pub api: u8,
     pub enabled: bool,
+    pub runtime: String,
+    /// Flat extension list, kept for display and for the legacy settings block.
     pub extensions: Vec<String>,
+    pub rules: Vec<RuleView>,
+    /// Extensions the user turned off; everything else defaults to on.
+    pub disabled_extensions: Vec<String>,
+    pub capabilities: Vec<String>,
+    pub timeout_ms: u64,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -82,16 +132,43 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
         || !manifest.version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')) {
         return Err("插件版本号无效".into());
     }
-    if manifest.api != API_VERSION { return Err(format!("插件要求 api {API_VERSION}，当前应用不支持")); }
-    if manifest.preview.is_empty() || manifest.preview.len() > 8 { return Err("预览规则需为 1–8 条".into()); }
+    if manifest.api != API_VERSION {
+        return Err(format!("插件要求 api {}，当前应用只支持 api {API_VERSION}", manifest.api));
+    }
+    if manifest.runtime != RUNTIME_SANDBOX_FRAME {
+        return Err(format!("当前版本只支持 {RUNTIME_SANDBOX_FRAME} 运行时，插件请求的是 {}", manifest.runtime));
+    }
+    let mut seen_capability = std::collections::BTreeSet::new();
+    for capability in &manifest.capabilities {
+        if !SUPPORTED_CAPABILITIES.contains(&capability.as_str()) {
+            return Err(format!("插件声明了当前版本不支持的能力：{capability}"));
+        }
+        if !seen_capability.insert(capability.clone()) {
+            return Err(format!("能力重复：{capability}"));
+        }
+    }
+    if let Some(timeout) = manifest.limits.timeout_ms {
+        if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&timeout) {
+            return Err(format!("timeoutMs 需在 {MIN_TIMEOUT_MS}–{MAX_TIMEOUT_MS} 之间"));
+        }
+    }
+    let rules = &manifest.contributes.preview;
+    if rules.is_empty() || rules.len() > 8 { return Err("预览规则需为 1–8 条".into()); }
     let mut seen = std::collections::BTreeSet::new();
-    for rule in &manifest.preview {
+    for rule in rules {
         if rule.extensions.is_empty() || rule.extensions.len() > 8 { return Err("每条规则需 1–8 个扩展名".into()); }
         for extension in &rule.extensions {
             if !valid_extension(extension) { return Err(format!("扩展名无效：{extension}")); }
             if !seen.insert(extension.clone()) { return Err(format!("扩展名重复：{extension}")); }
         }
         if !valid_entry(dir, &rule.entry) { return Err(format!("入口文件无效或不存在：{}", rule.entry)); }
+        match rule.max_bytes {
+            Some(0) => return Err("maxBytes 必须大于 0".into()),
+            Some(value) if value > MAX_PREVIEW_BYTES => {
+                return Err(format!("maxBytes 超过宿主上限：{} 字节", MAX_PREVIEW_BYTES));
+            }
+            _ => {}
+        }
     }
     Ok(manifest)
 }
@@ -143,22 +220,30 @@ pub fn install(data_dir: &Path, source: &Path) -> Result<(PluginView, PathBuf), 
         Ok(manifest) => manifest,
         Err(error) => { let _ = fs::remove_dir_all(&target); return Err(error); }
     };
-    Ok((view(&manifest, true), target))
+    Ok((view(&manifest, true, &[]), target))
 }
 
-fn view(manifest: &Manifest, enabled: bool) -> PluginView {
+fn view(manifest: &Manifest, enabled: bool, disabled_extensions: &[String]) -> PluginView {
     PluginView {
         id: manifest.id.clone(),
         name: manifest.name.clone(),
         version: manifest.version.clone(),
         api: manifest.api,
         enabled,
-        extensions: manifest.preview.iter().flat_map(|rule| rule.extensions.clone()).collect(),
+        runtime: manifest.runtime.clone(),
+        extensions: manifest.contributes.preview.iter().flat_map(|rule| rule.extensions.clone()).collect(),
+        rules: manifest.contributes.preview.iter().map(|rule| RuleView {
+            extensions: rule.extensions.clone(),
+            max_bytes: rule.max_bytes.unwrap_or(MAX_PREVIEW_BYTES),
+        }).collect(),
+        disabled_extensions: disabled_extensions.to_vec(),
+        capabilities: manifest.capabilities.clone(),
+        timeout_ms: manifest.limits.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
     }
 }
 
-pub fn load_view(dir: &Path, enabled: bool) -> Option<PluginView> {
-    read_manifest(dir).ok().map(|manifest| view(&manifest, enabled))
+pub fn load_view(dir: &Path, enabled: bool, disabled_extensions: &[String]) -> Option<PluginView> {
+    read_manifest(dir).ok().map(|manifest| view(&manifest, enabled, disabled_extensions))
 }
 
 /// Removes an installed plugin folder. Only paths inside the plugins root are touched.
@@ -174,8 +259,15 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<(), String> {
     }
 }
 
-/// Finds an enabled plugin rule for `file_name` and returns its entry HTML.
-pub fn entry_html(data_dir: &Path, file_name: &str, is_enabled: impl Fn(&str) -> bool) -> Option<(String, String)> {
+/// Finds a plugin rule for `file_name` and returns its entry HTML plus the rule's
+/// byte budget. `gate(plugin_id, extension)` decides whether that combination may
+/// run: the caller folds the master switch, the plugin switch and the per-extension
+/// switch into it, so dispatch can never bypass the settings page.
+pub fn entry_html(
+    data_dir: &Path,
+    file_name: &str,
+    gate: impl Fn(&str, &str) -> bool,
+) -> Option<(String, String, u64)> {
     let extension = file_name.rsplit_once('.')?.1.to_ascii_lowercase();
     if !valid_extension(&extension) { return None; }
     let root = plugins_dir(data_dir);
@@ -185,11 +277,11 @@ pub fn entry_html(data_dir: &Path, file_name: &str, is_enabled: impl Fn(&str) ->
     for dir in candidates {
         if !dir.is_dir() { continue; }
         let Some(manifest) = read_manifest(&dir).ok() else { continue };
-        if !is_enabled(&manifest.id) { continue; }
-        for rule in &manifest.preview {
+        if !gate(&manifest.id, &extension) { continue; }
+        for rule in &manifest.contributes.preview {
             if rule.extensions.iter().any(|item| item == &extension) && valid_entry(&dir, &rule.entry) {
                 if let Ok(html) = fs::read_to_string(dir.join(&rule.entry)) {
-                    return Some((manifest.id, html));
+                    return Some((manifest.id, html, rule.max_bytes.unwrap_or(MAX_PREVIEW_BYTES)));
                 }
             }
         }
@@ -212,8 +304,14 @@ mod tests {
     fn write_plugin(dir: &Path, id: &str, html: &str) {
         fs::create_dir_all(dir).unwrap();
         fs::write(dir.join("plugin.json"), format!(
-            r#"{{"id":"{id}","name":"演示","version":"1.0.0","api":1,"preview":[{{"extensions":["docx"],"entry":"preview.html"}}]}}"#)).unwrap();
+            r#"{{"id":"{id}","name":"演示","version":"1.0.0","api":1,"runtime":"sandbox-iframe","contributes":{{"preview":[{{"extensions":["docx"],"entry":"preview.html"}}]}}}}"#)).unwrap();
         fs::write(dir.join("preview.html"), html).unwrap();
+    }
+
+    fn write_manifest(dir: &Path, json: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("plugin.json"), json).unwrap();
+        fs::write(dir.join("preview.html"), "<h1>hi</h1>").unwrap();
     }
 
     #[test]
@@ -224,14 +322,20 @@ mod tests {
         let (view, dir) = install(&data, &source).unwrap();
         assert_eq!(view.id, "demo.preview");
         assert_eq!(view.extensions, vec!["docx".to_owned()]);
+        assert_eq!(view.runtime, RUNTIME_SANDBOX_FRAME);
+        assert_eq!(view.timeout_ms, DEFAULT_TIMEOUT_MS);
+        assert_eq!(view.rules[0].max_bytes, MAX_PREVIEW_BYTES);
+        assert!(view.capabilities.is_empty());
         assert!(dir.starts_with(plugins_dir(&data)));
         // Installing the same id again must not overwrite.
         assert!(install(&data, &source).is_err());
-        assert!(entry_html(&data, "报告.docx", |_| true).is_some());
-        assert!(entry_html(&data, "报告.docx", |_| false).is_none());
-        assert!(entry_html(&data, "报告.exe", |_| true).is_none());
+        assert!(entry_html(&data, "报告.docx", |_, _| true).is_some());
+        assert!(entry_html(&data, "报告.docx", |_, _| false).is_none());
+        assert!(entry_html(&data, "报告.exe", |_, _| true).is_none());
+        // The gate sees the exact extension that matched, so per-extension toggles work.
+        assert!(entry_html(&data, "报告.docx", |_, ext| ext != "docx").is_none());
         remove(&data, "demo.preview").unwrap();
-        assert!(entry_html(&data, "报告.docx", |_| true).is_none());
+        assert!(entry_html(&data, "报告.docx", |_, _| true).is_none());
         let _ = fs::remove_dir_all(&data);
         let _ = fs::remove_dir_all(&source);
     }
@@ -242,15 +346,57 @@ mod tests {
         let source = temp_dir("bad-src");
         // Entry escaping the folder.
         fs::create_dir_all(&source).unwrap();
-        fs::write(source.join("plugin.json"), r#"{"id":"demo","name":"x","version":"1","api":1,"preview":[{"extensions":["pdf"],"entry":"../evil.html"}]}"#).unwrap();
+        fs::write(source.join("plugin.json"), r#"{"id":"demo","name":"x","version":"1","api":1,"runtime":"sandbox-iframe","contributes":{"preview":[{"extensions":["pdf"],"entry":"../evil.html"}]}}"#).unwrap();
         assert!(install(&data, &source).is_err());
         // Wrong api version and duplicate extensions.
-        fs::write(source.join("plugin.json"), r#"{"id":"demo","name":"x","version":"1","api":2,"preview":[{"extensions":["pdf"],"entry":"preview.html"}]}"#).unwrap();
+        write_manifest(&source, r#"{"id":"demo","name":"x","version":"1","api":2,"runtime":"sandbox-iframe","contributes":{"preview":[{"extensions":["pdf"],"entry":"preview.html"}]}}"#);
         assert!(install(&data, &source).is_err());
-        fs::write(source.join("plugin.json"), r#"{"id":"demo","name":"x","version":"1","api":1,"preview":[{"extensions":["pdf","pdf"],"entry":"preview.html"}]}"#).unwrap();
+        write_manifest(&source, r#"{"id":"demo","name":"x","version":"1","api":1,"runtime":"sandbox-iframe","contributes":{"preview":[{"extensions":["pdf","pdf"],"entry":"preview.html"}]}}"#);
         assert!(install(&data, &source).is_err());
         // Invalid ids.
         assert!(remove(&data, "../escape").is_err());
+        let _ = fs::remove_dir_all(&data);
+        let _ = fs::remove_dir_all(&source);
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_unsupported_requests() {
+        let data = temp_dir("strict-data");
+        let source = temp_dir("strict-src");
+        let base = r#"{"id":"demo","name":"x","version":"1","api":1,"runtime":"sandbox-iframe","contributes":{"preview":[{"extensions":["pdf"],"entry":"preview.html"}]}}"#;
+        write_manifest(&source, base);
+        assert!(install(&data, &source).is_ok(), "baseline manifest must install");
+        remove(&data, "demo").unwrap();
+
+        // An unknown top-level field is rejected instead of ignored.
+        write_manifest(&source, r#"{"id":"demo","name":"x","version":"1","api":1,"runtime":"sandbox-iframe","surprise":true,"contributes":{"preview":[{"extensions":["pdf"],"entry":"preview.html"}]}}"#);
+        assert!(install(&data, &source).is_err());
+        // A runtime the host cannot provide is rejected rather than downgraded.
+        write_manifest(&source, r#"{"id":"demo","name":"x","version":"1","api":1,"runtime":"worker","contributes":{"preview":[{"extensions":["pdf"],"entry":"preview.html"}]}}"#);
+        assert!(install(&data, &source).is_err());
+        // Unknown capability fails closed.
+        write_manifest(&source, r#"{"id":"demo","name":"x","version":"1","api":1,"runtime":"sandbox-iframe","capabilities":["network"],"contributes":{"preview":[{"extensions":["pdf"],"entry":"preview.html"}]}}"#);
+        assert!(install(&data, &source).is_err());
+        // A byte budget above the host cap cannot be granted by the plugin.
+        write_manifest(&source, r#"{"id":"demo","name":"x","version":"1","api":1,"runtime":"sandbox-iframe","contributes":{"preview":[{"extensions":["pdf"],"entry":"preview.html","maxBytes":67108864}]}}"#);
+        assert!(install(&data, &source).is_err());
+        // Timeouts are clamped by the host, not by trust.
+        write_manifest(&source, r#"{"id":"demo","name":"x","version":"1","api":1,"runtime":"sandbox-iframe","limits":{"timeoutMs":600000},"contributes":{"preview":[{"extensions":["pdf"],"entry":"preview.html"}]}}"#);
+        assert!(install(&data, &source).is_err());
+        let _ = fs::remove_dir_all(&data);
+        let _ = fs::remove_dir_all(&source);
+    }
+
+    #[test]
+    fn honours_rule_byte_budget_and_timeout() {
+        let data = temp_dir("budget-data");
+        let source = temp_dir("budget-src");
+        write_manifest(&source, r#"{"id":"demo","name":"x","version":"1","api":1,"runtime":"sandbox-iframe","limits":{"timeoutMs":15000},"contributes":{"preview":[{"extensions":["pdf"],"entry":"preview.html","maxBytes":1048576}]}}"#);
+        let (view, _) = install(&data, &source).unwrap();
+        assert_eq!(view.timeout_ms, 15_000);
+        assert_eq!(view.rules[0].max_bytes, 1_048_576);
+        let (_, _, budget) = entry_html(&data, "a.pdf", |_, _| true).unwrap();
+        assert_eq!(budget, 1_048_576);
         let _ = fs::remove_dir_all(&data);
         let _ = fs::remove_dir_all(&source);
     }

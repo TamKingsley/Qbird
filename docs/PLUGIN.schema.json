@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/TamKingsley/Qbird/blob/main/docs/PLUGIN.schema.json",
+  "title": "Qbird preview plugin manifest",
+  "description": "Machine-readable mirror of docs/PLUGIN.md. The Rust validator is authoritative; this schema is for editors and plugin authors.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "version", "api", "runtime", "contributes"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$",
+      "description": "Globally unique plugin id, lowercase, starts with a letter or digit."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Display name shown in the settings page."
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[A-Za-z0-9.+-]+$"
+    },
+    "api": { "const": 1 },
+    "runtime": {
+      "const": "sandbox-iframe",
+      "description": "The only runtime the host can provide today. Anything else is rejected instead of downgraded."
+    },
+    "contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preview"],
+      "properties": {
+        "preview": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/previewRule" }
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "maxItems": 0,
+      "items": { "type": "string" },
+      "description": "No capability is available yet: this array must stay empty or the install is refused."
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 60000,
+          "default": 10000,
+          "description": "How long the host waits for qbird:ready before treating the plugin as unresponsive."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "previewRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["extensions", "entry"],
+      "properties": {
+        "extensions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": { "type": "string", "minLength": 1, "maxLength": 16, "pattern": "^[a-z0-9]+$" },
+          "description": "Lowercase extensions without the dot; unique across the whole manifest."
+        },
+        "entry": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\.html?$",
+          "description": "Relative path inside the plugin folder, at most 8 MiB, self-contained HTML."
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8388608,
+          "default": 8388608,
+          "description": "Attachment budget for this rule; the host cap cannot be raised by a plugin."
+        }
+      }
+    }
+  }
+}
