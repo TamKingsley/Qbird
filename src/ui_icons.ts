@@ -31,6 +31,15 @@ const PATHS: Record<string, string> = {
   redo: '<path d="M19.2 9.6H9.8a4.6 4.6 0 0 0 0 9.2h5.8"/><path d="M16 5.8l3.8 3.8L16 13.4"/>',
   eyedropper:
     '<path d="M14.2 5.6a2.2 2.2 0 0 1 3.1 0l1.1 1.1a2.2 2.2 0 0 1 0 3.1l-1.6 1.6-4.2-4.2z"/><path d="M12.6 7.2 6.2 13.6l-.9 3.3 3.3-.9 6.4-6.4"/>',
+  // --- Workspace header ---------------------------------------------------
+  // Same 24-grid and 1.6 stroke as the composer so the tab bar reads as one
+  // family; meaning comes from each button's aria-label/title.
+  split: '<rect x="3.6" y="4.8" width="16.8" height="14.4" rx="2.4"/><path d="M12 4.8v14.4"/>',
+  expand:
+    '<path d="M14 4.8h5.2V10"/><path d="M19.2 4.8 13.4 10.6"/><path d="M10 19.2H4.8V14"/><path d="M4.8 19.2l5.8-5.8"/>',
+  collapse:
+    '<path d="M14.6 9.4V4.2"/><path d="M14.6 9.4h5.2"/><path d="M9.4 14.6v5.2"/><path d="M9.4 14.6H4.2"/>',
+  close: '<path d="M6.2 6.2 17.8 17.8"/><path d="M17.8 6.2 6.2 17.8"/>',
 };
 
 export function toolIcon(name: string): string {

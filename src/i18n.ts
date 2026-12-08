@@ -628,6 +628,8 @@ const bySource: Record<string, Entry> = {
   '另存为…': { zh: '另存为…', tw: '另存為…', en: 'Save as…' },
   '可用': { zh: '可用', tw: '可用', en: 'Available' },
   '右侧工作区': { zh: '右侧工作区', tw: '右側工作區', en: 'Right workspace' },
+  '占满窗口': { zh: '占满窗口', tw: '占滿視窗', en: 'Fill window' },
+  '退出占满': { zh: '退出占满', tw: '退出占滿', en: 'Exit fill' },
   '合并': { zh: '合并', tw: '合并', en: 'Merge' },
   '同意': { zh: '同意', tw: '同意', en: 'Accept' },
   '同网段': { zh: '同网段', tw: '同網段', en: 'Same subnet' },
