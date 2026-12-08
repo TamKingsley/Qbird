@@ -32,6 +32,7 @@ export type ResolvedSource = { title?: string; loaded: LoadedTab; actions?: TabA
 export type WorkspaceResolver = (source: WorkspaceSource) => Promise<ResolvedSource>;
 
 type GroupId = "a" | "b";
+type DragTarget = { group: GroupId; index: number };
 
 type Tab = {
   key: string;
@@ -77,8 +78,18 @@ class Workspace {
   private splitButton: HTMLButtonElement | null = null;
   private strips: Record<GroupId, HTMLElement> = {} as Record<GroupId, HTMLElement>;
   private bodies: Record<GroupId, HTMLElement> = {} as Record<GroupId, HTMLElement>;
-  private dropIndex: Record<GroupId, number> = { a: 0, b: 0 };
-  private dragKey: string | null = null;
+  // Tabs are dragged with pointer events, not HTML5 drag-and-drop: Tauri's native
+  // drag handler replaces WebView2's on Windows, which swallows the HTML5 drag
+  // events that used to move a tab between panes.
+  private drag: {
+    key: string;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    active: boolean;
+    target: DragTarget | null;
+  } | null = null;
+  private lastDragEnd = 0;
   private resolver: WorkspaceResolver | null = null;
   private canSave = false;
   private saveTimer = 0;
@@ -227,7 +238,6 @@ class Workspace {
     for (const group of ["a", "b"] as const) {
       this.strips[group] = root.querySelector<HTMLElement>(`[data-tabs="${group}"]`)!;
       this.bodies[group] = root.querySelector<HTMLElement>(`[data-body="${group}"]`)!;
-      this.bindGroup(this.strips[group], this.bodies[group], group);
     }
     root
       .querySelector<HTMLElement>('[data-ws="close-all"]')
@@ -252,38 +262,96 @@ class Workspace {
     this.applyLayout();
   }
 
-  private bindGroup(strip: HTMLElement, body: HTMLElement, group: GroupId): void {
-    strip.addEventListener("dragover", (event) => {
-      if (!this.dragKey) return;
-      event.preventDefault();
-      this.dropIndex[group] = this.indexAt(strip, event.clientX);
-      this.markDrop(group, this.dropIndex[group]);
-    });
-    strip.addEventListener("dragleave", (event) => {
-      if (!strip.contains(event.relatedTarget as Node | null)) this.clearDropMarks();
-    });
-    strip.addEventListener("drop", (event) => {
-      event.preventDefault();
-      const key = this.dragKey;
-      const index = this.dropIndex[group];
+  /// Starts a pointer-driven tab drag. Pointer capture keeps the moves flowing even
+  /// when the cursor leaves the tab, so the drop target is resolved with
+  /// `elementFromPoint` instead of relying on HTML5 drag events.
+  private startPointerDrag(event: PointerEvent, key: string, button: HTMLElement): void {
+    if (event.button !== 0) return;
+    if ((event.target as HTMLElement | null)?.closest(".ws-tab-close")) return;
+    const drag = {
+      key,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      active: false,
+      target: null as DragTarget | null,
+    };
+    this.drag = drag;
+    try {
+      button.setPointerCapture(event.pointerId);
+    } catch {
+      /* capture is best effort; moves still arrive while over the button */
+    }
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (this.drag !== drag || moveEvent.pointerId !== drag.pointerId) return;
+      if (!drag.active) {
+        const dx = moveEvent.clientX - drag.startX;
+        const dy = moveEvent.clientY - drag.startY;
+        if (Math.hypot(dx, dy) < 5) return;
+        drag.active = true;
+        button.classList.add("dragging");
+        document.body.classList.add("ws-dragging");
+      }
+      moveEvent.preventDefault();
+      drag.target = this.resolveDropTarget(moveEvent.clientX, moveEvent.clientY);
+    };
+
+    const finish = (upEvent: PointerEvent) => {
+      if (this.drag !== drag || upEvent.pointerId !== drag.pointerId) return;
+      button.removeEventListener("pointermove", onMove);
+      button.removeEventListener("pointerup", finish);
+      button.removeEventListener("pointercancel", finish);
+      try {
+        button.releasePointerCapture(upEvent.pointerId);
+      } catch {
+        /* already released */
+      }
+      const { active, target } = drag;
+      this.drag = null;
+      button.classList.remove("dragging");
+      document.body.classList.remove("ws-dragging");
       this.clearDropMarks();
-      if (key) this.moveTab(key, group, index);
-    });
-    body.addEventListener("dragover", (event) => {
-      if (!this.dragKey) return;
-      event.preventDefault();
+      if (active) {
+        this.lastDragEnd = Date.now();
+        if (target) this.moveTab(key, target.group, target.index);
+      }
+    };
+
+    button.addEventListener("pointermove", onMove);
+    button.addEventListener("pointerup", finish);
+    button.addEventListener("pointercancel", finish);
+  }
+
+  private resolveDropTarget(clientX: number, clientY: number): DragTarget | null {
+    const element = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+    if (!element) return null;
+    const strip = element.closest<HTMLElement>(".ws-tabs[data-tabs]");
+    if (strip?.dataset.tabs) {
+      const group = strip.dataset.tabs as GroupId;
+      const index = this.indexAt(strip, clientX);
+      this.markDrop(group, index);
+      return { group, index };
+    }
+    const body = element.closest<HTMLElement>(".ws-pane-group[data-body]");
+    if (body?.dataset.body) {
+      const group = body.dataset.body as GroupId;
+      this.clearDropMarks();
       body.classList.add("drop-active");
-    });
-    body.addEventListener("dragleave", (event) => {
-      if (!body.contains(event.relatedTarget as Node | null)) body.classList.remove("drop-active");
-    });
-    body.addEventListener("drop", (event) => {
-      event.preventDefault();
-      body.classList.remove("drop-active");
-      const key = this.dragKey;
-      this.clearDropMarks();
-      if (key) this.moveTab(key, group, this.groups[group].tabs.length);
-    });
+      return { group, index: this.groups[group].tabs.length };
+    }
+    this.clearDropMarks();
+    return null;
+  }
+
+  /// Moves the focused tab to the other pane; a discoverable fallback for users
+  /// who would rather not drag, and a guard when a platform swallows pointer drags.
+  private moveFocusedToOtherGroup(): void {
+    if (!this.split) return;
+    const tab = this.focusedTab();
+    if (!tab) return;
+    const other: GroupId = tab.group === "a" ? "b" : "a";
+    this.moveTab(tab.key, other, this.groups[other].tabs.length);
   }
 
   private indexAt(strip: HTMLElement, clientX: number): number {
@@ -378,7 +446,6 @@ class Workspace {
     button.className = "ws-tab";
     button.setAttribute("role", "tab");
     button.dataset.wsKey = key;
-    button.draggable = true;
     const label = document.createElement("span");
     label.className = "ws-tab-title";
     const title = titleOf(source);
@@ -394,6 +461,8 @@ class Workspace {
     });
     button.append(label, close);
     button.addEventListener("click", () => {
+      // A finished drag also emits a click; ignore it so the tab is not re-focused.
+      if (Date.now() - this.lastDragEnd < 250) return;
       const tab = this.findTab(key);
       if (tab) this.activate(tab);
     });
@@ -403,17 +472,7 @@ class Workspace {
         this.closeTab(key);
       }
     });
-    button.addEventListener("dragstart", (event) => {
-      this.dragKey = key;
-      button.classList.add("dragging");
-      event.dataTransfer?.setData("text/plain", key);
-      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
-    });
-    button.addEventListener("dragend", () => {
-      button.classList.remove("dragging");
-      this.dragKey = null;
-      this.clearDropMarks();
-    });
+    button.addEventListener("pointerdown", (event) => this.startPointerDrag(event, key, button));
     const tab: Tab = {
       key,
       source,
@@ -609,6 +668,9 @@ class Workspace {
     }
     if (tab.actions.systemOpen) add(t("用默认程序打开"), () => tab.actions.systemOpen?.());
     if (tab.actions.reveal) add(t("打开所在目录"), () => tab.actions.reveal?.());
+    // Offered only while split is on: moving the focused tab to the other pane is
+    // the no-drag way to arrange two previews side by side.
+    if (this.split) add(t("移到另一栏"), () => this.moveFocusedToOtherGroup());
     this.toolbarEl.append(actions);
   }
 
