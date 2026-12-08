@@ -58,6 +58,69 @@ const badge = (entry: PluginEntry, masterEnabled: boolean, tr: Translate): strin
   return `<span class="plg-badge on">${escape(tr("plg.badgeOn"))}</span>`;
 };
 
+const fill = (template: string, values: Record<string, string>): string =>
+  template.replace(/\{(\w+)\}/g, (whole, key: string) => values[key] ?? whole);
+
+/// Which formats another plugin already owns.
+///
+/// The host scans `plugins/<id>` in ascending order and takes the first rule
+/// that claims the extension, so a smaller id always wins — and it wins
+/// silently. Two plugins declaring the same format means one of them is
+/// installed and does nothing, which reads as "that plugin is broken".
+/// Reproducing the host's decision here is what lets the loser say so.
+const shadowMap = (model: PluginPageModel): Map<string, { by: string; formats: string[] }[]> => {
+  const byId = (a: PluginEntry, b: PluginEntry): number => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const enabled = model.plugins
+    .filter((entry) => entry.enabled)
+    .slice()
+    .sort(byId);
+  // A format switched off on a plugin is not a claim: the host's gate skips that
+  // rule, so the next plugin claiming it takes over.
+  const claims = (entry: PluginEntry): string[] =>
+    entry.extensions.filter((extension) => !entry.disabled_extensions.includes(extension));
+  const owner = new Map<string, PluginEntry>();
+  for (const entry of enabled) {
+    for (const extension of claims(entry)) if (!owner.has(extension)) owner.set(extension, entry);
+  }
+  const shadows = new Map<string, { by: string; formats: string[] }[]>();
+  for (const entry of enabled) {
+    const groups = new Map<string, string[]>();
+    for (const extension of claims(entry)) {
+      const winner = owner.get(extension);
+      if (!winner || winner.id === entry.id) continue;
+      groups.set(winner.name, [...(groups.get(winner.name) ?? []), extension]);
+    }
+    if (groups.size) {
+      shadows.set(
+        entry.id,
+        [...groups].map(([by, formats]) => ({ by, formats })),
+      );
+    }
+  }
+  return shadows;
+};
+
+const shadowHtml = (
+  entry: PluginEntry,
+  shadows: ReturnType<typeof shadowMap>,
+  tr: Translate,
+): string => {
+  const lines = shadows.get(entry.id);
+  if (!lines) return "";
+  const rows = lines
+    .map((line) =>
+      fill(escape(tr("plg.shadowLine")), {
+        formats: escape(line.formats.join(" / ")),
+        plugin: escape(line.by),
+      }),
+    )
+    .map((line) => `<span>${line}</span>`)
+    .join("");
+  return `<p class="plg-shadow" role="status"><strong>${escape(tr("plg.shadowTitle"))}</strong>${rows}<small>${escape(
+    tr("plg.shadowHint"),
+  )}</small></p>`;
+};
+
 const chips = (entry: PluginEntry, tr: Translate): string => {
   if (entry.extensions.length === 0)
     return `<span class="plg-chip muted">${escape(tr("plg.none"))}</span>`;
@@ -107,7 +170,12 @@ const detailHtml = (entry: PluginEntry, model: PluginPageModel, tr: Translate): 
   </div>`;
 };
 
-const cardHtml = (entry: PluginEntry, model: PluginPageModel, tr: Translate): string => {
+const cardHtml = (
+  entry: PluginEntry,
+  model: PluginPageModel,
+  tr: Translate,
+  shadows: ReturnType<typeof shadowMap>,
+): string => {
   const dim = model.masterEnabled && entry.enabled ? "" : " dim";
   const open = model.detail === entry.id;
   return `<article class="plg-card${dim}">
@@ -116,6 +184,7 @@ const cardHtml = (entry: PluginEntry, model: PluginPageModel, tr: Translate): st
       ${badge(entry, model.masterEnabled, tr)}
     </header>
     <div class="plg-card-exts">${chips(entry, tr)}</div>
+    ${shadowHtml(entry, shadows, tr)}
     <footer class="plg-card-foot">
       <label class="plg-switch"><input type="checkbox" data-plugin-toggle="${escape(entry.id)}" ${entry.enabled ? "checked" : ""} aria-label="${escape(tr("plg.enable"))}"><span class="plg-track"></span><span class="plg-switch-label">${escape(tr("plg.enable"))}</span></label>
       <button class="plg-link" data-action="plugin-detail" data-id="${escape(entry.id)}">${escape(
@@ -126,13 +195,19 @@ const cardHtml = (entry: PluginEntry, model: PluginPageModel, tr: Translate): st
   </article>`;
 };
 
-const rowHtml = (entry: PluginEntry, model: PluginPageModel, tr: Translate): string => {
+const rowHtml = (
+  entry: PluginEntry,
+  model: PluginPageModel,
+  tr: Translate,
+  shadows: ReturnType<typeof shadowMap>,
+): string => {
   const dim = model.masterEnabled && entry.enabled ? "" : " dim";
   const open = model.detail === entry.id;
   return `<li class="plg-row${dim}">
     <div class="plg-row-main">
       <div class="plg-card-title"><strong>${escape(entry.name)}</strong><small>v${escape(entry.version)}</small></div>
       <div class="plg-card-exts">${chips(entry, tr)}</div>
+      ${shadowHtml(entry, shadows, tr)}
     </div>
     ${badge(entry, model.masterEnabled, tr)}
     <label class="plg-switch"><input type="checkbox" data-plugin-toggle="${escape(entry.id)}" ${entry.enabled ? "checked" : ""} aria-label="${escape(tr("plg.enable"))}"><span class="plg-track"></span></label>
@@ -145,14 +220,15 @@ const rowHtml = (entry: PluginEntry, model: PluginPageModel, tr: Translate): str
 
 export function pluginSettingsHtml(model: PluginPageModel, tr: Translate): string {
   const count = model.plugins.length;
+  const shadows = shadowMap(model);
   const body =
     count === 0
       ? `<div class="plg-empty"><strong>${escape(tr("plg.empty"))}</strong><small>${escape(
           tr("plg.emptyHint"),
         )}</small></div>`
       : model.view === "list"
-        ? `<ul class="plg-list">${model.plugins.map((entry) => rowHtml(entry, model, tr)).join("")}</ul>`
-        : `<div class="plg-grid">${model.plugins.map((entry) => cardHtml(entry, model, tr)).join("")}</div>`;
+        ? `<ul class="plg-list">${model.plugins.map((entry) => rowHtml(entry, model, tr, shadows)).join("")}</ul>`
+        : `<div class="plg-grid">${model.plugins.map((entry) => cardHtml(entry, model, tr, shadows)).join("")}</div>`;
   const offNote = model.masterEnabled
     ? ""
     : `<p class="plg-banner" role="status">${escape(tr("plg.masterOff"))}</p>`;
