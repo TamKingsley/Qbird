@@ -11,9 +11,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { readUiPref, writeUiPref } from "./chat_prefs";
+import { nativeThemeFor, type Appearance } from "./theme_bridge";
 
+export type { Appearance } from "./theme_bridge";
 export type Palette = "classic" | "blush";
-export type Appearance = "system" | "light" | "dark";
 
 const PALETTE_KEY = "qbird.theme";
 const APPEARANCE_KEY = "qbird.appearance";
@@ -58,12 +59,16 @@ export function isDarkAppearance(): boolean {
   );
 }
 
-function applyToDocument(): void {
+function paintDocument(): void {
   const root = document.documentElement;
   root.dataset.palette = palette;
   root.dataset.theme = isDarkAppearance() ? "dark" : "light";
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (meta) meta.setAttribute("content", root.dataset.theme);
+}
+
+function applyToDocument(): void {
+  paintDocument();
   syncTitlebar();
 }
 
@@ -74,10 +79,26 @@ function syncTitlebar(): void {
   // re-applies the attribute for a window that was already visible when the
   // theme changed (setTheme alone sometimes leaves the old caption colour).
   // Rejections are swallowed per-call: `void promise` escapes the try/catch.
-  const dark = isDarkAppearance();
   try {
+    const nativeTheme = nativeThemeFor(appearance);
+    if (nativeTheme === null) {
+      // A fixed window theme also pins WebView2's `prefers-color-scheme`
+      // (wry maps it to ICoreWebView2Profile.SetPreferredColorScheme). That
+      // makes the media query report the old mode forever, so follow-system
+      // must release the pin with `null` (tao maps it back to AUTO) before
+      // reading matchMedia again.
+      void getCurrentWindow()
+        .setTheme(null)
+        .then(() => {
+          paintDocument();
+          return invoke("v1_set_titlebar_dark", { dark: isDarkAppearance() });
+        })
+        .catch(() => undefined);
+      return;
+    }
+    const dark = nativeTheme === "dark";
     void getCurrentWindow()
-      .setTheme(dark ? "dark" : "light")
+      .setTheme(nativeTheme)
       .catch(() => undefined);
     void invoke("v1_set_titlebar_dark", { dark }).catch(() => undefined);
   } catch {

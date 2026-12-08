@@ -158,3 +158,18 @@ test("critical hardcoded light surfaces are tokenized", () => {
   for (const literal of forbidden)
     assert.ok(!style.includes(literal), `style.css still uses ${literal}`);
 });
+
+const themeSource = readFileSync(new URL("../src/theme.ts", import.meta.url), "utf8");
+
+test("follow-system releases the WebView2 color-scheme pin", () => {
+  const systemBranch = themeSource.match(/if \(nativeTheme === null\) \{[\s\S]*?\n    \}/);
+  assert.ok(systemBranch, "system branch is missing from syncTitlebar");
+  assert.match(systemBranch[0], /setTheme\(null\)/);
+  assert.ok(
+    !/setTheme\(nativeTheme\)/.test(systemBranch[0]),
+    "system mode must not pin a fixed light/dark scheme",
+  );
+  // Explicit modes still pin the scheme on purpose: those must not depend on
+  // the OS at all, including native dialogs and scrollbars.
+  assert.match(themeSource, /setTheme\(nativeTheme\)/);
+});
