@@ -233,6 +233,9 @@ let pluginView: "card" | "list" = "card";
 let pluginDetail: string | null = null;
 let pluginNotice = "";
 let pluginRemovePending = "";
+/// Which install button was pressed, held while the safety notice is on screen.
+/// Empty means the notice is not showing.
+let pluginInstallIntent: '' | 'folder' | 'zip' = '';
 const COMMON_EMOJIS = [
   "😀",
   "😁",
@@ -2324,6 +2327,7 @@ function pluginsPageHtml(): string {
     view: pluginView,
     detail: pluginDetail,
     removePending: pluginRemovePending,
+    safety: pluginInstallIntent,
   }, t);
 }
 
@@ -6303,8 +6307,16 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'group-settings-exit') { void groupChat.leave(); return; }
   if (action?.dataset.action === 'remove-group-member' && action.dataset.member) { void groupChat.removeMember(action.dataset.member); return; }
   if (action?.dataset.action === 'create-group') { void createGroup(); return; }
-  if (action?.dataset.action === 'install-plugin') { void installPlugin(); return; }
-  if (action?.dataset.action === 'install-plugin-zip') { void installPlugin(true); return; }
+  if (action?.dataset.action === 'install-plugin') { pluginInstallIntent = 'folder'; pluginNotice = ''; render(); return; }
+  if (action?.dataset.action === 'install-plugin-zip') { pluginInstallIntent = 'zip'; pluginNotice = ''; render(); return; }
+  if (action?.dataset.action === 'install-safety-cancel') { pluginInstallIntent = ''; render(); return; }
+  if (action?.dataset.action === 'install-safety-continue') {
+    const archive = pluginInstallIntent === 'zip';
+    pluginInstallIntent = '';
+    render();
+    void installPlugin(archive);
+    return;
+  }
   if (action?.dataset.action === 'plugin-view' && action.dataset.view) {
     void selectPluginView(action.dataset.view === 'list' ? 'list' : 'card');
     return;
