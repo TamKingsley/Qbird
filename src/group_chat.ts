@@ -2,7 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { composerTools } from './ui_icons';
 import { showImage } from './image_viewer';
-import { base64ToBytes } from './plugin_view';
+import { base64ToBytes, pluginUrl } from './plugin_view';
 import { recallItems, showContextMenu, type ContextItem } from './context_menu';
 import { ForwardFlow, type ForwardItem, type ForwardTarget } from './forward_flow';
 import { isForwardCard, openForwardDetail, sendMergedForward } from './merged_forward';
@@ -2084,9 +2084,10 @@ export class GroupChat {
       return { kind: "pdf", bytes };
     }
     if (kind === "other") {
-      const plugin = await invoke<{ plugin_id: string; html: string } | null>("v1_plugin_preview", {
-        fileName: name,
-      });
+      const plugin = await invoke<{ plugin_id: string; entry: string; max_bytes: number } | null>(
+        "v1_plugin_preview",
+        { fileName: name },
+      );
       if (!plugin)
         return {
           kind: "unsupported",
@@ -2098,7 +2099,11 @@ export class GroupChat {
         groupId: this.groupId,
         messageId,
       });
-      return { kind: "plugin", html: plugin.html, bytes: base64ToBytes(data) };
+      return {
+        kind: "plugin",
+        url: pluginUrl(plugin.plugin_id, plugin.entry),
+        bytes: base64ToBytes(data),
+      };
     }
     const preview = await invoke<TextPreview | null>("v1_read_group_text_attachment", {
       groupId: this.groupId,

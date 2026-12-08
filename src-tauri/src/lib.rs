@@ -204,6 +204,34 @@ pub fn run() {
         // untouched.
         .plugin(single_instance_plugin())
         .plugin(tauri_plugin_dialog::init())
+        // Plugin frames are loaded from their own URL rather than `srcdoc`: a
+        // `srcdoc` document inherits the app policy below and would run with the
+        // plugin's inline script stripped. Every response here carries its own
+        // narrowed policy instead (no network, no navigation, no forms).
+        .register_uri_scheme_protocol(crate::plugins::PROTOCOL, |ctx, request| {
+            use std::borrow::Cow;
+            use tauri::Manager;
+            let empty: Cow<'static, [u8]> = Cow::Borrowed(&[]);
+            let dir = ctx.app_handle().try_state::<app_state::AppState>().map(|state| state.plugin_data_dir());
+            let Some(dir) = dir else {
+                return tauri::http::Response::builder().status(503).body(empty).unwrap();
+            };
+            match crate::plugins::serve(&dir, request.uri().path()) {
+                Ok(served) => tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", served.content_type)
+                    .header("Content-Security-Policy", crate::plugins::PLUGIN_CSP)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Cache-Control", "no-store")
+                    .body(Cow::Owned(served.body))
+                    .unwrap_or_else(|_| tauri::http::Response::builder().status(500).body(empty).unwrap()),
+                Err(_) => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Content-Type", "text/plain; charset=utf-8")
+                    .body(empty)
+                    .unwrap_or_else(|_| tauri::http::Response::new(Cow::Borrowed(&[]))),
+            }
+        })
         .setup(|app| {
             let default_dir = app.path().app_data_dir()?;
             let resolved = match std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {

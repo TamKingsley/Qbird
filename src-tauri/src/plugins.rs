@@ -205,6 +205,72 @@ pub fn plugins_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("plugins")
 }
 
+/// Custom protocol that serves plugin files to the sandboxed frame.
+///
+/// The entry must not travel as `srcdoc`: a `srcdoc` document inherits the
+/// app-level policy from `tauri.conf.json` (`default-src 'self'`), which silently
+/// blocks the plugin's inline script and style — the frame then shows its "waiting
+/// for the file" placeholder forever. Loading it from its own URL gives the frame
+/// its own policy container, so `PLUGIN_CSP` below is the only policy in force.
+pub const PROTOCOL: &str = "qbird-plugin";
+
+/// Policy attached to every file served over [`PROTOCOL`]. No network at all;
+/// scripts and styles are inline because a plugin entry is a single file. `'self'`
+/// is deliberately absent: the frame is sandboxed into an opaque origin, so any
+/// subresource would have to be inlined anyway.
+pub const PLUGIN_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+
+/// One file as the protocol handler sees it.
+pub struct Served {
+    pub content_type: &'static str,
+    pub body: Vec<u8>,
+}
+
+/// Resolves `/` or `/<plugin-id>/<file>` inside the plugins root. Read-only: the
+/// path is rejected unless every segment is a plain name and the canonical target
+/// still sits under that plugin's folder.
+pub fn serve(data_dir: &Path, raw_path: &str) -> Result<Served, String> {
+    let path = raw_path.trim_start_matches('/');
+    if path.is_empty() || path.len() > 400 || path.contains('%') || path.contains('\\') {
+        return Err("插件资源路径无效".into());
+    }
+    let mut parts = path.split('/');
+    let id = parts.next().unwrap_or_default();
+    if !valid_id(id) { return Err("插件资源路径无效".into()); }
+    let rest: Vec<&str> = parts.collect();
+    if rest.is_empty() || rest.len() > MAX_DEPTH + 1 { return Err("插件资源路径无效".into()); }
+    for part in &rest {
+        let plain = !part.is_empty() && part.len() <= 120 && *part != "." && *part != ".."
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        if !plain { return Err("插件资源路径无效".into()); }
+    }
+    let root = plugins_dir(data_dir).join(id);
+    let canonical_root = fs::canonicalize(&root).map_err(|_| "插件未安装".to_owned())?;
+    let target = fs::canonicalize(root.join(rest.join("/"))).map_err(|_| "插件资源不存在".to_owned())?;
+    if !target.starts_with(&canonical_root) { return Err("插件资源越界".into()); }
+    let meta = fs::metadata(&target).map_err(|_| "插件资源不可读".to_owned())?;
+    if !meta.is_file() || meta.len() > MAX_ENTRY_BYTES { return Err("插件资源过大".into()); }
+    let body = fs::read(&target).map_err(|_| "插件资源不可读".to_owned())?;
+    Ok(Served { content_type: content_type(&target), body })
+}
+
+fn content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|value| value.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        _ => "application/octet-stream",
+    }
+}
+
 /// Validates a folder and copies it to `<data>/plugins/<id>`. Refuses to overwrite.
 pub fn install(data_dir: &Path, source: &Path) -> Result<(PluginView, PathBuf), String> {
     let manifest = read_manifest(source)?;
@@ -259,11 +325,11 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<(), String> {
     }
 }
 
-/// Finds a plugin rule for `file_name` and returns its entry HTML plus the rule's
-/// byte budget. `gate(plugin_id, extension)` decides whether that combination may
-/// run: the caller folds the master switch, the plugin switch and the per-extension
-/// switch into it, so dispatch can never bypass the settings page.
-pub fn entry_html(
+/// Finds a plugin rule for `file_name` and returns its id, entry file and the
+/// rule's byte budget. `gate(plugin_id, extension)` decides whether that
+/// combination may run: the caller folds the master switch, the plugin switch and
+/// the per-extension switch into it, so dispatch can never bypass the settings page.
+pub fn entry_route(
     data_dir: &Path,
     file_name: &str,
     gate: impl Fn(&str, &str) -> bool,
@@ -280,9 +346,7 @@ pub fn entry_html(
         if !gate(&manifest.id, &extension) { continue; }
         for rule in &manifest.contributes.preview {
             if rule.extensions.iter().any(|item| item == &extension) && valid_entry(&dir, &rule.entry) {
-                if let Ok(html) = fs::read_to_string(dir.join(&rule.entry)) {
-                    return Some((manifest.id, html, rule.max_bytes.unwrap_or(MAX_PREVIEW_BYTES)));
-                }
+                return Some((manifest.id, rule.entry.clone(), rule.max_bytes.unwrap_or(MAX_PREVIEW_BYTES)));
             }
         }
     }
@@ -329,13 +393,13 @@ mod tests {
         assert!(dir.starts_with(plugins_dir(&data)));
         // Installing the same id again must not overwrite.
         assert!(install(&data, &source).is_err());
-        assert!(entry_html(&data, "报告.docx", |_, _| true).is_some());
-        assert!(entry_html(&data, "报告.docx", |_, _| false).is_none());
-        assert!(entry_html(&data, "报告.exe", |_, _| true).is_none());
+        assert!(entry_route(&data, "报告.docx", |_, _| true).is_some());
+        assert!(entry_route(&data, "报告.docx", |_, _| false).is_none());
+        assert!(entry_route(&data, "报告.exe", |_, _| true).is_none());
         // The gate sees the exact extension that matched, so per-extension toggles work.
-        assert!(entry_html(&data, "报告.docx", |_, ext| ext != "docx").is_none());
+        assert!(entry_route(&data, "报告.docx", |_, ext| ext != "docx").is_none());
         remove(&data, "demo.preview").unwrap();
-        assert!(entry_html(&data, "报告.docx", |_, _| true).is_none());
+        assert!(entry_route(&data, "报告.docx", |_, _| true).is_none());
         let _ = fs::remove_dir_all(&data);
         let _ = fs::remove_dir_all(&source);
     }
@@ -395,8 +459,37 @@ mod tests {
         let (view, _) = install(&data, &source).unwrap();
         assert_eq!(view.timeout_ms, 15_000);
         assert_eq!(view.rules[0].max_bytes, 1_048_576);
-        let (_, _, budget) = entry_html(&data, "a.pdf", |_, _| true).unwrap();
+        let (_, entry, budget) = entry_route(&data, "a.pdf", |_, _| true).unwrap();
+        assert_eq!(entry, "preview.html");
         assert_eq!(budget, 1_048_576);
+        let _ = fs::remove_dir_all(&data);
+        let _ = fs::remove_dir_all(&source);
+    }
+
+    #[test]
+    fn protocol_serves_only_inside_the_plugin_folder() {
+        let data = temp_dir("serve-data");
+        let source = temp_dir("serve-src");
+        write_plugin(&source, "demo.preview", "<h1>hi</h1>");
+        install(&data, &source).unwrap();
+
+        let served = serve(&data, "/demo.preview/preview.html").unwrap();
+        assert_eq!(served.content_type, "text/html; charset=utf-8");
+        assert_eq!(served.body, b"<h1>hi</h1>".to_vec());
+
+        // Traversal, absolute paths, encodings and unknown plugins are all refused.
+        for path in [
+            "/demo.preview/../plugin.json",
+            "/demo.preview/..%2fplugin.json",
+            "/../plugin.json",
+            "/demo.preview/",
+            "/demo.preview",
+            "/missing.preview/preview.html",
+            "/DEMO.preview/preview.html",
+        ] {
+            assert!(serve(&data, path).is_err(), "{path} must not be served");
+        }
+        assert_eq!(PLUGIN_CSP.contains("connect-src 'none'"), true);
         let _ = fs::remove_dir_all(&data);
         let _ = fs::remove_dir_all(&source);
     }

@@ -524,6 +524,10 @@ pub async fn v1_start_chat_service(app: tauri::AppHandle, port: u16) -> Result<(
 }
 
 impl AppState {
+    /// Data directory, exposed for the plugin protocol handler which runs outside
+    /// the command layer and therefore has no `State` accessor of its own.
+    pub fn plugin_data_dir(&self) -> std::path::PathBuf { (*self.data_dir).clone() }
+
     fn start_listener(&self, port: u16, chat: bool) -> Result<(), String> {
         // Port 0 is internal only: bind any free port when the preferred one is taken.
         let mut slot = self.probe_service.lock().map_err(|_| "探测服务不可用".to_owned())?;
@@ -2047,21 +2051,23 @@ pub fn v1_remove_plugin(state: tauri::State<'_, AppState>, id: String) -> Result
 #[derive(serde::Serialize)]
 pub struct PluginPreview {
     pub plugin_id: String,
-    pub html: String,
+    /// Entry file inside the plugin folder; the frontend turns it into a
+    /// `qbird-plugin://` URL so the frame gets its own policy container.
+    pub entry: String,
     /// Byte budget the matched rule allows; the workspace checks it before sending.
     pub max_bytes: u64,
 }
 
-/// The entry HTML for one file name, if the master switch, the plugin switch and the
-/// per-extension switch all allow it.
+/// The entry route for one file name, if the master switch, the plugin switch and
+/// the per-extension switch all allow it.
 #[tauri::command]
 pub fn v1_plugin_preview(state: tauri::State<'_, AppState>, file_name: String) -> Result<Option<PluginPreview>, String> {
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
     if !store.plugins_master_enabled() { return Ok(None); }
-    let Some((plugin_id, html, max_bytes)) = crate::plugins::entry_html(&state.data_dir, &file_name, |id, extension| {
+    let Some((plugin_id, entry, max_bytes)) = crate::plugins::entry_route(&state.data_dir, &file_name, |id, extension| {
         store.is_plugin_enabled(id).unwrap_or(false) && store.is_plugin_extension_enabled(id, extension).unwrap_or(false)
     }) else { return Ok(None); };
-    Ok(Some(PluginPreview { plugin_id, html, max_bytes }))
+    Ok(Some(PluginPreview { plugin_id, entry, max_bytes }))
 }
 
 /// Base64 bytes for a completed attachment, bounded so the IPC payload stays sane.

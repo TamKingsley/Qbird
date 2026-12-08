@@ -55,7 +55,12 @@ Qbird 不内置 docx、pptx、xlsx、ofd 等查看器。这些格式由**本地�
 
 校验是 **fail-closed** 的：未知字段、未知能力、无法提供的运行时、超限的预算，都会让安装失败并给出原因，不会静默忽略。
 
-入口文件应当是**自包含 HTML**（脚本与样式内联）。宿主会注入 CSP，外部脚本、样式、字体与网络请求都会被阻止。
+入口文件应当是**自包含 HTML**（脚本与样式内联）。宿主以 `qbird-plugin://` 协议加载入口，并给该响应单独下发
+`default-src 'none'` 的 CSP；相对路径的外部脚本、样式、字体与网络请求都会被阻止。
+
+> 为什么不用 `srcdoc`：`srcdoc` 文档会**继承**应用自身的 CSP（`tauri.conf.json` 里的 `default-src 'self'`），
+> 插件的内联 `<script>` 与 `<style>` 会被直接拦掉，页面只会停在占位状态。走独立协议后，插件文档拥有自己的
+> 策略容器，上述 CSP 才是唯一生效的策略。
 
 ## 3. 三层开关
 
@@ -73,7 +78,9 @@ Qbird 不内置 docx、pptx、xlsx、ofd 等查看器。这些格式由**本地�
 ## 4. 宿主与插件的通信
 
 1. 用户在右侧工作区打开一个已完成的附件，扩展名命中规则且三层开关都打开时，宿主创建
-   `<iframe sandbox="allow-scripts">`（无同源权限）并注入入口 HTML。
+   `<iframe sandbox="allow-scripts">`（无同源权限），`src` 指向
+   `qbird-plugin://<plugin-id>/<entry>`（Windows 下展开为 `http://qbird-plugin.localhost/<plugin-id>/<entry>`）。
+   该响应只带自己的 CSP，不继承应用策略；除插件目录内的文件外，协议不提供任何路径。
 2. iframe 触发 `load` 后，宿主向插件发送一次消息：
 
 ```js
@@ -111,7 +118,8 @@ parent.postMessage({ type: "qbird:error", message: "无法解析该文档" }, "*
 ## 5. 安全边界
 
 - 隔离：`sandbox="allow-scripts"`，无 `allow-same-origin`，插件处于不透明源，读不到宿主页面、存储或 Tauri API。
-- 网络：注入 `default-src 'none'` 的 CSP，禁止 fetch/XHR/外链资源；需要字体的查看器必须内联 base64。
+- 网络：响应头 `default-src 'none'; connect-src 'none'`，禁止 fetch/XHR/外链资源；需要字体的查看器必须内联 base64。
+- 协议：`qbird-plugin://` 只读、按插件目录限定、拒绝 `..` 与百分号编码；每次响应带 `nosniff` 与 `no-store`。
 - 数据：只传被预览文件的字节；不传文件名之外的信息（路径、联系人、指纹、群成员均不提供）。
 - 故障隔离：插件异常或超时只影响该面板，主界面与其他会话不受影响。
 - 安装：仅本地文件夹导入；不支持远程 URL、市场或自动更新；移除需二次确认。
