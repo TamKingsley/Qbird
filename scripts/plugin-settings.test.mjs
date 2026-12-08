@@ -27,6 +27,7 @@ const model = (over = {}) => ({
   view: "card",
   detail: null,
   removePending: "",
+  safety: "",
   ...over,
 });
 
@@ -104,4 +105,30 @@ test("view toggle marks exactly one layout as current", () => {
   assert.match(card, /data-view="list" class="" aria-pressed="false"/);
   const list = pluginSettingsHtml(model({ view: "list" }), tr);
   assert.match(list, /data-view="list" class="selected" aria-pressed="true"/);
+});
+
+test("installing asks for a source check before opening the picker", () => {
+  const idle = pluginSettingsHtml(model(), tr);
+  assert.match(idle, /data-action="install-plugin"/);
+  assert.ok(!idle.includes("plg-safety"), "no warning until an install is requested");
+
+  const armed = pluginSettingsHtml(model({ safety: "folder" }), tr);
+  assert.match(armed, /class="plg-safety"/);
+  assert.match(armed, /plg\.safetyTitle/);
+  assert.match(armed, /plg\.safetyReads/);
+  assert.match(armed, /data-action="install-safety-continue"/);
+  assert.match(armed, /data-action="install-safety-cancel"/);
+  assert.ok(
+    !armed.includes('data-action="install-plugin"'),
+    "the install button must not stay clickable while the warning is up",
+  );
+});
+
+test("the warning names what the sandbox does not stop", () => {
+  const html = pluginSettingsHtml(model({ safety: "zip" }), tr);
+  // "read-only" must not read as "harmless": the CPU/memory limit is absent and
+  // saying so is the point of the notice.
+  assert.match(html, /plg\.safetyCost/);
+  assert.match(html, /plg\.safetyBlocked/);
+  assert.match(html, /plg\.safetySource/);
 });

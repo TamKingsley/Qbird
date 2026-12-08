@@ -30,6 +30,9 @@ export type PluginPageModel = {
   detail: string | null;
   /// Plugin id armed for removal; the second click really removes it.
   removePending: string;
+  /// Install source waiting for the safety acknowledgement: "" when idle.
+  /// Picking a file is the point of no return, so the warning comes first.
+  safety: "" | "folder" | "zip";
 };
 
 type Translate = (key: string) => string;
@@ -153,6 +156,20 @@ export function pluginSettingsHtml(model: PluginPageModel, tr: Translate): strin
   const offNote = model.masterEnabled
     ? ""
     : `<p class="plg-banner" role="status">${escape(tr("plg.masterOff"))}</p>`;
+  // Shown before the file picker, not after: once a plugin is installed the
+  // decision has already been made. It says what the sandbox does not stop, so
+  // "read-only" is not mistaken for "harmless".
+  const safety = model.safety
+    ? `<div class="plg-safety" role="alert">
+      <strong>${escape(tr("plg.safetyTitle"))}</strong>
+      <ul>
+        <li>${escape(tr("plg.safetyReads"))}</li>
+        <li>${escape(tr("plg.safetyBlocked"))}</li>
+        <li>${escape(tr("plg.safetyCost"))}</li>
+      </ul>
+      <small>${escape(tr("plg.safetySource"))}</small>
+    </div>`
+    : "";
   return `<div class="plg-page">
     <div class="plg-master">
       <div class="plg-master-copy"><strong>${escape(tr("plg.master"))}</strong><small>${escape(
@@ -170,7 +187,8 @@ export function pluginSettingsHtml(model: PluginPageModel, tr: Translate): strin
     </div>
     ${model.notice ? `<p class="plg-notice" role="status">${escape(model.notice)}</p>` : ""}
     ${body}
-    <div class="plg-actions"><button class="outline" data-action="install-plugin">${escape(tr("plg.install"))}</button><button class="outline" data-action="install-plugin-zip">${escape(tr("plg.installZip"))}</button></div>
+    ${safety}
+    <div class="plg-actions">${model.safety ? `<button class="outline" data-action="install-safety-cancel">${escape(tr("plg.safetyCancel"))}</button><button data-action="install-safety-continue">${escape(tr("plg.safetyContinue"))}</button>` : `<button class="outline" data-action="install-plugin">${escape(tr("plg.install"))}</button><button class="outline" data-action="install-plugin-zip">${escape(tr("plg.installZip"))}</button>`}</div>
     <small class="plg-foot">${escape(tr("plg.footHint"))}</small>
   </div>`;
 }
