@@ -1,7 +1,8 @@
 import './style.css';
 import './profile_card.css';
 import { openProfileCard } from './profile_card';
-import { formatStamp, loadChatDisplay, setShowSeconds, getShowSeconds, readCaptureHideMain, writeCaptureHideMain } from './chat_prefs';
+import { formatStamp, loadChatDisplay, setShowSeconds, getShowSeconds, readCaptureHideMain, writeCaptureHideMain, readUiPref, writeUiPref } from './chat_prefs';
+import { pluginSettingsHtml, type PluginEntry } from './plugin_settings';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -225,15 +226,11 @@ let fileOpenMode: "workspace" | "system" = "workspace";
 let fileOpenNotice = "";
 let hover = { show_ip: true, show_mac: false };
 let hoverNotice = "";
-type PluginView = {
-  id: string;
-  name: string;
-  version: string;
-  api: number;
-  enabled: boolean;
-  extensions: string[];
-};
+type PluginView = PluginEntry;
 let plugins: PluginView[] = [];
+let pluginsMaster = true;
+let pluginView: "card" | "list" = "card";
+let pluginDetail: string | null = null;
 let pluginNotice = "";
 let pluginRemovePending = "";
 const COMMON_EMOJIS = [
@@ -1941,13 +1938,14 @@ async function saveComposer(): Promise<void> {
   if (page === "settings") render();
 }
 
-type SettingsTab = "general" | "privacy" | "backup" | "workspace" | "experimental" | "debug";
+type SettingsTab = "general" | "privacy" | "backup" | "workspace" | "plugins" | "experimental" | "debug";
 let settingsTab: SettingsTab = "general";
 const SETTINGS_TABS: { id: SettingsTab; label: () => string }[] = [
   { id: "general", label: () => t("tab.general") },
   { id: "privacy", label: () => t("tab.privacy") },
   { id: "backup", label: () => t("tab.backup") },
   { id: "workspace", label: () => t("tab.workspace") },
+  { id: "plugins", label: () => t("tab.plugins") },
   { id: "experimental", label: () => t("tab.experimental") },
   { id: "debug", label: () => t("tab.debug") },
 ];
@@ -1956,7 +1954,7 @@ function settingsView(): string {
   const tab = SETTINGS_TABS.find((item) => item.id === settingsTab) ?? SETTINGS_TABS[0];
   return `<section class="card settings-card">
     <span class="eyebrow">${t('settings.eyebrow')}</span><h2>${tab.label()}</h2>
-    ${settingsTab === 'privacy' ? privacySettingsHtml() : settingsTab === 'backup' ? backupSettingsHtml() : settingsTab === 'workspace' ? workspaceSettingsHtml() : settingsTab === 'experimental' ? experimentalSettingsHtml() : settingsTab === 'debug' ? debugSettingsHtml() : generalSettingsHtml()}
+    ${settingsTab === 'privacy' ? privacySettingsHtml() : settingsTab === 'backup' ? backupSettingsHtml() : settingsTab === 'workspace' ? workspaceSettingsHtml() : settingsTab === 'plugins' ? pluginsPageHtml() : settingsTab === 'experimental' ? experimentalSettingsHtml() : settingsTab === 'debug' ? debugSettingsHtml() : generalSettingsHtml()}
   </section>${uaDialogOpen ? userArchiveDialogHtml() : ''}`;
 }
 
@@ -2313,14 +2311,20 @@ function experimentalSettingsHtml(): string {
       <div class="probe-row"><button class="outline" data-action="save-experiment">${t("exp.save")}</button></div>
       <p id="experiment-notice" role="status">${experimentNotice}</p>
       <small>${t("exp.agentNote")}</small>
-    </div>
-    <div class="probe-box"><h3>${t("exp.plugins")}</h3>
-      <p>${t("exp.pluginIntro")}</p>
-      <ul id="plugin-list" class="discovery-results">${plugins.map((plugin) => `<li><span class="contact-title">${escapeText(plugin.name)} ${escapeText(plugin.version)} · ${escapeText(plugin.extensions.join(" / ")) || t("exp.noExt")}</span><div class="contact-actions"><label><input type="checkbox" data-plugin-toggle="${escapeText(plugin.id)}" ${plugin.enabled ? "checked" : ""}> ${t("exp.enable")}</label><button class="linkish" data-action="remove-plugin" data-id="${escapeText(plugin.id)}">${pluginRemovePending === plugin.id ? t("exp.confirmRemove") : t("exp.remove")}</button></div></li>`).join("") || `<li>${t("exp.noPlugins")}</li>`}</ul>
-      <div class="probe-row"><button class="outline" data-action="install-plugin">${t("exp.install")}</button></div>
-      <p id="plugin-notice" role="status">${pluginNotice}</p>
-      <small>${t("exp.pluginHint")}</small>
     </div>`;
+}
+
+/// The plugins tab is its own settings section; the renderer lives in
+/// plugin_settings.ts so the layout can be unit tested without a DOM.
+function pluginsPageHtml(): string {
+  return pluginSettingsHtml({
+    masterEnabled: pluginsMaster,
+    plugins,
+    notice: pluginNotice,
+    view: pluginView,
+    detail: pluginDetail,
+    removePending: pluginRemovePending,
+  }, t);
 }
 
 function diagLine(label: string, value: string, tone: "ok" | "warn" | "muted" = "muted"): string {
@@ -3507,9 +3511,54 @@ async function refreshPlugins(): Promise<void> {
   if (!isTauri()) return;
   try {
     plugins = await invoke<PluginView[]>("v1_list_plugins");
+    pluginsMaster = await invoke<boolean>("v1_plugins_master");
   } catch {
     pluginNotice = t("无法读取插件列表");
   }
+}
+
+/// Card/list is a per-device layout preference: it lives with the other UI
+/// preferences so it survives a reinstall that keeps the data directory.
+async function loadPluginView(): Promise<void> {
+  pluginView = (await readUiPref("plugins.view")) === "list" ? "list" : "card";
+}
+
+async function selectPluginView(view: "card" | "list"): Promise<void> {
+  pluginView = view;
+  await writeUiPref("plugins.view", view);
+  render();
+}
+
+function togglePluginDetail(id: string): void {
+  pluginDetail = pluginDetail === id ? null : id;
+  pluginRemovePending = "";
+  render();
+}
+
+async function setPluginsMaster(enabled: boolean): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke("v1_set_plugins_master", { enabled });
+    pluginNotice = enabled ? t("plg.masterOn") : t("plg.masterOffNotice");
+  } catch (error) {
+    pluginNotice = displayError(error);
+  }
+  await refreshPlugins();
+  render();
+}
+
+async function togglePluginExtension(id: string, extension: string, enabled: boolean): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke("v1_set_plugin_extension_enabled", { id, extension, enabled });
+    pluginNotice = enabled
+      ? t("plg.extOn")
+      : t("plg.extOff");
+  } catch (error) {
+    pluginNotice = displayError(error);
+  }
+  await refreshPlugins();
+  render();
 }
 
 async function installPlugin(): Promise<void> {
@@ -5866,6 +5915,14 @@ app.addEventListener("change", (event) => {
     void togglePlugin(target.dataset.pluginToggle, target.checked);
     return;
   }
+  if (target instanceof HTMLInputElement && target.dataset.pluginMaster !== undefined) {
+    void setPluginsMaster(target.checked);
+    return;
+  }
+  if (target instanceof HTMLInputElement && target.dataset.pluginExt && target.dataset.ext) {
+    void togglePluginExtension(target.dataset.pluginExt, target.dataset.ext, target.checked);
+    return;
+  }
   if (!(target instanceof HTMLSelectElement)) return;
 });
 app.addEventListener("click", (event) => {
@@ -6233,6 +6290,11 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'remove-group-member' && action.dataset.member) { void groupChat.removeMember(action.dataset.member); return; }
   if (action?.dataset.action === 'create-group') { void createGroup(); return; }
   if (action?.dataset.action === 'install-plugin') { void installPlugin(); return; }
+  if (action?.dataset.action === 'plugin-view' && action.dataset.view) {
+    void selectPluginView(action.dataset.view === 'list' ? 'list' : 'card');
+    return;
+  }
+  if (action?.dataset.action === 'plugin-detail' && action.dataset.id) { togglePluginDetail(action.dataset.id); return; }
   if (action?.dataset.action === 'remove-plugin' && action.dataset.id) { void removePlugin(action.dataset.id); return; }
   if (action?.dataset.action === 'save-hover-settings') { void saveHover(); return; }
   if (action?.dataset.action === 'save-image-open-mode') { void saveImageOpenMode(); return; }
@@ -6385,7 +6447,7 @@ void refreshHover().then(() => {
 void refreshWindowSettings().then(() => {
   if (!lockState.locked) render();
 });
-void refreshPlugins().then(() => {
+void loadPluginView().then(() => refreshPlugins()).then(() => {
   if (!lockState.locked) render();
 });
 for (const type of ["pointerdown", "keydown", "wheel", "mousemove"] as const) {
