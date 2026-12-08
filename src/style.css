@@ -1175,6 +1175,7 @@ button:focus-visible {
    the full re-render performed on every page change. */
 body.ws-open .shell {
   padding-right: var(--ws-width, 420px);
+  transition: padding-right 0.18s ease;
 }
 
 .workspace-panel {
@@ -1188,33 +1189,79 @@ body.ws-open .shell {
   width: var(--ws-width, 420px);
   background: var(--surface);
   border-left: 1px solid var(--line);
-  box-shadow: -12px 0 30px rgba(80, 60, 40, 0.1);
+  box-shadow: -12px 0 30px var(--shadow);
+  transition:
+    width 0.18s ease,
+    box-shadow 0.18s ease;
 }
 
 .workspace-panel[hidden] {
   display: none;
 }
 
+/* Fill the whole app window without asking the OS for real fullscreen: the chat
+   keeps running underneath and Esc (or the same button) brings it back. */
+.workspace-panel.ws-fullscreen {
+  left: 0;
+  width: 100vw;
+  border-left: 0;
+  box-shadow: none;
+  z-index: 40;
+}
+
+body.ws-fullscreen .shell {
+  padding-right: 0;
+}
+
+/* While the divider is being dragged the width must track the pointer exactly,
+   so the open/close easing is switched off for the duration. */
+body.ws-resizing .workspace-panel,
+body.ws-resizing .shell {
+  transition: none;
+}
+
 .ws-resizer {
   position: absolute;
-  left: -4px;
+  left: -6px;
   top: 0;
   bottom: 0;
-  width: 8px;
+  width: 12px;
   cursor: col-resize;
+  z-index: 2;
+}
+
+.ws-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.ws-resizer:hover::after,
+.ws-resizer:active::after,
+body.ws-resizing .ws-resizer::after {
+  opacity: 0.6;
 }
 
 .ws-header {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px 8px;
+  gap: 6px;
+  padding: 8px 10px 7px;
+  background: var(--surface-warm);
   border-bottom: 1px solid var(--line);
 }
 
 .ws-tabbar {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
 }
 
@@ -1258,13 +1305,43 @@ body.ws-open .shell {
 .ws-head-actions {
   display: flex;
   flex: none;
-  gap: 6px;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--surface-sunken);
 }
 
-.ws-split {
+.ws-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
   margin: 0;
-  padding: 5px 8px;
-  font-size: 11px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.ws-icon-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.ws-icon-btn[aria-pressed="true"],
+.ws-icon-btn.active {
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+.ws-icon-btn .tool-icon {
+  width: 16px;
+  height: 16px;
 }
 
 .ws-tab {
@@ -1338,24 +1415,18 @@ body.ws-dragging {
   opacity: 1;
 }
 
-.ws-close-all {
-  margin: 0;
-  padding: 5px 8px;
-  font-size: 11px;
-  flex: none;
-}
-
 .ws-toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 26px;
+  min-height: 24px;
 }
 
 .ws-toolbar-title {
   flex: 1;
   min-width: 0;
   font-size: 12px;
+  font-weight: 600;
   color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1364,14 +1435,23 @@ body.ws-dragging {
 
 .ws-toolbar-actions {
   display: flex;
-  gap: 6px;
   flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 62%;
 }
 
 .ws-toolbar-actions .outline {
   margin: 0;
-  padding: 4px 8px;
+  padding: 3px 9px;
+  border-radius: 999px;
   font-size: 11px;
+  line-height: 1.6;
+  white-space: nowrap;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
 }
 
 .ws-hint {
@@ -1406,17 +1486,29 @@ body.ws-dragging {
 .ws-pane-group.drop-active {
   outline: 2px dashed var(--accent);
   outline-offset: -8px;
+  border-radius: 10px;
 }
 
 .ws-empty {
   margin: auto;
-  padding: 16px;
+  padding: 16px 18px;
   color: var(--text-3);
   font-size: 12px;
   line-height: 1.7;
   text-align: center;
   border: 1px dashed var(--line-input);
-  border-radius: 10px;
+  border-radius: 12px;
+  background: var(--surface-warm);
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.ws-pane-group.drop-active .ws-empty {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent);
 }
 
 .ws-pane {

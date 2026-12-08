@@ -10,6 +10,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { attachImageViewer } from "./image_viewer";
 import { createPluginFrame } from "./plugin_view";
+import { toolIcon } from "./ui_icons";
 import { t, trError } from "./i18n";
 
 export type LoadedTab =
@@ -76,6 +77,8 @@ class Workspace {
   private toolbarEl: HTMLElement | null = null;
   private hintEl: HTMLElement | null = null;
   private splitButton: HTMLButtonElement | null = null;
+  private fullscreenButton: HTMLButtonElement | null = null;
+  private fullscreen = false;
   private strips: Record<GroupId, HTMLElement> = {} as Record<GroupId, HTMLElement>;
   private bodies: Record<GroupId, HTMLElement> = {} as Record<GroupId, HTMLElement>;
   // Tabs are dragged with pointer events, not HTML5 drag-and-drop: Tauri's native
@@ -128,6 +131,9 @@ class Workspace {
     this.groups = { a: { tabs: [], active: null }, b: { tabs: [], active: null } };
     this.split = false;
     this.focused = "a";
+    this.fullscreen = false;
+    this.root?.classList.remove("ws-fullscreen");
+    document.body.classList.remove("ws-fullscreen");
     this.paint();
     this.scheduleSave();
   }
@@ -143,11 +149,13 @@ class Workspace {
     if (!this.root) return;
     this.root.style.display = "none";
     document.body.classList.remove("ws-open");
+    document.body.classList.remove("ws-fullscreen");
   }
 
   resume(): void {
     if (!this.root) return;
     this.root.style.display = "";
+    document.body.classList.toggle("ws-fullscreen", this.fullscreen);
     this.applyLayout();
   }
 
@@ -219,8 +227,9 @@ class Workspace {
             <div class="ws-group" data-group="b"><div class="ws-tabs" data-tabs="b" role="tablist"></div></div>
           </div>
           <div class="ws-head-actions">
-            <button type="button" class="outline ws-split" data-ws="split">${t("分屏")}</button>
-            <button type="button" class="outline ws-close-all" data-ws="close-all">${t("全部关闭")}</button>
+            <button type="button" class="ws-icon-btn ws-split" data-ws="split" title="${t("分屏")}" aria-label="${t("分屏")}" aria-pressed="false">${toolIcon("split")}</button>
+            <button type="button" class="ws-icon-btn ws-fullscreen" data-ws="fullscreen" title="${t("占满窗口")}" aria-label="${t("占满窗口")}" aria-pressed="false">${toolIcon("expand")}</button>
+            <button type="button" class="ws-icon-btn ws-close-all" data-ws="close-all" title="${t("全部关闭")}" aria-label="${t("全部关闭")}">${toolIcon("close")}</button>
           </div>
         </div>
         <div class="ws-toolbar" id="ws-toolbar"></div>
@@ -235,6 +244,7 @@ class Workspace {
     this.toolbarEl = root.querySelector<HTMLElement>("#ws-toolbar");
     this.hintEl = root.querySelector<HTMLElement>("#ws-hint");
     this.splitButton = root.querySelector<HTMLButtonElement>('[data-ws="split"]');
+    this.fullscreenButton = root.querySelector<HTMLButtonElement>('[data-ws="fullscreen"]');
     for (const group of ["a", "b"] as const) {
       this.strips[group] = root.querySelector<HTMLElement>(`[data-tabs="${group}"]`)!;
       this.bodies[group] = root.querySelector<HTMLElement>(`[data-body="${group}"]`)!;
@@ -243,6 +253,8 @@ class Workspace {
       .querySelector<HTMLElement>('[data-ws="close-all"]')
       ?.addEventListener("click", () => this.closeAll());
     this.splitButton?.addEventListener("click", () => this.toggleSplit());
+    this.fullscreenButton?.addEventListener("click", () => this.toggleFullscreen());
+    this.paintHeadActions();
     root
       .querySelector<HTMLElement>('[data-ws="resizer"]')
       ?.addEventListener("pointerdown", (event) => this.startResize(event));
@@ -256,6 +268,12 @@ class Workspace {
           if (target && target.closest('input, textarea, [contenteditable="true"]')) return;
           event.preventDefault();
           this.closeTab(active.key);
+          return;
+        }
+        // Esc leaves the full-window view; the panel otherwise stays put.
+        if (event.key === "Escape" && this.fullscreen) {
+          event.preventDefault();
+          this.toggleFullscreen();
         }
       });
     }
@@ -425,6 +443,32 @@ class Workspace {
     }
     this.paint();
     this.scheduleSave();
+  }
+
+  /// Fills the whole app window with the workspace. It is a view state, not a
+  /// system fullscreen request, so the chat keeps receiving messages behind it.
+  private toggleFullscreen(): void {
+    this.fullscreen = !this.fullscreen;
+    this.root?.classList.toggle("ws-fullscreen", this.fullscreen);
+    document.body.classList.toggle("ws-fullscreen", this.fullscreen);
+    this.paintHeadActions();
+    this.applyLayout();
+    this.focusedTab()?.button.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  private paintHeadActions(): void {
+    if (this.splitButton) {
+      this.splitButton.title = this.split ? t("取消分屏") : t("分屏");
+      this.splitButton.setAttribute("aria-label", this.splitButton.title);
+      this.splitButton.setAttribute("aria-pressed", this.split ? "true" : "false");
+    }
+    if (this.fullscreenButton) {
+      const label = this.fullscreen ? t("退出占满") : t("占满窗口");
+      this.fullscreenButton.title = label;
+      this.fullscreenButton.setAttribute("aria-label", label);
+      this.fullscreenButton.setAttribute("aria-pressed", this.fullscreen ? "true" : "false");
+      this.fullscreenButton.classList.toggle("active", this.fullscreen);
+    }
   }
 
   private createTab(source: WorkspaceSource, group: GroupId, activate: boolean): Tab | null {
@@ -601,7 +645,7 @@ class Workspace {
       this.applyLayout();
       return;
     }
-    if (this.splitButton) this.splitButton.textContent = this.split ? t("取消分屏") : t("分屏");
+    this.paintHeadActions();
     for (const group of ["a", "b"] as const) {
       const visible = group === "a" || this.split;
       const strip = this.strips[group];
@@ -781,9 +825,12 @@ class Workspace {
   }
 
   private startResize(event: PointerEvent): void {
+    // The divider is off-screen in full-window view; resizing it makes no sense.
+    if (this.fullscreen) return;
     event.preventDefault();
     const startX = event.clientX;
     const startWidth = this.width;
+    document.body.classList.add("ws-resizing");
     const move = (moveEvent: PointerEvent) => {
       this.width = Math.min(
         window.innerWidth * 0.7,
@@ -794,6 +841,7 @@ class Workspace {
     const stop = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", stop);
+      document.body.classList.remove("ws-resizing");
       this.scheduleSave();
     };
     window.addEventListener("pointermove", move);
