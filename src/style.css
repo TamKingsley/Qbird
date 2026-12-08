@@ -1279,7 +1279,9 @@ body.ws-open .shell {
   color: var(--text-2);
   font-size: 12px;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
 }
 
 .ws-tab.active {
@@ -1298,6 +1300,14 @@ body.ws-open .shell {
 
 .ws-tab.dragging {
   opacity: 0.45;
+  cursor: grabbing;
+}
+
+/* Pointer-driven drag: the tab is lifted and the whole pane is a drop target, so
+   no native drag cursor is involved. */
+body.ws-dragging {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .ws-tab.drop-before {

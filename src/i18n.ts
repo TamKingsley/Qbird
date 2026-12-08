@@ -603,6 +603,7 @@ const bySource: Record<string, Entry> = {
   '写下群公告，所有成员都会看到': { zh: '写下群公告，所有成员都会看到', tw: '寫下群公告，所有成員都會看到', en: 'Write a group notice visible to all members' },
   '写点什么，或把文件/图片拖进窗口…': { zh: '写点什么，或把文件/图片拖进窗口…', tw: '寫點什麼，或把檔案/圖片拖進窗口…', en: 'Write something, or drop files/images here…' },
   '分屏': { zh: '分屏', tw: '分屏', en: 'Split view' },
+  '移到另一栏': { zh: '移到另一栏', tw: '移到另一欄', en: 'Move to other pane' },
   '删除失败：': { zh: '删除失败：', tw: '刪除失败：', en: 'Delete failed: ' },
   '删除所选': { zh: '删除所选', tw: '刪除所選', en: 'Delete selected' },
   '删除记录': { zh: '删除记录', tw: '刪除記錄', en: 'Delete history' },
