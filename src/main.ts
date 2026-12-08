@@ -26,8 +26,10 @@ import { moreMenuHtml } from './more_menu';
 import { isComposerInput } from './emoji_panel';
 import { PendingBanner } from './pending_banner';
 import { initTheme, getPalette, getAppearance, setPalette, setAppearance } from './theme';
+import { installNativeMenuGuard } from './native_menu_guard';
 
 void initTheme();
+installNativeMenuGuard();
 
 type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile";
 const root = document.querySelector<HTMLDivElement>("#app");
