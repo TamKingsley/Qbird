@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 33;
+const SCHEMA_VERSION: i64 = 34;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -1290,6 +1290,21 @@ impl Store {
                     PRIMARY KEY (message_id, position)
                 );
                 PRAGMA user_version = 33;",
+            )?;
+            transaction.commit()?;
+        }
+        if version < 34 {
+            let transaction = connection.transaction()?;
+            // One plugin can cover several extensions and the user may switch them
+            // apart, so the override lives in its own table; a missing row means on.
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS plugin_extensions (
+                    plugin_id TEXT NOT NULL CHECK(length(plugin_id) BETWEEN 2 AND 64),
+                    extension TEXT NOT NULL CHECK(length(extension) BETWEEN 1 AND 16),
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    PRIMARY KEY (plugin_id, extension)
+                );
+                PRAGMA user_version = 34;",
             )?;
             transaction.commit()?;
         }
@@ -4705,6 +4720,9 @@ impl Store {
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, version = excluded.version,
                 enabled = 1, installed_at = excluded.installed_at",
             params![id, name, version, now])?;
+        // A fresh install starts with every extension on; stale overrides would
+        // silently keep a per-format switch off for the newly installed version.
+        self.connection.execute("DELETE FROM plugin_extensions WHERE plugin_id = ?1", [id])?;
         Ok(())
     }
 
@@ -4724,12 +4742,53 @@ impl Store {
     }
 
     pub fn remove_plugin_row(&self, id: &str) -> Result<bool> {
+        self.connection.execute("DELETE FROM plugin_extensions WHERE plugin_id = ?1", [id])?;
         Ok(self.connection.execute("DELETE FROM plugins WHERE id = ?1", [id])? > 0)
     }
 
     pub fn is_plugin_enabled(&self, id: &str) -> Result<bool> {
         Ok(self.connection.query_row(
             "SELECT enabled FROM plugins WHERE id = ?1", [id], |row| row.get::<_, i64>(0)).optional()?.unwrap_or(0) == 1)
+    }
+
+    /// Master switch. Stored as a setting so it survives restarts; absent means on,
+    /// which keeps previews working for installs that never touched the toggle.
+    pub fn plugins_master_enabled(&self) -> bool {
+        !matches!(self.get_setting("plugins_master").ok().flatten().as_deref(), Some("0"))
+    }
+
+    pub fn set_plugins_master(&self, enabled: bool) -> Result<()> {
+        self.set_setting("plugins_master", Some(if enabled { "1" } else { "0" }))?;
+        Ok(())
+    }
+
+    /// Per-extension override; a missing row is on, so installs need no backfill.
+    pub fn is_plugin_extension_enabled(&self, id: &str, extension: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT enabled FROM plugin_extensions WHERE plugin_id = ?1 AND extension = ?2",
+            params![id, extension], |row| row.get::<_, i64>(0)).optional()?.unwrap_or(1) == 1)
+    }
+
+    pub fn set_plugin_extension_enabled(&self, id: &str, extension: &str, enabled: bool) -> Result<bool> {
+        if id.is_empty() || id.len() > 64 || extension.is_empty() || extension.len() > 16 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let known: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM plugins WHERE id = ?1)", [id], |row| row.get(0))?;
+        if !known { return Ok(false); }
+        self.connection.execute(
+            "INSERT INTO plugin_extensions(plugin_id, extension, enabled) VALUES (?1, ?2, ?3)
+             ON CONFLICT(plugin_id, extension) DO UPDATE SET enabled = excluded.enabled",
+            params![id, extension, if enabled { 1 } else { 0 }])?;
+        Ok(true)
+    }
+
+    /// Extensions the user switched off for one plugin.
+    pub fn disabled_plugin_extensions(&self, id: &str) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT extension FROM plugin_extensions WHERE plugin_id = ?1 AND enabled = 0 ORDER BY extension")?;
+        let rows = statement.query_map([id], |row| row.get::<_, String>(0))?;
+        rows.collect()
     }
 
     /// Creates a fresh 32-character batch id for one bubble of images.
@@ -5745,6 +5804,40 @@ mod tests {
 
     fn memory_store() -> Store {
         Store::initialize(Connection::open_in_memory().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn plugin_switches_default_on_and_only_touch_known_plugins() {
+        let store = memory_store();
+        // A fresh install has nothing recorded: everything defaults to on.
+        assert!(store.plugins_master_enabled());
+        assert!(store.is_plugin_extension_enabled("demo.preview", "docx").unwrap());
+
+        store.register_plugin("demo.preview", "演示", "1.0.0", 1).unwrap();
+        assert!(store.set_plugin_extension_enabled("demo.preview", "docx", false).unwrap());
+        assert!(!store.is_plugin_extension_enabled("demo.preview", "docx").unwrap());
+        // Switching one extension off must not touch its siblings.
+        assert!(store.is_plugin_extension_enabled("demo.preview", "xlsx").unwrap());
+        assert_eq!(store.disabled_plugin_extensions("demo.preview").unwrap(), vec!["docx".to_owned()]);
+
+        // Unknown plugin id is refused instead of seeding an orphan row.
+        assert!(!store.set_plugin_extension_enabled("ghost", "docx", false).unwrap());
+        assert!(store.disabled_plugin_extensions("ghost").unwrap().is_empty());
+
+        // Reinstalling resets the per-format overrides for that plugin.
+        store.register_plugin("demo.preview", "演示", "1.0.1", 2).unwrap();
+        assert!(store.disabled_plugin_extensions("demo.preview").unwrap().is_empty());
+
+        // Master switch persists as a setting.
+        store.set_plugins_master(false).unwrap();
+        assert!(!store.plugins_master_enabled());
+        store.set_plugins_master(true).unwrap();
+        assert!(store.plugins_master_enabled());
+
+        // Removing the plugin drops its overrides too.
+        store.set_plugin_extension_enabled("demo.preview", "docx", false).unwrap();
+        assert!(store.remove_plugin_row("demo.preview").unwrap());
+        assert!(store.disabled_plugin_extensions("demo.preview").unwrap().is_empty());
     }
 
     #[test]

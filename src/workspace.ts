@@ -17,7 +17,7 @@ export type LoadedTab =
   | { kind: "image"; src: string }
   | { kind: "pdf"; bytes: ArrayBuffer }
   | { kind: "text" | "markdown" | "html"; text: string }
-  | { kind: "plugin"; html: string; bytes: Uint8Array }
+  | { kind: "plugin"; url: string; bytes: Uint8Array }
   | { kind: "unsupported"; reason: string }
   | { kind: "error"; message: string };
 
@@ -772,7 +772,7 @@ class Workspace {
       tip.textContent = t("HTML 在禁用脚本的沙箱中预览；页面样式可能受应用安全策略限制。");
       tab.pane.append(tip);
     } else if (loaded.kind === "plugin") {
-      tab.pane.append(createPluginFrame(loaded.html, loaded.bytes, tab.title));
+      tab.pane.append(createPluginFrame(loaded.url, loaded.bytes, tab.title));
       const tip = document.createElement("p");
       tip.className = "ws-note";
       tip.textContent = t("插件在沙箱中运行，只能读取这个文件的字节；第一版为只读预览。");

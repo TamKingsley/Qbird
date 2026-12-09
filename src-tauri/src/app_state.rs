@@ -524,6 +524,10 @@ pub async fn v1_start_chat_service(app: tauri::AppHandle, port: u16) -> Result<(
 }
 
 impl AppState {
+    /// Data directory, exposed for the plugin protocol handler which runs outside
+    /// the command layer and therefore has no `State` accessor of its own.
+    pub fn plugin_data_dir(&self) -> std::path::PathBuf { (*self.data_dir).clone() }
+
     fn start_listener(&self, port: u16, chat: bool) -> Result<(), String> {
         // Port 0 is internal only: bind any free port when the preferred one is taken.
         let mut slot = self.probe_service.lock().map_err(|_| "探测服务不可用".to_owned())?;
@@ -1973,10 +1977,26 @@ pub fn v1_set_composer_settings(state: tauri::State<'_, AppState>, send_shortcut
 /// Installed preview plugins; entries are re-validated from disk on every listing.
 #[tauri::command]
 pub fn v1_list_plugins(state: tauri::State<'_, AppState>) -> Result<Vec<crate::plugins::PluginView>, String> {
-    let rows = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?.list_plugins()
-        .map_err(|_| "无法读取插件列表".to_owned())?;
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    let rows = store.list_plugins().map_err(|_| "无法读取插件列表".to_owned())?;
     let root = crate::plugins::plugins_dir(&state.data_dir);
-    Ok(rows.into_iter().filter_map(|row| crate::plugins::load_view(&root.join(&row.id), row.enabled)).collect())
+    Ok(rows.into_iter().filter_map(|row| {
+        // A read failure on the override table must not hide the plugin itself.
+        let disabled = store.disabled_plugin_extensions(&row.id).unwrap_or_default();
+        crate::plugins::load_view(&root.join(&row.id), row.enabled, &disabled)
+    }).collect())
+}
+
+/// Master switch state; the settings page shows it and dispatch checks it.
+#[tauri::command]
+pub fn v1_plugins_master(state: tauri::State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.store.lock().map_err(|_| "本地存储不可用".to_owned())?.plugins_master_enabled())
+}
+
+#[tauri::command]
+pub fn v1_set_plugins_master(state: tauri::State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .set_plugins_master(enabled).map_err(|_| "无法保存插件总开关".to_owned())
 }
 
 #[tauri::command]
@@ -2002,6 +2022,23 @@ pub fn v1_set_plugin_enabled(state: tauri::State<'_, AppState>, id: String, enab
     if changed { Ok(()) } else { Err("插件不存在".into()) }
 }
 
+/// Per-format switch. The extension must be one the manifest actually declares, so
+/// a caller cannot seed arbitrary rows for extensions the plugin never claimed.
+#[tauri::command]
+pub fn v1_set_plugin_extension_enabled(state: tauri::State<'_, AppState>, id: String, extension: String, enabled: bool)
+    -> Result<(), String> {
+    let extension = extension.trim().to_ascii_lowercase();
+    if extension.is_empty() || extension.len() > 16 || !extension.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err("扩展名无效".into());
+    }
+    let root = crate::plugins::plugins_dir(&state.data_dir);
+    let view = crate::plugins::load_view(&root.join(&id), true, &[]).ok_or("插件不存在")?;
+    if !view.extensions.iter().any(|item| item == &extension) { return Err("插件未声明该扩展名".into()); }
+    let changed = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .set_plugin_extension_enabled(&id, &extension, enabled).map_err(|_| "无法更新格式开关".to_owned())?;
+    if changed { Ok(()) } else { Err("插件不存在".into()) }
+}
+
 /// User-initiated removal: drops the database row and the copied plugin folder only.
 #[tauri::command]
 pub fn v1_remove_plugin(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
@@ -2014,17 +2051,23 @@ pub fn v1_remove_plugin(state: tauri::State<'_, AppState>, id: String) -> Result
 #[derive(serde::Serialize)]
 pub struct PluginPreview {
     pub plugin_id: String,
-    pub html: String,
+    /// Entry file inside the plugin folder; the frontend turns it into a
+    /// `qbird-plugin://` URL so the frame gets its own policy container.
+    pub entry: String,
+    /// Byte budget the matched rule allows; the workspace checks it before sending.
+    pub max_bytes: u64,
 }
 
-/// The entry HTML for one file name, if an enabled plugin claims the extension.
+/// The entry route for one file name, if the master switch, the plugin switch and
+/// the per-extension switch all allow it.
 #[tauri::command]
 pub fn v1_plugin_preview(state: tauri::State<'_, AppState>, file_name: String) -> Result<Option<PluginPreview>, String> {
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
-    let Some((plugin_id, html)) = crate::plugins::entry_html(&state.data_dir, &file_name, |id| {
-        store.is_plugin_enabled(id).unwrap_or(false)
+    if !store.plugins_master_enabled() { return Ok(None); }
+    let Some((plugin_id, entry, max_bytes)) = crate::plugins::entry_route(&state.data_dir, &file_name, |id, extension| {
+        store.is_plugin_enabled(id).unwrap_or(false) && store.is_plugin_extension_enabled(id, extension).unwrap_or(false)
     }) else { return Ok(None); };
-    Ok(Some(PluginPreview { plugin_id, html }))
+    Ok(Some(PluginPreview { plugin_id, entry, max_bytes }))
 }
 
 /// Base64 bytes for a completed attachment, bounded so the IPC payload stays sane.
@@ -2056,7 +2099,7 @@ pub fn v1_attachment_base64(state: tauri::State<'_, AppState>, message_id: Strin
         return Err("文件尚未接收完成或已被移动".into());
     };
     let size = crate::files::file_size(&path).map_err(|_| "无法读取附件".to_owned())?;
-    if size == 0 || size > crate::plugins::MAX_ENTRY_BYTES { return Err("文件过大，暂不能交给插件预览".into()); }
+    if size == 0 || size > crate::plugins::MAX_PREVIEW_BYTES { return Err("文件过大，暂不能交给插件预览".into()); }
     let data = std::fs::read(&path).map_err(|_| "无法读取附件".to_owned())?;
     Ok(crate::files::base64_encode(&data))
 }
@@ -2070,7 +2113,7 @@ pub fn v1_group_attachment_base64(state: tauri::State<'_, AppState>, group_id: S
         return Err("文件尚未接收完成或已被移动".into());
     };
     let size = crate::files::file_size(&path).map_err(|_| "无法读取群文件".to_owned())?;
-    if size == 0 || size > crate::plugins::MAX_ENTRY_BYTES { return Err("文件过大，暂不能交给插件预览".into()); }
+    if size == 0 || size > crate::plugins::MAX_PREVIEW_BYTES { return Err("文件过大，暂不能交给插件预览".into()); }
     let data = std::fs::read(&path).map_err(|_| "无法读取群文件".to_owned())?;
     Ok(crate::files::base64_encode(&data))
 }
