@@ -52,6 +52,44 @@ pub async fn v1_deliver_direct(state: tauri::State<'_, AppState>, peer: String, 
     }).await.map_err(|_| "发送任务异常；消息仍保存在本机，可重试".to_owned())?
 }
 
+/// Sends an ephemeral window shake to a verified contact. The send-side cooldown
+/// lives in the shake module; offline peers never queue a retry.
+#[tauri::command]
+pub async fn v1_send_shake(
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+    peer: String,
+    address: String,
+) -> Result<(), String> {
+    if peer.len() != 64 || !peer.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("联系人标识无效".into());
+    }
+    if !crate::shake::allow_send(&peer) {
+        return Err("震屏太频繁，请 10 秒后再试".into());
+    }
+    let address = crate::address::parse_manual_address(&address).map_err(str::to_owned)?;
+    if state.outbound_chat.swap(true, Ordering::AcqRel) {
+        return Err("已有消息正在发送，请稍后重试".into());
+    }
+    let guard = ProbeGuard(Arc::clone(&state.outbound_chat));
+    let identity = Arc::clone(&state.identity);
+    let store = Arc::clone(&state.store);
+    let self_id = identity.fingerprint();
+    let send_peer = peer.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        crate::chat_transport::send_shake(&identity, &store, &send_peer, address)
+            .map_err(|_| "震屏未送达：对方可能离线或地址不正确".to_owned())
+    })
+    .await
+    .map_err(|_| "震屏任务异常".to_owned())?;
+    if result.is_ok() {
+        // Local feedback only: the shake itself is not written to history.
+        let _ = app.emit_to("main", "qbird://shake-sent", serde_json::json!({ "peer": peer, "self": self_id }));
+    }
+    result
+}
+
 /// Attempts the saved address right away for every message still pending, so the
 /// user gets feedback on the spot instead of waiting for the retry worker.
 #[tauri::command]

@@ -1,7 +1,7 @@
 //! Direct-message and file transport primitives. Content is never sent outside TLS.
 use std::{fs::{self, File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write}, net::{SocketAddr, TcpStream}, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use rustls::{ClientConnection, ServerConnection, StreamOwned, pki_types::ServerName};
-use crate::{certificate, files, identity::Identity, protocol::{self, Payload, ReadyGate}, storage::{DirectMessage, FileOfferDecision, GroupFileDecision, GroupDispatch, IncomingResult, Store}, tls};
+use crate::{certificate, files, identity::Identity, protocol::{self, Payload, ReadyGate}, shake, storage::{DirectMessage, FileOfferDecision, GroupFileDecision, GroupDispatch, IncomingResult, Store}, tls};
 
 pub const CHAT_PREFACE: &[u8] = b"QBIRD-CHAT/1\n";
 const SESSION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -131,14 +131,24 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
         }
         match incoming {
             Payload::Text { id, body, created_at, logical, reply_to, reply_sender, reply_preview } => {
-                let result = store.lock().map_err(|_| invalid("store unavailable"))?
-                    .receive_direct_with_reply(&peer, &id, &body, created_at, logical,
-                        reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref())?;
-                if !matches!(result, crate::storage::IncomingResult::Inserted | crate::storage::IncomingResult::Duplicate) {
-                    return Err(invalid("message rejected").into());
-                }
-                if result == IncomingResult::Inserted {
-                    crate::notice::incoming("direct", &peer, crate::notice::preview(&body));
+                // A shake is an ephemeral signal: no history row, no normal notice.
+                // The receive switch is persisted as a ui_ pref and defaults to on.
+                if shake::is_shake(&body) {
+                    let setting = store.lock().map_err(|_| invalid("store unavailable"))?
+                        .get_setting(shake::RECEIVE_SETTING)
+                        .map_err(|_| invalid("store unavailable"))?;
+                    let enabled = shake::receive_enabled(setting.as_deref());
+                    if enabled { shake::incoming(&peer); }
+                } else {
+                    let result = store.lock().map_err(|_| invalid("store unavailable"))?
+                        .receive_direct_with_reply(&peer, &id, &body, created_at, logical,
+                            reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref())?;
+                    if !matches!(result, crate::storage::IncomingResult::Inserted | crate::storage::IncomingResult::Duplicate) {
+                        return Err(invalid("message rejected").into());
+                    }
+                    if result == IncomingResult::Inserted {
+                        crate::notice::incoming("direct", &peer, crate::notice::preview(&body));
+                    }
                 }
                 let ack = Payload::Ack { id };
                 gate.outbound(&ack)?;
@@ -1082,6 +1092,34 @@ pub fn send_one(identity: &Identity, store: &Mutex<Store>, peer: &str, address: 
     let message = store.lock().map_err(|_| invalid("store unavailable"))?.pending_direct_by_id(peer, id)?
         .ok_or_else(|| invalid("pending message not found"))?;
     if message.kind == "file" { send_file(identity, store, peer, address, &message) } else { send_text(identity, store, peer, address, &message) }
+}
+
+/// Deliver one ephemeral shake. No history row is written, so there is nothing
+/// to retry when the peer is offline: a missed shake is simply missed.
+pub fn send_shake(identity: &Identity, store: &Mutex<Store>, peer: &str, address: SocketAddr) -> ChatResult<()> {
+    if address.port() == 0 || !crate::address::is_unicast(address.ip()) { return Err(invalid("invalid address").into()); }
+    if !store.lock().map_err(|_| invalid("store unavailable"))?.is_verified(peer)? {
+        return Err(invalid("unverified chat peer").into());
+    }
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
+    let created_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let payload = Payload::Text {
+        id: format!("shake-{created_at}"),
+        body: shake::SHAKE_MARKER.to_owned(),
+        created_at,
+        logical: 1,
+        reply_to: None,
+        reply_sender: None,
+        reply_preview: None,
+    };
+    gate.outbound(&payload)?;
+    protocol::write_frame(&mut stream, &payload)?;
+    let ack = protocol::read_frame(&mut stream)?;
+    gate.inbound(&ack)?;
+    match ack {
+        Payload::Ack { id } if id == format!("shake-{created_at}") => Ok(()),
+        _ => Err(invalid("shake not acknowledged").into()),
+    }
 }
 
 /// Proactively announce the current profile nickname to one contact. Used

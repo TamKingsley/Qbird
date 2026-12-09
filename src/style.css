@@ -5166,3 +5166,8 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
 .plg-actions{display:flex;gap:8px}
 .plg-actions .outline{margin-top:0}
 .plg-foot{font-size:var(--fs-mini);color:var(--text-3);line-height:1.6}
+
+/* Ephemeral window-shake capsule (direct chats only). */
+.shake-capsule{position:fixed;left:50%;top:22px;transform:translateX(-50%);z-index:97;display:flex;align-items:center;gap:12px;max-width:min(420px,90vw);padding:9px 14px;border:0.5px solid var(--line);border-radius:var(--r-lg);background:var(--surface-warm);box-shadow:0 10px 26px rgba(60,45,30,.18);font-size:12px;color:var(--text);white-space:nowrap}
+.shake-capsule span{overflow:hidden;text-overflow:ellipsis}
+.shake-capsule .linkish{flex:none;color:var(--accent)}

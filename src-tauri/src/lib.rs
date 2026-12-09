@@ -24,6 +24,7 @@ pub mod probe;
 pub mod probe_service;
 pub mod protocol;
 pub mod retry_queue;
+pub mod shake;
 pub mod stickers;
 pub mod scan;
 pub mod storage;
@@ -290,6 +291,7 @@ pub fn run() {
             app_state::watch_listener(app.handle().clone());
             setup_tray(app.handle())?;
             notice::attach(app.handle().clone());
+            shake::attach(app.handle().clone());
             install_close_behavior(app.handle());
             Ok(())
         })
@@ -418,6 +420,8 @@ pub fn run() {
             app_state::v1_restore_backup,
             app_state::v1_set_storage_quota,
             app_state::v1_deliver_direct,
+            app_state::v1_send_shake,
+            shake::v1_shake_window,
             app_state::v1_flush_direct,
             app_state::v1_open_self,
             app_state::v1_hide_self,
