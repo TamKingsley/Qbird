@@ -14,6 +14,7 @@ import { GroupChat } from './group_chat';
 import { confirmGroupExit, groupExitCommand } from './group_exit';
 import { ShakeCapsule } from './shake_ui';
 import { groupedMessage, messageAvatar, invalidatePeerAvatar } from './message_avatar';
+import { appendRecallNotice } from './recall_notice';
 import { composerTools, toolIcon } from './ui_icons';
 import { caretTextBefore, editorText } from './mixed_content';
 import { showClosePrompt } from './close_prompt';
@@ -876,20 +877,17 @@ function paintSelfMessages(scroll: "bottom" | "preserve"): void {
     row.className = "message-row";
     row.dataset.id = message.id;
     if (groupedMessage(previous, message)) row.classList.add("grouped");
+    if (message.recalled_at) {
+      appendRecallNotice(row, t("你撤回了一条消息"));
+      list.append(row);
+      previous = message;
+      continue;
+    }
     const avatar = messageAvatar("self", myNickname || t("我"));
     const column = document.createElement("div");
     column.className = "message-column";
     const body = document.createElement("div");
     body.className = "message-bubble";
-    if (message.recalled_at) {
-      body.classList.add("recalled");
-      body.textContent = t("你撤回了一条消息");
-      column.append(body);
-      row.append(avatar, column);
-      list.append(row);
-      previous = message;
-      continue;
-    }
     body.append(linkifiedText(message.body));
     const time = document.createElement("small");
     time.className = "message-time";

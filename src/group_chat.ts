@@ -13,6 +13,7 @@ import { formatStamp, readUiPref, writeUiPref, readShowGroupNames, writeShowGrou
 import { clampSideWidth, parseSidePanel, serializeSidePanel, SIDE_PANEL_DEFAULT_WIDTH } from './side_panel';
 import { loadUntilFound } from './search_navigation';
 import { groupedMessage, invalidatePeerAvatars, messageAvatar } from './message_avatar';
+import { appendRecallNotice } from './recall_notice';
 import { confirmGroupExit, groupExitCommand } from './group_exit';
 import { renderSyncBanner, type SyncBannerData } from './group_sync_banner';
 import { SpeedTracker, formatSpeed, remainingSeconds } from './file_speed';
@@ -2352,6 +2353,14 @@ export class GroupChat {
         row.append(circle);
       }
       if (incoming && message.mentions.includes(this.self)) row.classList.add('mentioned-row');
+      if (message.recalled_at) {
+        appendRecallNotice(row, incoming
+          ? `${message.sender_name}${t("撤回了一条消息")}`
+          : t("你撤回了一条消息"));
+        list.append(row);
+        previous = message;
+        continue;
+      }
       const senderName = incoming ? message.sender_name : this.selfName() || t('我');
       const avatar = messageAvatar(incoming ? message.sender : 'self', senderName);
       avatar.title = t('双击头像显示或隐藏群成员昵称');
@@ -2360,18 +2369,6 @@ export class GroupChat {
       });
       const column = document.createElement("div");
       column.className = "message-column";
-      if (message.recalled_at) {
-        const note = document.createElement("div");
-        note.className = "message-bubble recalled";
-        note.textContent = incoming
-          ? `${message.sender_name}${t("撤回了一条消息")}`
-          : t("你撤回了一条消息");
-        column.append(note);
-        row.append(avatar, column);
-        list.append(row);
-        previous = message;
-        continue;
-      }
       const time = document.createElement("small");
       time.className = "message-time";
       time.textContent = formatStamp(message.created_at);
