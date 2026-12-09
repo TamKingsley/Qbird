@@ -2698,8 +2698,9 @@ body.ws-dragging {
   white-space: pre-wrap;
 }
 .mixed-content {
-  display: inline;
+  display: block;
   max-width: min(420px, 100%);
+  min-width: 0;
   line-height: 2.1;
 }
 .mixed-text {
@@ -2719,21 +2720,33 @@ body.ws-dragging {
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--surface);
+  overflow: hidden;
 }
 .mixed-image .file-preview {
   width: 96px;
   min-height: 0;
+  overflow: hidden;
 }
-.mixed-image .file-preview .file-thumb {
+/* Direct chat paints previews with .message-image, group chat with .file-thumb.
+   Both must stay inside the 96x52 chip or they spill out of the bubble. */
+.mixed-image .file-preview .file-thumb,
+.mixed-image .file-preview .message-image {
+  display: block;
   width: 96px;
   height: 52px;
+  max-width: 96px;
+  max-height: 52px;
   object-fit: cover;
   border-radius: 6px;
   cursor: zoom-in;
 }
 .mixed-image .file-meta {
+  max-width: 96px;
   font-size: 10px;
   color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .mixed-image-pending {
   padding: 12px 16px;

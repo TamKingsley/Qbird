@@ -1702,13 +1702,15 @@ export class DirectChat {
               const preview = document.createElement("div");
               preview.className = "file-preview";
               preview.dataset.preview = item.id;
-              const meta = document.createElement("small");
-              meta.className = "file-meta";
-              meta.textContent =
-                item.file_status === "completed"
-                  ? formatSize(item.file_size ?? 0)
-                  : fileStatus(item);
-              cell.append(preview, meta);
+              cell.append(preview);
+              // Completed images speak for themselves; keep a caption only while
+              // the transfer is still moving so progress stays visible.
+              if (item.file_status !== "completed") {
+                const meta = document.createElement("small");
+                meta.className = "file-meta";
+                meta.textContent = fileStatus(item);
+                cell.append(meta);
+              }
               this.ensurePreview(item);
             } else {
               cell.classList.add("mixed-image-pending");
