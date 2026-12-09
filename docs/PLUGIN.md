@@ -90,7 +90,17 @@ Qbird 不内置 docx、pptx、xlsx、ofd 等查看器。这些格式由**本地�
 2. iframe 触发 `load` 后，宿主向插件发送一次消息：
 
 ```js
-{ type: "qbird:preview", token: "<每次实例随机>", name: "季度报告.docx", bytes: ArrayBuffer }
+{
+  type: "qbird:preview",
+  token: "<每次实例随机>",
+  name: "季度报告.docx",
+  bytes: ArrayBuffer,
+  theme: {
+    palette: "blush",          // "classic" | "blush"
+    mode: "light",             // "light" | "dark"
+    tokens: { bg: "#fff8fb", surface: "#fdfaff", text: "#3d3038", accent: "#b8567b", ... }
+  }
+}
 ```
 
 `bytes` 是文件原始字节，别无其他数据；文件大于命中规则的 `maxBytes` 时不会调用插件。
@@ -143,6 +153,39 @@ parent.postMessage({ type: "qbird:error", token, message: "无法解析该文档
 ```
 
 最后注册 `error` 那一步不是可选的：启动期抛异常而没有回报，宿主只能等到超时，用户看到的是「插件无响应」而不是真实原因。
+
+### 主题
+
+iframe 是不透明来源，插件读不到应用的样式表；里面的 `prefers-color-scheme` 反映的是操作系统，不是 Qbird。所以颜色由宿主在握手时一并发过去，`theme.tokens` 是**已经解析好的值**，不是变量名：
+
+| 键              | 对应 `theme.css`   | 典型用途         |
+| --------------- | ------------------ | ---------------- |
+| `bg`            | `--bg`             | 页面底色、工具条 |
+| `surface`       | `--surface`        | 内容纸面、卡片   |
+| `surfaceWarm`   | `--surface-warm`   | 次级面板、页签底 |
+| `surfaceSunken` | `--surface-sunken` | 凹陷区域         |
+| `surfaceHover`  | `--surface-hover`  | 悬停态           |
+| `line`          | `--line`           | 分隔线、网格线   |
+| `text`          | `--text`           | 主文字           |
+| `text2`         | `--text-2`         | 次要文字         |
+| `text3`         | `--text-3`         | 提示文字         |
+| `accent`        | `--accent`         | 选中、强调       |
+| `accentSoft`    | `--accent-soft`    | 强调的浅色变体   |
+| `accentWash`    | `--accent-wash`    | 强调底纹         |
+| `accentTint`    | `--accent-tint`    | 强调的最浅底     |
+| `onAccent`      | `--on-accent`      | 强调色上的文字   |
+| `focusRing`     | `--focus-ring`     | 键盘焦点环       |
+
+两条硬要求：
+
+1. **必须能缺省**。旧版本宿主、或者开关没走到这条路径时会没有 `theme` 字段，插件要回落到自己的一套颜色，不能因为拿不到主题就白屏。
+2. **主题会变**。用户改「主题配色」或「明暗模式」时，宿主会再发一条同 `token` 的消息重画已经打开的预览：
+
+```js
+{ type: "qbird:theme", token, theme: { palette, mode, tokens } }
+```
+
+官方 SDK 把这两件事都做了：收到主题后把值挂成 `--qb-*`（`bg` → `--qb-bg`，`surfaceWarm` → `--qb-surface-warm`），设置 `data-qb-mode` 与 `color-scheme`，并暴露 `onTheme(cb)` 供自绘画布重绘。插件侧只需要写 `var(--qb-surface, #fffdfa)` 这样的回落写法。
 
 ## 5. 安全边界
 

@@ -3,6 +3,7 @@
 /// no paths and no access to the settings or chat database.
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { PluginSession } from "./plugin_session";
+import { readPluginTheme } from "./plugin_theme";
 
 export function base64ToBytes(text: string): Uint8Array {
   const binary = atob(text);
@@ -12,6 +13,44 @@ export function base64ToBytes(text: string): Uint8Array {
 }
 
 export const PLUGIN_HANDSHAKE = "qbird:preview";
+
+/// Sent again whenever the palette or brightness changes while a preview is
+/// open. Same token as the handshake, so only that instance listens.
+export const PLUGIN_THEME = "qbird:theme";
+
+/// Frames currently on screen, each with a way to re-send the theme. One
+/// observer for all of them: `theme.ts` repaints `<html>` no matter which
+/// window or menu triggered the change, so watching the attributes catches
+/// every path without threading a callback through the settings page.
+const themeWatchers = new Set<() => void>();
+let themeObserver: MutationObserver | null = null;
+
+const themeKey = (root: HTMLElement) => `${root.dataset.palette ?? ""}|${root.dataset.theme ?? ""}`;
+
+function watchTheme(push: () => void): () => void {
+  themeWatchers.add(push);
+  if (!themeObserver) {
+    const root = document.documentElement;
+    let seen = themeKey(root);
+    themeObserver = new MutationObserver(() => {
+      const next = themeKey(root);
+      if (next === seen) return;
+      seen = next;
+      for (const notify of themeWatchers) notify();
+    });
+    themeObserver.observe(root, {
+      attributes: true,
+      attributeFilter: ["data-palette", "data-theme"],
+    });
+  }
+  return () => {
+    themeWatchers.delete(push);
+    if (themeWatchers.size === 0 && themeObserver) {
+      themeObserver.disconnect();
+      themeObserver = null;
+    }
+  };
+}
 
 /// URL of one plugin entry file.
 ///
@@ -81,6 +120,15 @@ export function createPluginFrame(options: PluginFrameOptions): PluginFrame {
   let timer = 0;
   let destroyed = false;
 
+  const pushTheme = () => {
+    if (destroyed) return;
+    frame.contentWindow?.postMessage(
+      { type: PLUGIN_THEME, token: session.token, theme: readPluginTheme() },
+      "*",
+    );
+  };
+  const stopWatchingTheme = watchTheme(pushTheme);
+
   const paintPanel = (title: string, detail: string) => {
     panel.replaceChildren();
     const heading = document.createElement("strong");
@@ -146,7 +194,15 @@ export function createPluginFrame(options: PluginFrameOptions): PluginFrame {
     // A copy keeps the caller's buffer intact; the frame only ever sees this preview.
     const copy = options.bytes.slice();
     frame.contentWindow?.postMessage(
-      { type: PLUGIN_HANDSHAKE, token: session.token, name: options.name, bytes: copy.buffer },
+      {
+        type: PLUGIN_HANDSHAKE,
+        token: session.token,
+        name: options.name,
+        bytes: copy.buffer,
+        // Resolved at send time: the frame loads after the settings page may
+        // already have swapped the palette.
+        theme: readPluginTheme(),
+      },
       "*",
     );
     window.clearTimeout(timer);
@@ -158,6 +214,7 @@ export function createPluginFrame(options: PluginFrameOptions): PluginFrame {
   const destroy = () => {
     destroyed = true;
     window.clearTimeout(timer);
+    stopWatchingTheme();
     window.removeEventListener("message", onMessage);
     // Dropping the document is what actually ends the plugin's timers.
     frame.src = "about:blank";
