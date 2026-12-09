@@ -78,6 +78,20 @@ test("full-window copy exists in all three languages", () => {
   }
 });
 
+test("sidebar and chat keep a minimum width while the workspace is open", () => {
+  assert.match(
+    css,
+    /\.shell\s*\{[^}]*grid-template-columns:\s*70px 250px minmax\(360px, 1fr\)/s,
+    "chat column cannot collapse below 360px",
+  );
+  assert.match(
+    css,
+    /@media \(max-width: 850px\)\s*\{[^}]*grid-template-columns:\s*64px 190px minmax\(300px, 1fr\)/s,
+    "narrow layout still reserves a chat column",
+  );
+  assert.match(css, /body\.ws-open \.shell\s*\{[^}]*padding-right:/s, "workspace reserves its own space");
+});
+
 test("the full-window panel and icon buttons are styled", () => {
   assert.match(css, /\.workspace-panel\.ws-fullscreen\s*\{[^}]*width:\s*100vw/s, "fills width");
   assert.match(
