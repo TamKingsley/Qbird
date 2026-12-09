@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { composerTools, toolIcon } from "./ui_icons";
+import { composerTools } from "./ui_icons";
 import { showImage } from "./image_viewer";
 import { base64ToBytes, pluginUrl } from "./plugin_view";
 import { workspace, type LoadedTab } from "./workspace";
@@ -14,7 +14,8 @@ import { loadUntilFound } from "./search_navigation";
 import { groupedMessage, messageAvatar } from "./message_avatar";
 import { ChatInfoPanel } from "./chat_info";
 import { readUiPref, writeUiPref } from "./chat_prefs";
-import { VoiceRecorder, voiceSupported } from "./voice_recorder";
+import { VoicePanel } from "./voice_panel";
+import type { VoiceRecording } from "./voice_recorder";
 import { disposeVoicePlayers, mountVoicePlayer, voiceDuration } from "./voice_bubble";
 import {
   DIRECT_INFO_PREF,
@@ -102,7 +103,7 @@ export class DirectChat {
   private loading = false;
   private sending = false;
   private shaking = false;
-  private recorder: VoiceRecorder | null = null;
+  private voicePanel: VoicePanel;
   private attaching = false;
   private generation = 0;
   private address = "";
@@ -135,6 +136,10 @@ export class DirectChat {
     private root: HTMLElement,
     private onChange: () => void,
   ) {
+    this.voicePanel = new VoicePanel(this.root, {
+      send: (clip) => this.queueVoice(clip),
+      status: (message) => this.status("#direct-file-status", message),
+    });
     this.forward = new ForwardFlow({
       resolve: (id) => this.forwardItemById(id),
       send: (items, target, progress) => this.sendForward(items, target, progress),
@@ -490,8 +495,7 @@ export class DirectChat {
 
   clear(): void {
     this.forward.reset();
-    this.recorder?.cancel();
-    this.recorder = null;
+    this.voicePanel.dispose();
     disposeVoicePlayers();
     this.peer = "";
     this.generation++;
@@ -727,74 +731,33 @@ export class DirectChat {
     }
   }
 
-  /// One click starts recording, the next stops and sends. Esc cancels.
+  /// Mic button opens the three-stage voice panel. The panel owns recording,
+  /// preview and send; this class only supplies the queue hook.
   async toggleVoice(): Promise<void> {
     if (!isTauri() || !this.peer) return;
-    if (this.recorder?.active) {
-      await this.recorder.stop();
-      return;
-    }
-    if (!voiceSupported()) {
-      this.status("#direct-error", t("voice.unsupported"));
-      return;
-    }
-    const button = this.root.querySelector<HTMLButtonElement>('button[data-action="direct-voice"]');
-    const peer = this.peer;
-    this.recorder = new VoiceRecorder({
-      tick: (seconds) => {
-        if (button?.isConnected) {
-          button.classList.add("is-recording");
-          button.textContent = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-          button.title = t("voice.stopHint");
-        }
-      },
-      ready: async (clip) => {
-        this.resetVoiceButton();
-        try {
-          const message = await invoke<DirectMessage>("v1_queue_voice", {
-            peer,
-            durationMs: clip.durationMs,
-            bytes: Array.from(clip.bytes),
-          });
-          if (!this.messages.some((item) => item.id === message.id)) {
-            this.messages.push(message);
-            this.messages.sort((a, b) => a.logical - b.logical);
-          }
-          this.paint("bottom");
-          this.onChangeConversations();
-        } catch (error) {
-          this.status("#direct-error", trError(error, t("voice.sendFailed")));
-        }
-      },
-      cancelled: (reason) => {
-        this.resetVoiceButton();
-        if (reason === "error") this.status("#direct-error", t("voice.micDenied"));
-        else if (reason === "empty") this.status("#direct-file-status", t("voice.tooShort"));
-      },
-    });
-    button?.classList.add("is-recording");
-    this.status("#direct-file-status", t("voice.recording"));
-    try {
-      await this.recorder.start();
-    } catch {
-      this.resetVoiceButton();
-    }
+    await this.voicePanel.toggle();
   }
 
   cancelVoice(): void {
-    if (!this.recorder?.active) return;
-    this.recorder.cancel();
-    this.resetVoiceButton();
-    this.status("#direct-file-status", t("voice.cancelled"));
+    this.voicePanel.cancel();
   }
 
-  private resetVoiceButton(): void {
-    const button = this.root.querySelector<HTMLButtonElement>('button[data-action="direct-voice"]');
-    if (!button?.isConnected) return;
-    button.classList.remove("is-recording");
-    button.innerHTML = toolIcon("mic");
-    button.setAttribute("aria-label", t("tool.voice"));
-    button.title = t("tool.voice");
+  private async queueVoice(clip: VoiceRecording): Promise<void> {
+    const peer = this.peer;
+    if (!peer) return;
+    const generation = this.generation;
+    const message = await invoke<DirectMessage>("v1_queue_voice", {
+      peer,
+      durationMs: clip.durationMs,
+      bytes: Array.from(clip.bytes),
+    });
+    if (generation !== this.generation) return;
+    if (!this.messages.some((item) => item.id === message.id)) {
+      this.messages.push(message);
+      this.messages.sort((a, b) => a.logical - b.logical);
+    }
+    this.paint("bottom");
+    this.onChangeConversations();
   }
 
   /// Pick a local file with the system dialog; the backend keeps the path and reads the bytes.

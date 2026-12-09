@@ -8,6 +8,7 @@ const directChat = read("../src/direct_chat.ts");
 const uiIcons = read("../src/ui_icons.ts");
 const main = read("../src/main.ts");
 const recorder = read("../src/voice_recorder.ts");
+const panel = read("../src/voice_panel.ts");
 const bubble = read("../src/voice_bubble.ts");
 const appState = read("../src-tauri/src/app_state.rs");
 const transport = read("../src-tauri/src/chat_transport.rs");
@@ -27,19 +28,45 @@ test("voice button is direct-only and enabled", () => {
   assert.ok(!uiIcons.includes("voice = true"));
 });
 
-test("recording is click-to-start / click-to-stop, with Esc cancel", () => {
+test("recording uses real device detection and classified failures", () => {
   assert.ok(recorder.includes("async start()"));
   assert.ok(recorder.includes("async stop()"));
   assert.ok(recorder.includes('event.key !== "Escape"'));
   assert.ok(recorder.includes("getUserMedia({ audio: true })"));
   assert.ok(recorder.includes("MAX_MS = 60_000"));
+  assert.ok(recorder.includes("export async function probeVoiceDevice()"));
+  assert.ok(recorder.includes("enumerateDevices()"));
+  assert.ok(recorder.includes('name: "microphone" as PermissionName'));
+  for (const failure of ['"permission"', '"no-device"', '"busy"', '"unsupported"']) {
+    assert.ok(recorder.includes(failure), `missing failure class ${failure}`);
+  }
   assert.match(recorder, /pickMimeType\(\)[\s\S]*audio\/webm;codecs=opus/);
 });
 
-test("direct chat wires toggle, cancel on clear, and click binding", () => {
+test("voice panel is a real three-stage flow with working cancel", () => {
+  assert.ok(panel.includes('type Stage = "idle" | "recording" | "review"'));
+  assert.ok(panel.includes('data-voice="cancel"'));
+  assert.ok(panel.includes('data-voice="done"'));
+  assert.ok(panel.includes('data-voice="preview"'));
+  assert.ok(panel.includes('data-voice="redo"'));
+  assert.ok(panel.includes('data-voice="send"'));
+  // Cancel is wired to a real button handler, not just status text.
+  assert.match(panel, /data-voice="cancel"\]'\)!\.onclick/);
+  assert.ok(panel.includes("this.recorder.cancel()"));
+  assert.ok(panel.includes("void this.toggle()"));
+  assert.ok(panel.includes("showDeviceDialog("));
+  assert.ok(panel.includes("probeVoiceDevice()"));
+  // The panel follows the live composer DOM across page re-renders.
+  assert.ok(panel.includes('querySelector<HTMLElement>(".chat-compose")'));
+});
+
+test("direct chat wires the panel, cancel on clear, and click binding", () => {
   assert.ok(directChat.includes("async toggleVoice()"));
   assert.ok(directChat.includes("cancelVoice()"));
+  assert.ok(directChat.includes("this.voicePanel.dispose()"));
+  assert.ok(directChat.includes("private async queueVoice("));
   assert.ok(directChat.includes("disposeVoicePlayers()"));
+  assert.ok(!directChat.includes("this.recorder"));
   assert.ok(main.includes("action?.dataset.action === 'direct-voice'"));
 });
 
@@ -91,8 +118,16 @@ test("voice bubble never opens the file viewer", () => {
 test("voice copy exists in all three languages", () => {
   for (const key of [
     "tool.voice",
-    "voice.recording",
     "voice.micDenied",
+    "voice.hint.recording",
+    "voice.action.cancel",
+    "voice.action.finish",
+    "voice.action.retry",
+    "voice.action.send",
+    "voice.dialog.permissionTitle",
+    "voice.dialog.noDeviceTitle",
+    "voice.dialog.busyTitle",
+    "voice.step.privacy",
     "voice.play",
     "voice.pause",
     "voice.seek",
