@@ -782,6 +782,22 @@ button:focus-visible {
   min-height: 0;
   overflow: hidden;
 }
+/* Document-style pages (Settings, About) anchor to the top and use a wider
+   card, so the content fills the pane instead of floating in a small island. */
+.workspace-doc {
+  display: block;
+  overflow: auto;
+  padding: 28px 32px 40px;
+}
+.workspace-doc > .card {
+  width: min(880px, 100%);
+  margin: 0;
+  padding: 26px 32px 30px;
+}
+.workspace-doc > .settings-card {
+  max-height: none;
+  overflow: visible;
+}
 .sidebar {
   min-height: 0;
 }
