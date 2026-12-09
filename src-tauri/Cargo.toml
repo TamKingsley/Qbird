@@ -26,6 +26,9 @@ ring = "=0.17.14"
 zeroize = "=1.9.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
+# Archive installs only need deflate: stored entries and deflate cover every zip
+# a user is likely to hand us, and the flate2 backend is already in the graph.
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
 mdns-sd = { version = "=0.22.0", default-features = false }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 x509-parser = "=0.18.1"

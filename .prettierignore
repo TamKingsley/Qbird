@@ -32,6 +32,10 @@ src/group_chat.ts
 # 都不是 Prettier 风格；不忽略的话任何小改都会触发整文件重排。
 src/style.css
 src/chat_prefs.ts
+# workspace.ts / direct_chat.ts 同样在改动前就不是 Prettier 风格（HEAD 上 --check 即失败），
+# 一旦被钩子重排，逻辑改动会淹没在换行噪音里。
+src/workspace.ts
+src/direct_chat.ts
 
 # 二进制 / 资源
 *.png

@@ -106,5 +106,5 @@ test("placeholders match across the three languages", () => {
 test("dictionary does not shrink", () => {
   // Ratchet: raise this when entries are added, never lower it. Guards against
   // a refactor silently dropping translations.
-  assert.ok(entries.size >= 1271, `expected at least 1271 entries, found ${entries.size}`);
+  assert.ok(entries.size >= 1297, `expected at least 1297 entries, found ${entries.size}`);
 });

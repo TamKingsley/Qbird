@@ -17,7 +17,7 @@ export type LoadedTab =
   | { kind: "image"; src: string }
   | { kind: "pdf"; bytes: ArrayBuffer }
   | { kind: "text" | "markdown" | "html"; text: string }
-  | { kind: "plugin"; url: string; bytes: Uint8Array }
+  | { kind: "plugin"; url: string; bytes: Uint8Array; timeoutMs: number }
   | { kind: "unsupported"; reason: string }
   | { kind: "error"; message: string };
 
@@ -772,7 +772,29 @@ class Workspace {
       tip.textContent = t("HTML 在禁用脚本的沙箱中预览；页面样式可能受应用安全策略限制。");
       tab.pane.append(tip);
     } else if (loaded.kind === "plugin") {
-      tab.pane.append(createPluginFrame(loaded.url, loaded.bytes, tab.title));
+      const view = createPluginFrame({
+        url: loaded.url,
+        bytes: loaded.bytes,
+        name: tab.title,
+        timeoutMs: loaded.timeoutMs,
+        // Retry re-runs the loader for this tab, which rebuilds the frame and
+        // therefore gets a fresh token.
+        onRetry: () => this.load(tab),
+        fault: {
+          errorTitle: t("插件报错"),
+          timeoutTitle: t("插件无响应"),
+          timeoutDetail: (seconds) =>
+            t("等待 {seconds} 秒仍未收到插件就绪信号，可能是插件卡住，或入口文件无法执行。").replace(
+              "{seconds}",
+              String(seconds),
+            ),
+          retry: t("重试"),
+          reveal: t("仍然显示"),
+          hint: t("也可以点上方“用默认程序打开”，插件异常不会影响消息和收发。"),
+        },
+      });
+      tab.destroy = view.destroy;
+      tab.pane.append(view.element);
       const tip = document.createElement("p");
       tip.className = "ws-note";
       tip.textContent = t("插件在沙箱中运行，只能读取这个文件的字节；第一版为只读预览。");

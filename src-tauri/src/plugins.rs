@@ -229,8 +229,14 @@ pub struct Served {
 /// Resolves `/` or `/<plugin-id>/<file>` inside the plugins root. Read-only: the
 /// path is rejected unless every segment is a plain name and the canonical target
 /// still sits under that plugin's folder.
+///
+/// The request arrives percent-encoded: `convertFileSrc` encodes the whole
+/// relative path, so the separators are `%2F` too. It is decoded once, up front,
+/// and every check below then runs on the decoded text — an escape that would
+/// reintroduce `..`, a backslash or a stray `%` is rejected, never normalised.
 pub fn serve(data_dir: &Path, raw_path: &str) -> Result<Served, String> {
-    let path = raw_path.trim_start_matches('/');
+    let decoded = percent_decode(raw_path).ok_or_else(|| "插件资源路径无效".to_owned())?;
+    let path = decoded.trim_start_matches('/');
     if path.is_empty() || path.len() > 400 || path.contains('%') || path.contains('\\') {
         return Err("插件资源路径无效".into());
     }
@@ -254,6 +260,36 @@ pub fn serve(data_dir: &Path, raw_path: &str) -> Result<Served, String> {
     Ok(Served { content_type: content_type(&target), body })
 }
 
+/// Decodes `%XX` escapes exactly once. Returns `None` for a malformed escape or
+/// a non-UTF-8 result, so a caller can never be handed a half-decoded path.
+fn percent_decode(raw: &str) -> Option<String> {
+    if !raw.contains('%') { return Some(raw.to_owned()); }
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = hex_digit(*bytes.get(index + 1)?)?;
+            let low = hex_digit(*bytes.get(index + 2)?)?;
+            out.push(high * 16 + low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn content_type(path: &Path) -> &'static str {
     match path.extension().and_then(|value| value.to_str()).map(str::to_ascii_lowercase).as_deref() {
         Some("html" | "htm") => "text/html; charset=utf-8",
@@ -271,8 +307,15 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
-/// Validates a folder and copies it to `<data>/plugins/<id>`. Refuses to overwrite.
+/// Validates a plugin folder and copies it to `<data>/plugins/<id>`. Refuses to
+/// overwrite. A `.zip` source is unpacked into a staging folder first and then
+/// goes through exactly the same validation as a folder install.
 pub fn install(data_dir: &Path, source: &Path) -> Result<(PluginView, PathBuf), String> {
+    if source.is_file() { return install_archive(data_dir, source); }
+    install_folder(data_dir, source)
+}
+
+fn install_folder(data_dir: &Path, source: &Path) -> Result<(PluginView, PathBuf), String> {
     let manifest = read_manifest(source)?;
     let root = plugins_dir(data_dir);
     fs::create_dir_all(&root).map_err(|_| "无法创建插件目录".to_owned())?;
@@ -287,6 +330,78 @@ pub fn install(data_dir: &Path, source: &Path) -> Result<(PluginView, PathBuf), 
         Err(error) => { let _ = fs::remove_dir_all(&target); return Err(error); }
     };
     Ok((view(&manifest, true, &[]), target))
+}
+
+/// Unpacks a plugin archive and installs it.
+///
+/// Every entry goes through the same limits a folder install is held to: no
+/// symlink, no absolute or `..` path (`enclosed_name` refuses both), no more than
+/// [`MAX_PLUGIN_FILES`] files or [`MAX_PLUGIN_BYTES`] of unpacked data. The
+/// staging folder is removed on every exit path, so a refused archive leaves
+/// nothing behind.
+fn install_archive(data_dir: &Path, source: &Path) -> Result<(PluginView, PathBuf), String> {
+    let is_zip = source.extension().and_then(|value| value.to_str())
+        .map(|value| value.eq_ignore_ascii_case("zip")).unwrap_or(false);
+    if !is_zip { return Err("请选择插件文件夹或 .zip 压缩包".into()); }
+    let size = fs::metadata(source).map_err(|_| "无法读取压缩包".to_owned())?.len();
+    if size > MAX_PLUGIN_BYTES { return Err("压缩包超过 16 MiB 限制".into()); }
+    let staging = data_dir.join("plugin-staging");
+    let _ = fs::remove_dir_all(&staging);
+    let result = extract_archive(source, &staging).and_then(|()| {
+        let root = find_package_root(&staging, 2).ok_or_else(|| "压缩包里没有找到 plugin.json".to_owned())?;
+        install_folder(data_dir, &root)
+    });
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+fn extract_archive(source: &Path, staging: &Path) -> Result<(), String> {
+    let file = fs::File::open(source).map_err(|_| "无法读取压缩包".to_owned())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|_| "压缩包格式无效".to_owned())?;
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|_| "压缩包内容损坏".to_owned())?;
+        let Some(relative) = entry.enclosed_name() else {
+            return Err("压缩包包含非法路径".into());
+        };
+        if relative.components().count() > MAX_DEPTH + 1 { return Err("压缩包层级过深".into()); }
+        // A symlink entry would let the unpacked tree point outside the folder.
+        if entry.unix_mode().map(|mode| mode & 0o170000 == 0o120000).unwrap_or(false) {
+            return Err("插件不能包含符号链接".into());
+        }
+        let target = staging.join(&relative);
+        if entry.is_dir() {
+            fs::create_dir_all(&target).map_err(|_| "无法创建插件目录".to_owned())?;
+            continue;
+        }
+        files += 1;
+        bytes += entry.size();
+        if files > MAX_PLUGIN_FILES || bytes > MAX_PLUGIN_BYTES {
+            return Err(format!("插件超过 {MAX_PLUGIN_FILES} 个文件或 16 MiB 限制"));
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|_| "无法创建插件目录".to_owned())?;
+        }
+        let mut out = fs::File::create(&target).map_err(|_| "无法写入插件文件".to_owned())?;
+        std::io::copy(&mut entry, &mut out).map_err(|_| "无法写入插件文件".to_owned())?;
+    }
+    Ok(())
+}
+
+/// Finds the folder that holds `plugin.json`. Archives exported from a host like
+/// GitHub wrap everything in one extra folder, so two levels are searched; an
+/// ambiguous archive is refused rather than guessed.
+fn find_package_root(dir: &Path, depth: usize) -> Option<PathBuf> {
+    if dir.join("plugin.json").is_file() { return Some(dir.to_path_buf()); }
+    if depth == 0 || !dir.is_dir() { return None; }
+    let mut hits: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if !path.is_dir() { continue; }
+        if let Some(root) = find_package_root(&path, depth - 1) { hits.push(root); }
+    }
+    if hits.len() == 1 { hits.pop() } else { None }
 }
 
 fn view(manifest: &Manifest, enabled: bool, disabled_extensions: &[String]) -> PluginView {
@@ -325,15 +440,24 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<(), String> {
     }
 }
 
-/// Finds a plugin rule for `file_name` and returns its id, entry file and the
-/// rule's byte budget. `gate(plugin_id, extension)` decides whether that
-/// combination may run: the caller folds the master switch, the plugin switch and
-/// the per-extension switch into it, so dispatch can never bypass the settings page.
+/// One dispatch decision: which plugin handles the file, which entry to load,
+/// how many bytes the rule accepts and how long the host waits for its handshake.
+pub struct Route {
+    pub plugin_id: String,
+    pub entry: String,
+    pub max_bytes: u64,
+    pub timeout_ms: u64,
+}
+
+/// Finds a plugin rule for `file_name`. `gate(plugin_id, extension)` decides
+/// whether that combination may run: the caller folds the master switch, the
+/// plugin switch and the per-extension switch into it, so dispatch can never
+/// bypass the settings page.
 pub fn entry_route(
     data_dir: &Path,
     file_name: &str,
     gate: impl Fn(&str, &str) -> bool,
-) -> Option<(String, String, u64)> {
+) -> Option<Route> {
     let extension = file_name.rsplit_once('.')?.1.to_ascii_lowercase();
     if !valid_extension(&extension) { return None; }
     let root = plugins_dir(data_dir);
@@ -346,7 +470,12 @@ pub fn entry_route(
         if !gate(&manifest.id, &extension) { continue; }
         for rule in &manifest.contributes.preview {
             if rule.extensions.iter().any(|item| item == &extension) && valid_entry(&dir, &rule.entry) {
-                return Some((manifest.id, rule.entry.clone(), rule.max_bytes.unwrap_or(MAX_PREVIEW_BYTES)));
+                return Some(Route {
+                    plugin_id: manifest.id.clone(),
+                    entry: rule.entry.clone(),
+                    max_bytes: rule.max_bytes.unwrap_or(MAX_PREVIEW_BYTES),
+                    timeout_ms: manifest.limits.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
+                });
             }
         }
     }
@@ -459,9 +588,10 @@ mod tests {
         let (view, _) = install(&data, &source).unwrap();
         assert_eq!(view.timeout_ms, 15_000);
         assert_eq!(view.rules[0].max_bytes, 1_048_576);
-        let (_, entry, budget) = entry_route(&data, "a.pdf", |_, _| true).unwrap();
-        assert_eq!(entry, "preview.html");
-        assert_eq!(budget, 1_048_576);
+        let route = entry_route(&data, "a.pdf", |_, _| true).unwrap();
+        assert_eq!(route.entry, "preview.html");
+        assert_eq!(route.max_bytes, 1_048_576);
+        assert_eq!(route.timeout_ms, 15_000);
         let _ = fs::remove_dir_all(&data);
         let _ = fs::remove_dir_all(&source);
     }
@@ -477,10 +607,20 @@ mod tests {
         assert_eq!(served.content_type, "text/html; charset=utf-8");
         assert_eq!(served.body, b"<h1>hi</h1>".to_vec());
 
+        // `convertFileSrc` encodes the separators too, so the real request shape
+        // is one encoded segment. That form has to resolve to the same file.
+        let encoded = serve(&data, "/demo.preview%2Fpreview.html").unwrap();
+        assert_eq!(encoded.body, b"<h1>hi</h1>".to_vec());
+        let spaced = serve(&data, "%2Fdemo.preview%2Fpreview%2Ehtml").unwrap();
+        assert_eq!(spaced.content_type, "text/html; charset=utf-8");
+
         // Traversal, absolute paths, encodings and unknown plugins are all refused.
         for path in [
             "/demo.preview/../plugin.json",
-            "/demo.preview/..%2fplugin.json",
+            "/demo.preview/..%2Fplugin.json",
+            "/demo.preview%2F..%2Fplugin.json",
+            "/demo.preview%252Fpreview.html",
+            "/demo.preview/preview.html%00",
             "/../plugin.json",
             "/demo.preview/",
             "/demo.preview",
@@ -492,5 +632,47 @@ mod tests {
         assert_eq!(PLUGIN_CSP.contains("connect-src 'none'"), true);
         let _ = fs::remove_dir_all(&data);
         let _ = fs::remove_dir_all(&source);
+    }
+
+    #[test]
+    fn installs_from_a_zip_archive_and_cleans_its_staging() {
+        use std::io::Write;
+
+        let data = temp_dir("zip-data");
+        let work = temp_dir("zip-src");
+        write_plugin(&work.join("office-preview"), "demo.preview", "<h1>zip</h1>");
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let archive = work.join("office-preview.zip");
+        {
+            let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+            writer.add_directory("office-preview", options).unwrap();
+            for name in ["plugin.json", "preview.html"] {
+                writer.start_file(format!("office-preview/{name}"), options).unwrap();
+                writer.write_all(&fs::read(work.join("office-preview").join(name)).unwrap()).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+
+        // The archive wraps everything in one folder, as an exported release does.
+        let (view, dir) = install(&data, &archive).unwrap();
+        assert_eq!(view.id, "demo.preview");
+        assert!(dir.join("preview.html").is_file());
+        assert!(!data.join("plugin-staging").exists(), "staging must not survive an install");
+
+        // An entry that would escape the folder is refused, nothing is written.
+        let bad = work.join("bad.zip");
+        {
+            let mut writer = zip::ZipWriter::new(fs::File::create(&bad).unwrap());
+            writer.start_file("../escape.html", zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(b"x").unwrap();
+            writer.finish().unwrap();
+        }
+        assert!(install(&data, &bad).is_err());
+        assert!(!work.join("escape.html").exists());
+        assert!(!data.join("plugin-staging").exists());
+
+        let _ = fs::remove_dir_all(&data);
+        let _ = fs::remove_dir_all(&work);
     }
 }
