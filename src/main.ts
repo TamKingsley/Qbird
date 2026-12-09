@@ -16,6 +16,7 @@ import { ShakeCapsule } from './shake_ui';
 import { groupedMessage, messageAvatar, invalidatePeerAvatar } from './message_avatar';
 import { appendRecallNotice } from './recall_notice';
 import { fetchReleases, formatReleaseDate, initialUpdateState, isNewer, latestRelease, loadCachedReleases, releaseSummary, saveCachedReleases, type ReleaseInfo, type UpdateState } from './update_check';
+import { isVersionTarget, VersionTapCounter } from './version_easter';
 import { composerTools, toolIcon } from './ui_icons';
 import { caretTextBefore, editorText } from './mixed_content';
 import { showClosePrompt } from './close_prompt';
@@ -6013,9 +6014,51 @@ app.addEventListener("change", (event) => {
   }
   if (!(target instanceof HTMLSelectElement)) return;
 });
+const versionTaps = new VersionTapCounter();
+function showVersionInfo(): void {
+  document.querySelector(".ver-dialog-backdrop")?.remove();
+  const backdrop = document.createElement("div");
+  backdrop.className = "close-dialog-backdrop ver-dialog-backdrop";
+  backdrop.innerHTML = `<div class="close-dialog ver-dialog" role="dialog" aria-modal="true" aria-label="${t("ver.title")}">
+    <button class="ver-close" data-action="version-info-close" aria-label="${t("关闭")}">×</button>
+    <span class="eyebrow">${t("ver.eyebrow")}</span><h2>${t("ver.title")}</h2>
+    <div class="ver-grid">
+      <span>${t("ver.version")}</span><strong>${appVersion} · ${t("about.stageValue")}</strong>
+      <span>${t("ver.author")}</span><strong>Tam Kingsley</strong>
+      <span>${t("ver.contributors")}</span><strong>MuseWork · ${t("ver.lingxi")}</strong>
+      <span>${t("ver.license")}</span><strong>Apache License 2.0</strong>
+      <span>${t("ver.stack")}</span><strong>Tauri 2 · Rust · TypeScript</strong>
+      <span>${t("ver.source")}</span><a class="ver-link" href="https://github.com/TamKingsley/Qbird" target="_blank" rel="noreferrer">github.com/TamKingsley/Qbird ↗</a>
+    </div>
+    <div class="close-dialog-actions"><button class="outline" data-action="version-info-close">${t("关闭")}</button></div>
+  </div>`;
+  // The dialog lives on document.body, outside #app, so bind handlers on the
+  // backdrop itself — events never bubble through the app click/key handlers.
+  const close = (): void => {
+    document.removeEventListener("keydown", onKeydown);
+    backdrop.remove();
+    versionTaps.reset();
+  };
+  const onKeydown = (event: KeyboardEvent): void => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  };
+  backdrop.querySelectorAll<HTMLButtonElement>("[data-action='version-info-close']").forEach((button) => {
+    button.addEventListener("click", close);
+  });
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) close();
+  });
+  document.addEventListener("keydown", onKeydown);
+  document.body.append(backdrop);
+}
+
 app.addEventListener("click", (event) => {
   const target = event.target;
   if (!(target instanceof Element)) return;
+  if (isVersionTarget(target) && versionTaps.tap(Date.now())) showVersionInfo();
   const action = target.closest<HTMLButtonElement>("button[data-action]");
   if (action?.dataset.action === "open-group" && action.dataset.group) {
     const groupId = action.dataset.group,
