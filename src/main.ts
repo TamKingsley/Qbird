@@ -6032,6 +6032,26 @@ function showVersionInfo(): void {
     </div>
     <div class="close-dialog-actions"><button class="outline" data-action="version-info-close">${t("关闭")}</button></div>
   </div>`;
+  // The dialog lives on document.body, outside #app, so bind handlers on the
+  // backdrop itself — events never bubble through the app click/key handlers.
+  const close = (): void => {
+    document.removeEventListener("keydown", onKeydown);
+    backdrop.remove();
+    versionTaps.reset();
+  };
+  const onKeydown = (event: KeyboardEvent): void => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  };
+  backdrop.querySelectorAll<HTMLButtonElement>("[data-action='version-info-close']").forEach((button) => {
+    button.addEventListener("click", close);
+  });
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) close();
+  });
+  document.addEventListener("keydown", onKeydown);
   document.body.append(backdrop);
 }
 
@@ -6039,11 +6059,6 @@ app.addEventListener("click", (event) => {
   const target = event.target;
   if (!(target instanceof Element)) return;
   if (isVersionTarget(target) && versionTaps.tap(Date.now())) showVersionInfo();
-  if (target.closest('[data-action="version-info-close"]')) {
-    document.querySelector(".ver-dialog-backdrop")?.remove();
-    versionTaps.reset();
-    return;
-  }
   const action = target.closest<HTMLButtonElement>("button[data-action]");
   if (action?.dataset.action === "open-group" && action.dataset.group) {
     const groupId = action.dataset.group,

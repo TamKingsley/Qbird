@@ -33,6 +33,27 @@ test("About page wires the tap counter and the version dialog", () => {
   assert.ok(main.includes("Tam Kingsley"));
 });
 
+test("version dialog closes via buttons, backdrop, and Escape", () => {
+  // The dialog is appended to document.body (outside #app), so its handlers
+  // must be bound on the backdrop/document instead of the app event delegation.
+  assert.ok(
+    main.includes(
+      "backdrop.querySelectorAll<HTMLButtonElement>(\"[data-action='version-info-close']\")",
+    ),
+    "close buttons must be bound directly on the backdrop",
+  );
+  assert.match(main, /button\.addEventListener\("click", close\)/);
+  assert.match(main, /backdrop\.addEventListener\("click",[\s\S]*?event\.target === backdrop/);
+  assert.match(main, /document\.addEventListener\("keydown", onKeydown\)/);
+  assert.match(main, /event\.key === "Escape"/);
+  assert.match(main, /document\.removeEventListener\("keydown", onKeydown\)/);
+  // The old app-delegated close branch (which never received these events) is gone.
+  assert.ok(
+    !main.includes("if (target.closest('[data-action=\"version-info-close\"]'))"),
+    "stale app-delegated close handler must be removed",
+  );
+});
+
 test("version info copy exists in all three languages", () => {
   const keys = [
     "ver.eyebrow",
