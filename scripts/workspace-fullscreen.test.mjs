@@ -38,6 +38,19 @@ test("full window is a view state, not a system fullscreen call", () => {
   assert.doesNotMatch(workspace, /requestFullscreen|setFullscreen|set_fullscreen/);
 });
 
+test("opening a file preview leaves full window so the chat stays visible", () => {
+  const open = workspace.slice(
+    workspace.indexOf("  open(source: WorkspaceSource): void {"),
+    workspace.indexOf("  openUrl(raw: string): void {"),
+  );
+  assert.match(
+    open,
+    /if \(this\.fullscreen && source\.kind !== "web"\) this\.toggleFullscreen\(\)/,
+    "file previews drop the fill-window state on open",
+  );
+  assert.doesNotMatch(open, /setFullscreen\(true\)/, "open never enters full window");
+});
+
 test("head actions are icon buttons with accessible labels", () => {
   for (const ws of ["split", "fullscreen", "close-all"]) {
     assert.match(
@@ -63,6 +76,81 @@ test("full-window copy exists in all three languages", () => {
     const line = i18n.slice(at, i18n.indexOf("\n", at));
     assert.equal((line.match(/zh:|tw:|en:/g) ?? []).length, 3, `${key} has zh/tw/en`);
   }
+});
+
+test("sidebar and chat keep a minimum width while the workspace is open", () => {
+  assert.match(
+    css,
+    /\.shell\s*\{[^}]*grid-template-columns:\s*70px 250px minmax\(360px, 1fr\)/s,
+    "chat column cannot collapse below 360px",
+  );
+  assert.match(
+    css,
+    /@media \(max-width: 850px\)\s*\{[^}]*grid-template-columns:\s*64px 190px minmax\(300px, 1fr\)/s,
+    "narrow layout still reserves a chat column",
+  );
+  assert.match(
+    css,
+    /body\.ws-open \.shell\s*\{[^}]*padding-right:/s,
+    "workspace reserves its own space",
+  );
+});
+
+test("the divider stops when the chat reaches its CSS minimum width", () => {
+  const number = (name) => Number(workspace.match(new RegExp(`const ${name} = ([\\d.]+);`))?.[1]);
+  const columns = css.match(
+    /\.shell\s*\{[^}]*grid-template-columns:\s*(\d+)px (\d+)px minmax\((\d+)px, 1fr\)/s,
+  );
+  assert.ok(columns, "shell columns are readable from CSS");
+  assert.equal(number("RAIL_WIDTH"), Number(columns[1]), "rail width matches CSS");
+  assert.equal(number("CONVERSATION_WIDTH"), Number(columns[2]), "list width matches CSS");
+  assert.equal(number("CHAT_MIN_WIDTH"), Number(columns[3]), "chat minimum matches CSS");
+
+  const narrow = css.match(
+    /@media \(max-width: (\d+)px\)\s*\{[^}]*grid-template-columns:\s*(\d+)px (\d+)px minmax\((\d+)px, 1fr\)/s,
+  );
+  assert.ok(narrow, "narrow shell columns are readable from CSS");
+  assert.equal(number("NARROW_BREAKPOINT"), Number(narrow[1]), "breakpoint matches CSS");
+  assert.equal(number("NARROW_RAIL_WIDTH"), Number(narrow[2]), "narrow rail matches CSS");
+  assert.equal(number("NARROW_CONVERSATION_WIDTH"), Number(narrow[3]), "narrow list matches CSS");
+  assert.equal(
+    number("NARROW_CHAT_MIN_WIDTH"),
+    Number(narrow[4]),
+    "narrow chat minimum matches CSS",
+  );
+
+  assert.match(
+    workspace,
+    /this\.width = this\.clampWidth\(state\.width \|\| DEFAULT_WIDTH\)/,
+    "restored widths are clamped too",
+  );
+  assert.match(
+    workspace,
+    /this\.width = this\.clampWidth\(startWidth \+ \(startX - moveEvent\.clientX\)\)/,
+    "dragging uses the clamp",
+  );
+  const helpers = workspace.slice(
+    workspace.indexOf("  private maxWidth()"),
+    workspace.indexOf("  private startResize("),
+  );
+  assert.match(helpers, /window\.innerWidth \* MAX_WIDTH_RATIO/, "70% cap remains");
+  assert.match(helpers, /window\.innerWidth - reserved/, "chat and rail widths are reserved");
+  assert.match(helpers, /Math\.min\(this\.maxWidth\(\), Math\.max\(MIN_WIDTH, width\)\)/);
+});
+
+test("shrinking the window re-clamps an already-open workspace", () => {
+  assert.match(
+    workspace,
+    /window\.addEventListener\("resize", \(\) => this\.onWindowResize\(\)\)/,
+    "window resize re-clamps the panel",
+  );
+  const handler = workspace.slice(
+    workspace.indexOf("  private onWindowResize()"),
+    workspace.indexOf("  private startResize("),
+  );
+  assert.match(handler, /this\.width = clamped/, "width is updated");
+  assert.match(handler, /this\.applyLayout\(\)/, "layout is reapplied");
+  assert.match(handler, /this\.scheduleSave\(\)/, "new width is persisted");
 });
 
 test("the full-window panel and icon buttons are styled", () => {

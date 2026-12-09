@@ -32,7 +32,8 @@ button:focus-visible {
 .shell {
   position: relative;
   display: grid;
-  grid-template-columns: 70px 250px minmax(0, 1fr);
+  /* Keep the rail, conversation list and chat readable when the right workspace is open. */
+  grid-template-columns: 70px 250px minmax(360px, 1fr);
   height: 100vh;
   min-height: 480px;
   background: var(--surface);
@@ -305,7 +306,7 @@ button:focus-visible {
 }
 @media (max-width: 850px) {
   .shell {
-    grid-template-columns: 64px 190px minmax(0, 1fr);
+    grid-template-columns: 64px 190px minmax(300px, 1fr);
   }
   .team {
     padding-left: 12px;

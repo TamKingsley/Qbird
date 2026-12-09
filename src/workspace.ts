@@ -62,6 +62,16 @@ type PersistedState = {
 const MAX_TABS = 12;
 const DEFAULT_WIDTH = 420;
 const MIN_WIDTH = 320;
+const MAX_WIDTH_RATIO = 0.7;
+// Keep these in sync with .shell in style.css: the panel may never squeeze the
+// rail, conversation list or chat unless it is in full-window mode.
+const RAIL_WIDTH = 70;
+const CONVERSATION_WIDTH = 250;
+const CHAT_MIN_WIDTH = 360;
+const NARROW_BREAKPOINT = 850;
+const NARROW_RAIL_WIDTH = 64;
+const NARROW_CONVERSATION_WIDTH = 190;
+const NARROW_CHAT_MIN_WIDTH = 300;
 const MAX_STATE_BYTES = 64 * 1024;
 const WEB_LOAD_TIMEOUT = 6000;
 
@@ -111,6 +121,9 @@ class Workspace {
 
   open(source: WorkspaceSource): void {
     this.ensure();
+    // A file preview must keep the sidebar and conversation in view. Dropping the
+    // explicit fill-window state here also covers reopening an existing tab.
+    if (this.fullscreen && source.kind !== "web") this.toggleFullscreen();
     const existing = this.findTab(keyOf(source));
     if (existing) {
       this.activate(existing);
@@ -186,10 +199,7 @@ class Workspace {
   private applyState(state: PersistedState | null): void {
     if (!state) return;
     this.ensure();
-    this.width = Math.min(
-      window.innerWidth * 0.7,
-      Math.max(MIN_WIDTH, state.width || DEFAULT_WIDTH),
-    );
+    this.width = this.clampWidth(state.width || DEFAULT_WIDTH);
     this.split = state.split;
     for (const group of ["a", "b"] as const) {
       for (const entry of state.groups[group].tabs) {
@@ -258,6 +268,7 @@ class Workspace {
     root
       .querySelector<HTMLElement>('[data-ws="resizer"]')
       ?.addEventListener("pointerdown", (event) => this.startResize(event));
+    window.addEventListener("resize", () => this.onWindowResize());
     if (!this.keyBound) {
       this.keyBound = true;
       window.addEventListener("keydown", (event) => {
@@ -846,6 +857,28 @@ class Workspace {
     void openExternalUrl(url);
   }
 
+  /// The panel can only grow until the chat still has its CSS minimum width.
+  /// Full-window is the single exception: there the panel covers the chat on purpose.
+  private maxWidth(): number {
+    const narrow = window.innerWidth <= NARROW_BREAKPOINT;
+    const reserved = narrow
+      ? NARROW_RAIL_WIDTH + NARROW_CONVERSATION_WIDTH + NARROW_CHAT_MIN_WIDTH
+      : RAIL_WIDTH + CONVERSATION_WIDTH + CHAT_MIN_WIDTH;
+    return Math.max(0, Math.min(window.innerWidth * MAX_WIDTH_RATIO, window.innerWidth - reserved));
+  }
+
+  private clampWidth(width: number): number {
+    return Math.min(this.maxWidth(), Math.max(MIN_WIDTH, width));
+  }
+
+  private onWindowResize(): void {
+    const clamped = this.clampWidth(this.width);
+    if (clamped === this.width) return;
+    this.width = clamped;
+    this.applyLayout();
+    this.scheduleSave();
+  }
+
   private startResize(event: PointerEvent): void {
     // The divider is off-screen in full-window view; resizing it makes no sense.
     if (this.fullscreen) return;
@@ -854,10 +887,7 @@ class Workspace {
     const startWidth = this.width;
     document.body.classList.add("ws-resizing");
     const move = (moveEvent: PointerEvent) => {
-      this.width = Math.min(
-        window.innerWidth * 0.7,
-        Math.max(MIN_WIDTH, startWidth + (startX - moveEvent.clientX)),
-      );
+      this.width = this.clampWidth(startWidth + (startX - moveEvent.clientX));
       this.applyLayout();
     };
     const stop = () => {
