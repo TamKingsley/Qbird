@@ -264,7 +264,7 @@ export function pluginSettingsHtml(model: PluginPageModel, tr: Translate): strin
     ${model.notice ? `<p class="plg-notice" role="status">${escape(model.notice)}</p>` : ""}
     ${body}
     ${safety}
-    <div class="plg-actions">${model.safety ? `<button class="outline" data-action="install-safety-cancel">${escape(tr("plg.safetyCancel"))}</button><button data-action="install-safety-continue">${escape(tr("plg.safetyContinue"))}</button>` : `<button class="outline" data-action="install-plugin">${escape(tr("plg.install"))}</button><button class="outline" data-action="install-plugin-zip">${escape(tr("plg.installZip"))}</button>`}</div>
+    <div class="plg-actions">${model.safety ? `<button class="outline" data-action="install-safety-cancel">${escape(tr("plg.safetyCancel"))}</button><button class="primary" data-action="install-safety-continue">${escape(tr("plg.safetyContinue"))}</button>` : `<button class="outline" data-action="install-plugin">${escape(tr("plg.install"))}</button><button class="outline" data-action="install-plugin-zip">${escape(tr("plg.installZip"))}</button>`}</div>
     <small class="plg-foot">${escape(tr("plg.footHint"))}</small>
   </div>`;
 }

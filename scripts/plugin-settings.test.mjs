@@ -118,6 +118,9 @@ test("installing asks for a source check before opening the picker", () => {
   assert.match(armed, /plg\.safetyReads/);
   assert.match(armed, /data-action="install-safety-continue"/);
   assert.match(armed, /data-action="install-safety-cancel"/);
+  // A bare <button> falls back to the user agent's chrome: square corners, a
+  // system-coloured border and the OS font, none of which follow the palette.
+  assert.match(armed, /<button class="primary" data-action="install-safety-continue">/);
   assert.ok(
     !armed.includes('data-action="install-plugin"'),
     "the install button must not stay clickable while the warning is up",
