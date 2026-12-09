@@ -6,6 +6,7 @@
 /// so it never covers the conversation title.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { t } from "./i18n";
+import { acceptIntoChosenFolder } from "./file_accept_path";
 
 export type PendingOffer = {
   message_id: string;
@@ -231,13 +232,17 @@ export class PendingBanner {
       );
       return;
     }
-    if (action === "accept" || action === "reject") {
+    if (action === "accept") {
+      // Same flow as the chat card: ask where to save before resolving.
+      const result = await acceptIntoChosenFolder(id, t("选择该文件的保存位置"));
+      if (!result.accepted && !result.error) return;
+      this.dismissed.add(id);
+      await this.refresh();
+      return;
+    }
+    if (action === "reject") {
       try {
-        await invoke("v1_resolve_file_offer", {
-          id,
-          accept: action === "accept",
-          dir: null,
-        });
+        await invoke("v1_resolve_file_offer", { id, accept: false, dir: null });
       } catch {
         // The offer may already be gone; the next refresh reconciles the list.
       }

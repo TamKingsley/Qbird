@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { acceptIntoChosenFolder } from "./file_accept_path";
 import { composerTools } from "./ui_icons";
 import { showImage } from "./image_viewer";
 import { base64ToBytes, pluginUrl } from "./plugin_view";
@@ -1611,6 +1612,25 @@ export class DirectChat {
     } catch (error) {
       this.status("#direct-error", trError(error, t("无法更新文件确认状态")));
     }
+  }
+
+  /// Ask where to save this file, then accept it into that folder.
+  /// Cancelling the picker leaves the offer pending for the next attempt.
+  async acceptOfferWithPath(id: string): Promise<void> {
+    if (!isTauri() || !id) return;
+    const result = await acceptIntoChosenFolder(id, t("选择该文件的保存位置"));
+    if (!result.accepted && !result.error) return;
+    if (result.error) {
+      this.status("#direct-error", result.error);
+      return;
+    }
+    this.offers = this.offers.filter((offer) => offer.message_id !== id);
+    this.paintOffers();
+    document.dispatchEvent(new CustomEvent("qbird:offer-resolved", { detail: id }));
+    this.status(
+      "#direct-file-status",
+      `${t("已接受")}${t("，将保存到你选择的文件夹")}${t("，等待对方重新发送")}`,
+    );
   }
 
   /// Ask for a folder and accept this one file into it.
