@@ -15,6 +15,7 @@ import { confirmGroupExit, groupExitCommand } from './group_exit';
 import { ShakeCapsule } from './shake_ui';
 import { groupedMessage, messageAvatar, invalidatePeerAvatar } from './message_avatar';
 import { appendRecallNotice } from './recall_notice';
+import { fetchReleases, formatReleaseDate, initialUpdateState, isNewer, latestRelease, loadCachedReleases, releaseSummary, saveCachedReleases, type ReleaseInfo, type UpdateState } from './update_check';
 import { composerTools, toolIcon } from './ui_icons';
 import { caretTextBefore, editorText } from './mixed_content';
 import { showClosePrompt } from './close_prompt';
@@ -1944,6 +1945,61 @@ async function saveComposer(): Promise<void> {
 
 type SettingsTab = "general" | "privacy" | "backup" | "workspace" | "plugins" | "experimental" | "debug";
 let settingsTab: SettingsTab = "general";
+let updateState: UpdateState = loadCachedReleases();
+let updateDialog: ReleaseInfo | null = null;
+
+function aboutView(): string {
+  const latest = latestRelease(updateState.releases);
+  const newest = latest ? isNewer(latest.tag, appVersion) : false;
+  const badge = updateState.loading
+    ? `<span class="upd-badge checking">${t("about.updateChecking")}</span>`
+    : updateState.error
+      ? `<span class="upd-badge failed">${t("about.updateFailed")}</span>`
+      : !latest
+        ? `<span class="upd-badge muted">${t("about.update")}</span>`
+        : newest
+          ? `<span class="upd-badge found">${t("about.updateFound")}</span>`
+          : `<span class="upd-badge current">${t("about.updateLatest")}</span>`;
+  const detail = latest
+    ? `<div class="upd-latest"><div class="upd-latest-head"><strong>${escapeText(latest.tag)}</strong><small>${t("about.updatePublished")} ${formatReleaseDate(latest.published_at)}</small></div><p>${escapeText(releaseSummary(latest.body) || t("about.updateNone"))}</p><button class="outline" data-action="update-detail">${t("about.updateView")}</button></div>`
+    : `<p class="upd-empty">${escapeText(updateState.error || t("about.updateChecking"))}</p>`;
+  return `<section class="card about"><span class="eyebrow">${t("about.eyebrow")}</span><h2>${t("page.about.heading")}</h2><p>${t("about.tagline")}</p><dl><div><dt>${t("about.stage")}</dt><dd>${t("about.stageValue")} ${appVersion}</dd></div><div><dt>${t("about.license")}</dt><dd>Apache License 2.0</dd></div><div><dt>${t("about.platform")}</dt><dd>${t("about.platformValue")}</dd></div></dl>
+    <div class="upd-panel"><div class="upd-head"><strong>${t("about.update")}</strong>${badge}</div>${detail}<div class="upd-foot"><button class="outline" data-action="update-check">${t("about.updateRetry")}</button><small>${t("about.updateHint")}</small></div></div>
+    </section>${updateDialog ? updateDialogHtml(updateDialog, newest) : ''}`;
+}
+
+function updateDialogHtml(release: ReleaseInfo, newest: boolean): string {
+  const notes = release.body.trim() || t("about.updateNone");
+  return `<div class="close-dialog-backdrop"><div class="close-dialog upd-dialog" role="dialog" aria-modal="true" aria-label="${t("about.updateDetail")}">
+    <button class="upd-close" data-action="update-close" aria-label="${t("关闭")}">×</button>
+    <span class="eyebrow">${t("about.updateDetail")}</span>
+    <h2>${escapeText(release.tag)}</h2>
+    <p class="upd-dialog-state ${newest ? "ok" : "old"}">${newest ? t("about.updateFound") : t("about.updateLatest")} · ${t("about.updateCurrent")} ${appVersion}</p>
+    <p class="upd-dialog-date">${t("about.updatePublished")} ${formatReleaseDate(release.published_at)}</p>
+    <div class="upd-notes-title">${t("about.updateNotes")}</div>
+    <div class="upd-notes">${escapeText(notes)}</div>
+    <div class="close-dialog-actions"><button class="outline" data-action="update-close">${t("关闭")}</button><a class="upd-link" href="${escapeText(release.html_url)}" target="_blank" rel="noreferrer">${t("about.updateOpen")} ↗</a></div>
+  </div></div>`;
+}
+
+let updateBusy = false;
+async function refreshUpdates(force = false): Promise<void> {
+  if (updateBusy) return;
+  if (!force && updateState.releases.length) return;
+  updateBusy = true;
+  updateState = { ...updateState, loading: true, error: null };
+  if (page === "about") render();
+  try {
+    const releases = await fetchReleases();
+    updateState = { loading: false, error: null, releases, checkedAt: saveCachedReleases(releases) };
+  } catch (error) {
+    updateState = { loading: false, error: trError(error, t("about.updateFailed")), releases: updateState.releases, checkedAt: updateState.checkedAt };
+  } finally {
+    updateBusy = false;
+    if (page === "about") render();
+  }
+}
+
 const SETTINGS_TABS: { id: SettingsTab; label: () => string }[] = [
   { id: "general", label: () => t("tab.general") },
   { id: "privacy", label: () => t("tab.privacy") },
@@ -5180,7 +5236,7 @@ function render(): void {
         <div class="side-foot"><span class="dot"></span>${t("side.localDesktop")}</div>
       </aside>
       <main class="workspace${page === "settings" || page === "about" ? " workspace-doc" : ""}">
-        ${page === "messages" && groupChat.groupId ? groupChat.view() : page === "messages" && direct.peer ? direct.view() : page === "messages" && selfOpen ? selfChatView() : page === "discover" ? discoveryView() : page === "settings" ? settingsView() : page === "profile" ? profileView() : page === "contacts" ? contactsPageView() : page === "about" ? `<section class="card about"><span class="eyebrow">${t("about.eyebrow")}</span><h2>${t("page.about.heading")}</h2><p>${t("about.tagline")}</p><dl><div><dt>${t("about.stage")}</dt><dd>${t("about.stageValue")} ${appVersion}</dd></div><div><dt>${t("about.license")}</dt><dd>Apache License 2.0</dd></div><div><dt>${t("about.platform")}</dt><dd>${t("about.platformValue")}</dd></div></dl></section>` : `<section class="empty"><div class="empty-mark">${icon("spark")}</div><h2>${current.heading()}</h2><p>${current.copy()}</p></section>`}
+        ${page === "messages" && groupChat.groupId ? groupChat.view() : page === "messages" && direct.peer ? direct.view() : page === "messages" && selfOpen ? selfChatView() : page === "discover" ? discoveryView() : page === "settings" ? settingsView() : page === "profile" ? profileView() : page === "contacts" ? contactsPageView() : page === "about" ? aboutView() : `<section class="empty"><div class="empty-mark">${icon("spark")}</div><h2>${current.heading()}</h2><p>${current.copy()}</p></section>`}
       </main>
     </div>`);
   if (page === "contacts") watchContactsScroll();
@@ -6065,6 +6121,13 @@ app.addEventListener("click", (event) => {
     });
     return;
   }
+  if (action?.dataset.action === 'update-check') { void refreshUpdates(true); return; }
+  if (action?.dataset.action === 'update-detail') {
+    updateDialog = latestRelease(updateState.releases);
+    if (updateDialog) render();
+    return;
+  }
+  if (action?.dataset.action === 'update-close') { updateDialog = null; render(); return; }
   if (action?.dataset.action === 'direct-unstage') { direct.unstage(Number(action.dataset.index ?? '-1')); return; }
   if (action?.dataset.action === 'accept-contact' && action.dataset.peer) { void acceptContact(action.dataset.peer); return; }
   if (action?.dataset.action === 'decline-contact' && action.dataset.peer) { void declineContact(action.dataset.peer); return; }
@@ -6418,6 +6481,7 @@ app.addEventListener("click", (event) => {
         if (page === "settings" && !lockState.locked) render();
       });
     }
+    if (page === "about") void refreshUpdates();
     if (page === "contacts") void refreshContacts();
   }
 });
