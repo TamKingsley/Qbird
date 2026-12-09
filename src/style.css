@@ -4102,12 +4102,29 @@ body.ws-dragging {
   margin-left: 8px;
 }
 
-/* Withdrawn messages keep their place but never show content again. */
-.message-bubble.recalled {
+/* Withdrawn messages keep their place but never show content again. They are
+   timeline events, not chat bubbles: centered, avatar-free and visually quiet. */
+.message-row.recall-notice-row,
+.message-row.incoming.recall-notice-row {
+  justify-content: center;
+}
+.recall-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: var(--surface-sunken);
   color: var(--text-3);
-  font-style: italic;
-  background: transparent;
-  border: 1px dashed var(--line-input);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  text-align: center;
+}
+.recall-notice::before {
+  content: "↩";
+  font-size: 13px;
+  line-height: 1;
 }
 .request-row {
   align-items: center;

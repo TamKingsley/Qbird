@@ -12,6 +12,7 @@ import { t, trError } from "./i18n";
 import { formatStamp } from "./chat_prefs";
 import { loadUntilFound } from "./search_navigation";
 import { groupedMessage, messageAvatar } from "./message_avatar";
+import { appendRecallNotice } from "./recall_notice";
 import { ChatInfoPanel } from "./chat_info";
 import { readUiPref, writeUiPref } from "./chat_prefs";
 import { VoicePanel } from "./voice_panel";
@@ -1661,24 +1662,23 @@ export class DirectChat {
         circle.setAttribute("aria-hidden", "true");
         row.append(circle);
       }
+      if (message.recalled_at) {
+        appendRecallNotice(
+          row,
+          incoming
+            ? `${this.name || t("对方")}${t("撤回了一条消息")}`
+            : t("你撤回了一条消息"),
+        );
+        list.append(row);
+        previous = message;
+        continue;
+      }
       const column = document.createElement("div");
       column.className = "message-column";
       const avatar = messageAvatar(
         incoming ? message.sender : "self",
         incoming ? this.name : t("我"),
       );
-      if (message.recalled_at) {
-        const note = document.createElement("div");
-        note.className = "message-bubble recalled";
-        note.textContent = incoming
-          ? `${this.name || t("对方")}${t("撤回了一条消息")}`
-          : t("你撤回了一条消息");
-        column.append(note);
-        row.append(avatar, column);
-        list.append(row);
-        previous = message;
-        continue;
-      }
       const batch = this.batches.get(message.id);
       if (batch) {
         // Only the first child paints the shared bubble; the rest are skipped.
