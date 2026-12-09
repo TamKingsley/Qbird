@@ -2,14 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { validateVersions } from "./check-version.mjs";
 
-test("accepts patch increments in the 0.1.X series, including prereleases", () => {
-  for (const version of ["0.1.0", "0.1.1", "0.1.123", "0.1.1-beta"]) {
+test("accepts 0.x.y versions including the 0.2 milestone and prereleases", () => {
+  for (const version of ["0.1.0", "0.1.123", "0.2.0", "0.2.3", "0.2.0-beta"]) {
     assert.doesNotThrow(() => validateVersions(version, [version, version, version]));
   }
 });
 
-test("rejects a new minor, major, invalid patch, and inconsistent files", () => {
-  for (const version of ["0.2.0", "1.0.0", "0.1.01", "0.1.-1", "", null]) {
+test("rejects a major bump, invalid numbers, and inconsistent files", () => {
+  for (const version of ["1.0.0", "0.1.01", "0.1.-1", "", null]) {
     assert.throws(() => validateVersions(version, [version]));
   }
   assert.throws(() => validateVersions("0.1.1", ["0.1.1", "0.1.0", "0.1.1"]));

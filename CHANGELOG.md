@@ -8,6 +8,56 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
+A milestone release: a plugin system, voice messages, window shake, in-app update checks and a rebuilt chat workspace.
+
+一个重要版本：插件系统、语音消息、窗口震动、应用内更新检查，以及重构的聊天工作区。
+
+### Added / 新增
+
+- A plugin system: a versioned, fail-closed preview manifest (`docs/PLUGIN.schema.json`), a Plugins settings page with a visible ready / error / timeout handshake, host palette inheritance for previews, safe replacement of an installed plugin, and clear notices when two plugins claim the same format.
+- 插件系统：版本化、失败即拒绝的预览清单（`docs/PLUGIN.schema.json`）、带 ready / 错误 / 超时状态可视化的插件设置页、预览继承宿主配色、安全覆盖已安装插件，以及两个插件争用同一格式时的明确提示。
+- Voice messages in direct chats: a three-stage recorder (record / review / device diagnostics) with a live waveform, a seekable player, and dedicated recall and multi-select actions. Voice rides the existing file-attachment channel, so no database migration or protocol change is needed and older clients still receive it.
+- 单聊语音消息：三段式录音（录音 / 试听 / 设备诊断）带实时波形、可拖动进度的播放器，以及独立的撤回与多选操作。语音走既有文件附件通道，无需数据库迁移或协议变更，旧客户端也能正常接收。
+- A window-shake button in direct chats, with a receive toggle (on by default), per-contact rate limiting, and a transient "sent you a shake" capsule with a one-tap opt-out.
+- 单聊窗口震动按钮，可全局开关接收（默认开启）、按联系人限频，并显示「向你发送了震动」的临时胶囊，一键即可关闭接收。
+- In-app update checks on the About page: a status badge, a details dialog that compares the latest GitHub release with the running version, release notes and a download link. Network access happens only when "Check for updates" is clicked, so offline and intranet environments make no automatic requests.
+- 关于页应用内更新检查：状态徽章、对比最新版本与当前版本的详情弹窗、更新日志和下载链接。仅当点击「检查更新」时才联网，离线与内网环境不会产生自动请求。
+- A version-info dialog: seven quick taps on the About page version number reveal the author, contributors, license, tech stack and source URL.
+- 版本信息彩蛋：在关于页连点版本号七次，弹出作者、协助开发、许可证、技术栈与开源地址。
+
+### Changed / 变更
+
+- Settings and About pages now anchor to the top with a wider card (up to 880px) that fills the pane without nested scrolling; chat pages keep their centred layout.
+- 设置与关于页改为顶部对齐、卡片加宽至 880px 并铺满面板、去掉嵌套滚动；聊天页仍保持原来的居中布局。
+- The workspace gained a fill-window toggle (Esc to exit), icon toolbar actions, a hover divider, and a minimum chat column so opening a file preview no longer hides the conversation.
+- 工作区新增铺满窗口开关（Esc 退出）、图标化工具栏、可悬浮的分隔条，并为聊天保留最小宽度，打开文件预览不再遮住会话。
+- Tab dragging uses pointer events instead of HTML5 drag on WebView2, with a "move to other pane" toolbar fallback.
+- WebView2 下的标签拖拽改用 Pointer Events 而非 HTML5 拖放，并提供「移到另一侧」的工具栏兜底操作。
+- File offers now expose three explicit actions — Accept (default folder), Save as… (choose folder) and Reject — with a consistent helper behind every save-as flow.
+- 文件请求统一为三个明确操作：接收（默认目录）、另存为…（选择目录）与拒绝，所有另存为流程共用同一套逻辑。
+
+### Fixed / 修复
+
+- Recalled messages render as centred system notices instead of chat bubbles, so the sender and recipient see the same thing and it is no longer ambiguous whether it is a real message.
+- 撤回消息改为居中系统提示而非聊天气泡，收发双方显示一致，不再被误认为正常聊天内容。
+- The version-info dialog could not be closed — its buttons and Escape key never received the events because the dialog lives outside the app root; handlers are now bound directly on the dialog.
+- 修复版本信息弹窗无法关闭的问题——弹窗位于应用根节点之外，按钮与 Esc 事件此前都收不到；现已把事件直接绑定在弹窗上。
+- The native WebView2 browser menu (Reload / Share) no longer leaks into the app on right-click, while text fields keep normal copy and paste.
+- 修复右键时 WebView2 原生浏览器菜单（重新加载 / 共享）泄漏进应用的问题，输入框仍保留正常的复制粘贴。
+- "Follow system" theme no longer pins the webview to a fixed native scheme; the titlebar re-syncs after the theme resolves.
+- 修复「跟随系统」主题把 WebView 固定到某个原生配色的问题，主题解析后会重新同步标题栏。
+- Theme colours now reach preview plugins, so a light palette no longer renders a dark app's plugin pane wrong.
+- 修复主题配色未传给预览插件的问题，亮色主题下不再把暗色应用的插件面板渲染错。
+- The chat records panel no longer forces the chat out of view when a file preview opens.
+- 修复打开文件预览时聊天记录面板把会话挤出视野的问题。
+
+### Internal / 内部
+
+- New static gates in `pnpm verify` for plugin manifests and sessions, voice bubbles, shake behaviour, recall notices, settings layout, release parsing and file-accept actions; all three CI workflows must be green before merge.
+- `pnpm verify` 新增插件清单与会话、语音气泡、震动、撤回提示、设置布局、Release 解析与文件接收动作的静态门禁；合并前三项 CI 必须全绿。
+
 ## [0.1.19] - 2026-12-06
 
 ### Added / 新增
