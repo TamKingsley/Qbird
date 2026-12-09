@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { composerTools } from "./ui_icons";
+import { composerTools, toolIcon } from "./ui_icons";
 import { showImage } from "./image_viewer";
 import { base64ToBytes, pluginUrl } from "./plugin_view";
 import { workspace, type LoadedTab } from "./workspace";
@@ -14,6 +14,8 @@ import { loadUntilFound } from "./search_navigation";
 import { groupedMessage, messageAvatar } from "./message_avatar";
 import { ChatInfoPanel } from "./chat_info";
 import { readUiPref, writeUiPref } from "./chat_prefs";
+import { VoiceRecorder, voiceSupported } from "./voice_recorder";
+import { disposeVoicePlayers, mountVoicePlayer, voiceDuration } from "./voice_bubble";
 import {
   DIRECT_INFO_PREF,
   parseInfoPanel,
@@ -100,6 +102,7 @@ export class DirectChat {
   private loading = false;
   private sending = false;
   private shaking = false;
+  private recorder: VoiceRecorder | null = null;
   private attaching = false;
   private generation = 0;
   private address = "";
@@ -193,7 +196,7 @@ export class DirectChat {
       <div class="chat-columns">
       <div class="chat-main">
       <div class="chat-history" id="direct-history" aria-label="${t("单聊记录")}"><button class="load-older" data-action="direct-older" hidden>${t("加载更早消息")}</button><div id="direct-messages"></div><div id="direct-offers" class="direct-offers" hidden></div></div>
-      <div class="chat-compose"><div class="reply-bar" id="direct-reply-bar" hidden><span id="direct-reply-text"></span><button class="outline" data-action="direct-cancel-reply">${t("取消引用")}</button></div><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><div id="direct-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></div>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"), true, true)}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
+      <div class="chat-compose"><div class="reply-bar" id="direct-reply-bar" hidden><span id="direct-reply-text"></span><button class="outline" data-action="direct-cancel-reply">${t("取消引用")}</button></div><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><div id="direct-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></div>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"), true, true, true)}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
       </div>
       <aside class="chat-side${this.infoOpen ? "" : " collapsed"}" id="direct-side" style="--side-width:${this.infoWidth}px" aria-label="${t("联系人信息")}">
         <div class="side-resizer" aria-hidden="true"></div>
@@ -487,6 +490,9 @@ export class DirectChat {
 
   clear(): void {
     this.forward.reset();
+    this.recorder?.cancel();
+    this.recorder = null;
+    disposeVoicePlayers();
     this.peer = "";
     this.generation++;
     this.offers = [];
@@ -719,6 +725,76 @@ export class DirectChat {
       this.shaking = false;
       if (button?.isConnected) button.disabled = false;
     }
+  }
+
+  /// One click starts recording, the next stops and sends. Esc cancels.
+  async toggleVoice(): Promise<void> {
+    if (!isTauri() || !this.peer) return;
+    if (this.recorder?.active) {
+      await this.recorder.stop();
+      return;
+    }
+    if (!voiceSupported()) {
+      this.status("#direct-error", t("voice.unsupported"));
+      return;
+    }
+    const button = this.root.querySelector<HTMLButtonElement>('button[data-action="direct-voice"]');
+    const peer = this.peer;
+    this.recorder = new VoiceRecorder({
+      tick: (seconds) => {
+        if (button?.isConnected) {
+          button.classList.add("is-recording");
+          button.textContent = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+          button.title = t("voice.stopHint");
+        }
+      },
+      ready: async (clip) => {
+        this.resetVoiceButton();
+        try {
+          const message = await invoke<DirectMessage>("v1_queue_voice", {
+            peer,
+            durationMs: clip.durationMs,
+            bytes: Array.from(clip.bytes),
+          });
+          if (!this.messages.some((item) => item.id === message.id)) {
+            this.messages.push(message);
+            this.messages.sort((a, b) => a.logical - b.logical);
+          }
+          this.paint("bottom");
+          this.onChangeConversations();
+        } catch (error) {
+          this.status("#direct-error", trError(error, t("voice.sendFailed")));
+        }
+      },
+      cancelled: (reason) => {
+        this.resetVoiceButton();
+        if (reason === "error") this.status("#direct-error", t("voice.micDenied"));
+        else if (reason === "empty") this.status("#direct-file-status", t("voice.tooShort"));
+      },
+    });
+    button?.classList.add("is-recording");
+    this.status("#direct-file-status", t("voice.recording"));
+    try {
+      await this.recorder.start();
+    } catch {
+      this.resetVoiceButton();
+    }
+  }
+
+  cancelVoice(): void {
+    if (!this.recorder?.active) return;
+    this.recorder.cancel();
+    this.resetVoiceButton();
+    this.status("#direct-file-status", t("voice.cancelled"));
+  }
+
+  private resetVoiceButton(): void {
+    const button = this.root.querySelector<HTMLButtonElement>('button[data-action="direct-voice"]');
+    if (!button?.isConnected) return;
+    button.classList.remove("is-recording");
+    button.innerHTML = toolIcon("mic");
+    button.setAttribute("aria-label", t("tool.voice"));
+    button.title = t("tool.voice");
   }
 
   /// Pick a local file with the system dialog; the backend keeps the path and reads the bytes.
@@ -1566,6 +1642,9 @@ export class DirectChat {
   }
 
   private paint(mode: "bottom" | "preserve" | "auto"): void {
+    // Any redraw replaces the DOM nodes hosting voice players; stop audio and
+    // revoke object URLs before they are detached.
+    disposeVoicePlayers();
     const history = this.root.querySelector<HTMLElement>("#direct-history");
     const list = this.root.querySelector<HTMLElement>("#direct-messages");
     const older = this.root.querySelector<HTMLButtonElement>('button[data-action="direct-older"]');
@@ -1691,6 +1770,21 @@ export class DirectChat {
           bubble.append(grid);
         }
         column.append(bubble);
+      } else if (message.kind === "file" && voiceDuration(message.file_name) !== null && !isForwardCard(message.id)) {
+        const durationMs = voiceDuration(message.file_name)!;
+        const bubble = document.createElement("div");
+        bubble.className = "message-bubble voice-bubble";
+        this.appendQuoteBlock(bubble, message);
+        const player = document.createElement("div");
+        player.className = "voice-player";
+        bubble.append(player);
+        column.append(bubble);
+        if (message.file_status === "completed") {
+          mountVoicePlayer(player, message.id, durationMs);
+        } else {
+          player.classList.add("voice-pending");
+          player.textContent = t("voice.waiting");
+        }
       } else if (message.kind === "file") {
         const bubble = document.createElement("div");
         bubble.className = "message-bubble file-bubble";

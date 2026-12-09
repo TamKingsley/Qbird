@@ -5173,3 +5173,22 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
 .shake-capsule{position:fixed;left:50%;top:22px;transform:translateX(-50%);z-index:97;display:flex;align-items:center;gap:12px;max-width:min(420px,90vw);padding:9px 14px;border:0.5px solid var(--line);border-radius:var(--r-lg);background:var(--surface-warm);box-shadow:0 10px 26px rgba(60,45,30,.18);font-size:12px;color:var(--text);white-space:nowrap}
 .shake-capsule span{overflow:hidden;text-overflow:ellipsis}
 .shake-capsule .linkish{flex:none;color:var(--accent)}
+
+/* Voice message: record button + inline seekable player. */
+.tool-btn.voice-btn.is-recording{min-width:52px;color:var(--danger);font-variant-numeric:tabular-nums;font-size:11px;font-weight:700;background:var(--danger-wash);border-color:var(--danger)}
+.tool-btn.voice-btn.is-recording svg{display:none}
+.voice-bubble{min-width:180px;max-width:min(340px,70%)}
+.voice-player{--voice-ratio:0;display:flex;align-items:center;gap:10px;min-width:0}
+.voice-play{flex:none;width:30px;height:30px;border:0.5px solid var(--line);border-radius:50%;background:var(--accent);color:var(--on-accent);font-size:12px;line-height:1;cursor:pointer;display:grid;place-items:center}
+.voice-play:hover{filter:brightness(1.06)}
+.voice-track{position:relative;flex:1;min-width:80px;height:32px;cursor:pointer;touch-action:none;user-select:none}
+.voice-track:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px;border-radius:var(--r-sm)}
+.voice-wave{position:absolute;inset:0;display:flex;align-items:center;gap:2px;overflow:hidden}
+.voice-wave i{flex:1;min-width:2px;border-radius:2px;background:var(--text-3);opacity:.45}
+.voice-progress{position:absolute;inset:0;width:calc(var(--voice-ratio) * 100%);background:linear-gradient(90deg,var(--accent-soft),var(--accent));opacity:.28;pointer-events:none}
+.voice-wave i{position:relative}
+.voice-knob{position:absolute;top:50%;left:calc(var(--voice-ratio) * 100%);width:8px;height:8px;border-radius:50%;background:var(--accent);transform:translate(-50%,-50%);pointer-events:none}
+.voice-time{flex:none;font-size:var(--fs-mini);color:var(--text-2);font-variant-numeric:tabular-nums;min-width:34px;text-align:right}
+.voice-player.voice-pending{color:var(--text-3);font-size:var(--fs-meta);padding:6px 0}
+.voice-player.voice-unavailable .voice-play{background:var(--surface-hover);color:var(--text-3);cursor:not-allowed}
+.voice-player.voice-unavailable .voice-track{opacity:.5}

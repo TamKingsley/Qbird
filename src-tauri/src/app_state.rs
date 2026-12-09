@@ -255,6 +255,70 @@ pub fn v1_file_progress(state: tauri::State<'_, AppState>, peer: String) -> Resu
         .map_err(|_| "无法读取文件传输状态".to_owned())
 }
 
+/// Queue a recorded voice clip. The frontend records a webm/opus blob and passes
+/// its bytes; we persist it under a reserved `voice-<ms>ms.webm` name so both
+/// sides recognize it, then reuse the ordinary direct-file queue and transfer.
+/// The source file lives in the app data dir and is kept until the transfer
+/// completes, matching how picked files are referenced in place.
+#[tauri::command]
+pub async fn v1_queue_voice(
+    state: tauri::State<'_, AppState>,
+    peer: String,
+    duration_ms: u64,
+    bytes: Vec<u8>,
+) -> Result<crate::storage::DirectMessage, String> {
+    use std::io::Write;
+
+    if duration_ms == 0 || duration_ms > crate::voice::MAX_VOICE_MS {
+        return Err("录音时长无效".to_owned());
+    }
+    if bytes.is_empty() || bytes.len() as u64 > crate::voice::MAX_VOICE_BYTES {
+        return Err("录音文件为空或超过 8 MiB".to_owned());
+    }
+    // Reject a mislabeled payload before it ever enters the transfer queue.
+    if !bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        return Err("录音格式无效（需要 WebM）".to_owned());
+    }
+    let store = Arc::clone(&state.store);
+    let sender = state.identity.fingerprint();
+    let data_dir = Arc::clone(&state.data_dir);
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = format!("voice-{}ms.webm", duration_ms);
+        let dir = data_dir.join("voice");
+        std::fs::create_dir_all(&dir).map_err(|_| "无法创建录音目录".to_owned())?;
+        // Unique per clip; the file name (not the folder) carries the marker.
+        let nonce = format!("{:016x}", std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).map_err(|_| "系统时间无效".to_owned())?
+            .as_nanos() as u64);
+        let source = dir.join(format!("{}-{}-{}", sender.chars().take(8).collect::<String>(), nonce, name));
+        {
+            let mut file = std::fs::File::create(&source).map_err(|_| "无法写入录音".to_owned())?;
+            file.write_all(&bytes).map_err(|_| "无法写入录音".to_owned())?;
+            file.sync_all().map_err(|_| "无法写入录音".to_owned())?;
+        }
+        let size = bytes.len() as u64;
+        let sha256 = crate::files::sha256_file(&source).map_err(|_| "无法计算录音校验值".to_owned())?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "系统时间无效".to_owned())?.as_secs();
+        let created_at = i64::try_from(now).map_err(|_| "系统时间无效".to_owned())?;
+        store.lock().map_err(|_| "本地存储不可用".to_owned())?
+            .queue_direct_file(&sender, &peer, &name, size, &sha256, &source, created_at)
+            .map_err(|_| "联系人未确认，或录音无效".to_owned())
+    }).await.map_err(|_| "录音入队任务异常".to_owned())?
+}
+
+/// Raw bytes of a finished voice attachment for the inline player. Name and size
+/// are re-checked so a renamed file can never be played as a voice clip.
+#[tauri::command]
+pub fn v1_voice_bytes(state: tauri::State<'_, AppState>, message_id: String)
+    -> Result<Option<Vec<u8>>, String> {
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    let Some((name, path)) = store.attachment_path(&message_id).map_err(|_| "无法读取录音".to_owned())? else {
+        return Ok(None);
+    };
+    crate::voice::read_bytes(&path, &name).map_err(|_| "无法读取录音".to_owned())
+}
+
 #[derive(serde::Serialize)]
 pub struct AttachmentPreview {
     pub name: String,

@@ -434,7 +434,10 @@ fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate
     {
         let store = store.lock().map_err(|_| invalid("store unavailable"))?;
         let mode = store.file_accept_mode()?;
-        let skip_prompt = (mixed_image && size <= MIXED_IMAGE_AUTO_ACCEPT_MAX) || match mode {
+        // Voice clips are small, name-validated messages (not general files):
+        // accept them inline in every mode so playback never waits on a prompt.
+        let is_voice = crate::voice::is_voice(&name) && size <= crate::voice::MAX_VOICE_BYTES;
+        let skip_prompt = is_voice || (mixed_image && size <= MIXED_IMAGE_AUTO_ACCEPT_MAX) || match mode {
             crate::storage::FileAcceptMode::Auto => true,
             crate::storage::FileAcceptMode::Remember => store.is_file_source_remembered(peer)?,
             crate::storage::FileAcceptMode::Always => false,

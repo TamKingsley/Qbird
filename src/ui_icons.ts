@@ -54,6 +54,7 @@ export function composerTools(
   hint: string,
   media = true,
   shake = false,
+  voice = false,
 ): string {
   return `<div class="compose-toolbar">
     <div class="tool-left">
@@ -65,7 +66,11 @@ export function composerTools(
       <button type="button" class="tool-btn" data-action="${sendAction}-screenshot" aria-label="${t("截图")}" title="${t("截图")}">${toolIcon("crop")}</button>`
           : ""
       }
-      <button type="button" class="tool-btn" aria-label="${t("语音")}" title="${t("语音（后续支持）")}" disabled>${toolIcon("mic")}</button>
+      ${
+        voice
+          ? `<button type="button" class="tool-btn voice-btn" data-action="${sendAction}-voice" aria-label="${t("tool.voice")}" title="${t("tool.voice")}">${toolIcon("mic")}</button>`
+          : ""
+      }
       ${
         shake
           ? `<button type="button" class="tool-btn" data-action="${sendAction}-shake" aria-label="${t("tool.shake")}" title="${t("tool.shake")}">${toolIcon("shake")}</button>`
