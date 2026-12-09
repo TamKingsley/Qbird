@@ -300,7 +300,7 @@ export class VoicePanel {
         </ol>
         <div class="close-dialog-actions">
           <button type="button" class="outline" data-voice-probe>${t("voice.action.retry")}</button>
-          <button type="button" data-voice-close>${t("voice.action.gotIt")}</button>
+          <button type="button" class="voice-dialog-primary" data-voice-close>${t("voice.action.gotIt")}</button>
         </div>
       </section>`;
     document.body.append(backdrop);

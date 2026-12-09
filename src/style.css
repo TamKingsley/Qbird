@@ -5196,6 +5196,10 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
 .voice-review-time{font-size:var(--fs-mini);color:var(--text-2);font-variant-numeric:tabular-nums;flex:none;white-space:nowrap}
 .voice-mic-desc{margin:0 0 8px;color:var(--text-2);line-height:1.6}
 .voice-mic-steps{margin:0;padding-left:18px;color:var(--text-2);line-height:1.8;font-size:var(--fs-meta)}
+.voice-mic-dialog .close-dialog-actions{justify-content:flex-end;gap:14px}
+.voice-mic-dialog .close-dialog-actions .outline{padding:9px 14px}
+.voice-dialog-primary{padding:9px 18px;border:1px solid var(--accent);border-radius:7px;background:var(--accent);color:var(--on-accent);font-size:var(--fs-meta);font-weight:600;cursor:pointer}
+.voice-dialog-primary:hover{filter:brightness(1.06)}
 .voice-bubble{min-width:180px;max-width:min(340px,70%)}
 .voice-player{--voice-ratio:0;display:flex;align-items:center;gap:10px;min-width:0}
 .voice-play{flex:none;width:30px;height:30px;border:0.5px solid var(--line);border-radius:50%;background:var(--accent);color:var(--on-accent);font-size:12px;line-height:1;cursor:pointer;display:grid;place-items:center}
