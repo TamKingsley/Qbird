@@ -2009,7 +2009,7 @@ pub async fn v1_install_plugin(state: tauri::State<'_, AppState>, path: String)
         let now = unix_now()?;
         let (view, _) = crate::plugins::install(&data_dir, std::path::Path::new(&path))?;
         store.lock().map_err(|_| "本地存储不可用".to_owned())?
-            .register_plugin(&view.id, &view.name, &view.version, now)
+            .register_plugin(&view.id, &view.name, &view.version, now, &view.extensions)
             .map_err(|_| "无法登记插件".to_owned())?;
         Ok(view)
     }).await.map_err(|_| "插件安装任务异常".to_owned())?
