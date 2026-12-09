@@ -311,7 +311,8 @@ const dict: Record<string, Entry> = {
   'about.updatePublished': { zh: '发布于', tw: '發布於', en: 'Published' },
   'about.updateNotes': { zh: '更新日志', tw: '更新日誌', en: 'Release notes' },
   'about.updateNone': { zh: '该版本暂无更新日志。', tw: '該版本暫無更新日誌。', en: 'No release notes for this version.' },
-  'about.updateHint': { zh: '更新信息来自 GitHub Releases，每 30 分钟检查一次。', tw: '更新資訊來自 GitHub Releases，每 30 分鐘檢查一次。', en: 'Update info comes from GitHub Releases, checked every 30 minutes.' },
+  'about.updateIdle': { zh: '尚未检查', tw: '尚未檢查', en: 'Not checked yet' },
+  'about.updateHint': { zh: '仅在你点击时访问 GitHub Releases；不会自动联网。', tw: '僅在你點擊時連線至 GitHub Releases；不會自動聯網。', en: 'GitHub Releases is contacted only when you click. No automatic network access.' },
   // settings · close behavior (general tab)
   'close.section': { zh: '关闭窗口时', tw: '關閉視窗時', en: 'When closing the window' },
   'close.current': { zh: '当前行为', tw: '目前行為', en: 'Current behavior' },

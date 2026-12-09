@@ -53,9 +53,14 @@ test("about page wires the update panel, dialog and refresh", () => {
   assert.ok(main.includes('data-action="update-check"'));
   assert.ok(main.includes('data-action="update-detail"'));
   assert.ok(main.includes('data-action="update-close"'));
-  assert.ok(main.includes('if (page === "about") void refreshUpdates();'));
   assert.ok(main.includes('page === "about" ? aboutView()'));
   assert.ok(!main.includes('page === "about" ? `<section class="card about">'));
+  assert.ok(
+    !main.includes('if (page === "about") void refreshUpdates();'),
+    "must not check on page load",
+  );
+  assert.match(main, /async function refreshUpdates\(\): Promise<void>/);
+  assert.match(main, /Only called from the explicit "check" button; never on page load/);
 });
 
 test("CSP allows exactly the GitHub API host for update checks", () => {
@@ -70,6 +75,7 @@ test("update copy exists in all three languages", () => {
     "about.updateLatest",
     "about.updateFound",
     "about.updateFailed",
+    "about.updateIdle",
     "about.updateRetry",
     "about.updateView",
     "about.updateOpen",

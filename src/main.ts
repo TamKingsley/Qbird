@@ -1956,13 +1956,13 @@ function aboutView(): string {
     : updateState.error
       ? `<span class="upd-badge failed">${t("about.updateFailed")}</span>`
       : !latest
-        ? `<span class="upd-badge muted">${t("about.update")}</span>`
+        ? `<span class="upd-badge muted">${t("about.updateIdle")}</span>`
         : newest
           ? `<span class="upd-badge found">${t("about.updateFound")}</span>`
           : `<span class="upd-badge current">${t("about.updateLatest")}</span>`;
   const detail = latest
     ? `<div class="upd-latest"><div class="upd-latest-head"><strong>${escapeText(latest.tag)}</strong><small>${t("about.updatePublished")} ${formatReleaseDate(latest.published_at)}</small></div><p>${escapeText(releaseSummary(latest.body) || t("about.updateNone"))}</p><button class="outline" data-action="update-detail">${t("about.updateView")}</button></div>`
-    : `<p class="upd-empty">${escapeText(updateState.error || t("about.updateChecking"))}</p>`;
+    : `<p class="upd-empty">${escapeText(updateState.error || t("about.updateIdle"))}</p>`;
   return `<section class="card about"><span class="eyebrow">${t("about.eyebrow")}</span><h2>${t("page.about.heading")}</h2><p>${t("about.tagline")}</p><dl><div><dt>${t("about.stage")}</dt><dd>${t("about.stageValue")} ${appVersion}</dd></div><div><dt>${t("about.license")}</dt><dd>Apache License 2.0</dd></div><div><dt>${t("about.platform")}</dt><dd>${t("about.platformValue")}</dd></div></dl>
     <div class="upd-panel"><div class="upd-head"><strong>${t("about.update")}</strong>${badge}</div>${detail}<div class="upd-foot"><button class="outline" data-action="update-check">${t("about.updateRetry")}</button><small>${t("about.updateHint")}</small></div></div>
     </section>${updateDialog ? updateDialogHtml(updateDialog, newest) : ''}`;
@@ -1983,9 +1983,9 @@ function updateDialogHtml(release: ReleaseInfo, newest: boolean): string {
 }
 
 let updateBusy = false;
-async function refreshUpdates(force = false): Promise<void> {
+async function refreshUpdates(): Promise<void> {
   if (updateBusy) return;
-  if (!force && updateState.releases.length) return;
+  // Only called from the explicit "check" button; never on page load.
   updateBusy = true;
   updateState = { ...updateState, loading: true, error: null };
   if (page === "about") render();
@@ -6121,7 +6121,7 @@ app.addEventListener("click", (event) => {
     });
     return;
   }
-  if (action?.dataset.action === 'update-check') { void refreshUpdates(true); return; }
+  if (action?.dataset.action === 'update-check') { void refreshUpdates(); return; }
   if (action?.dataset.action === 'update-detail') {
     updateDialog = latestRelease(updateState.releases);
     if (updateDialog) render();
@@ -6481,7 +6481,6 @@ app.addEventListener("click", (event) => {
         if (page === "settings" && !lockState.locked) render();
       });
     }
-    if (page === "about") void refreshUpdates();
     if (page === "contacts") void refreshContacts();
   }
 });
