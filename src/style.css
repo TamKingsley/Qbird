@@ -1789,8 +1789,13 @@ body.ws-dragging {
 
 .file-actions {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   margin-top: 4px;
+}
+.file-actions button {
+  flex: none;
+  white-space: nowrap;
 }
 
 .file-actions .linkish,
@@ -2519,9 +2524,10 @@ body.ws-dragging {
 }
 .offer-card {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 10px 12px;
   border: 1px dashed var(--line-input);
   border-radius: 10px;
@@ -2531,6 +2537,7 @@ body.ws-dragging {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1 1 160px;
   min-width: 0;
 }
 .offer-card .file-actions {
@@ -5209,7 +5216,7 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
 .pending-item:hover{background:var(--surface-sunken)}
 .pending-item-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pending-item small{flex:none;color:var(--text-3);font-size:11px}
-.pending-item button{flex:none;font-size:11px;padding:1px 8px}
+.pending-item button{flex:none;white-space:nowrap;font-size:11px;padding:1px 8px}
 .file-receipt{display:flex;justify-content:center;margin:6px 0 0}
 .file-receipt span{border:1px dashed var(--line);border-radius:999px;padding:3px 12px;font-size:11px;color:var(--text-3);background:var(--surface-warm)}
 .mention-picker .mention-all {

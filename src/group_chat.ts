@@ -622,11 +622,6 @@ export class GroupChat {
       accept.textContent = t("接收");
       accept.dataset.action = "accept-group-file-offer";
       accept.dataset.id = offer.message_id;
-      const remember = document.createElement("button");
-      remember.className = "outline";
-      remember.textContent = t("接收并不再询问");
-      remember.dataset.action = "accept-group-file-offer-remember";
-      remember.dataset.id = offer.message_id;
       const saveAs = document.createElement("button");
       saveAs.className = "outline";
       saveAs.textContent = t("另存为…");
@@ -637,7 +632,7 @@ export class GroupChat {
       reject.textContent = t("拒绝");
       reject.dataset.action = "reject-group-file-offer";
       reject.dataset.id = offer.message_id;
-      actions.append(accept, remember, saveAs, reject);
+      actions.append(accept, saveAs, reject);
       card.append(text, actions);
       box.append(card);
     }
