@@ -132,3 +132,39 @@ test("the warning names what the sandbox does not stop", () => {
   assert.match(html, /plg\.safetyBlocked/);
   assert.match(html, /plg\.safetySource/);
 });
+
+const cardOf = (html, name) =>
+  html.split("<article").find((part) => part.includes(`<strong>${name}</strong>`)) ?? "";
+
+test("when two plugins claim one format, the loser says who won", () => {
+  const dict = (key) => (key === "plg.shadowLine" ? "{formats} is handled by {plugin}" : key);
+  const alpha = plugin({ id: "org.qbird.alpha", name: "Alpha" });
+  const beta = plugin({ id: "org.qbird.beta", name: "Beta" });
+  // List order must not matter: the host scans plugins/<id> in ascending order
+  // and takes the first claim, so Alpha always wins here.
+  const html = pluginSettingsHtml(model({ plugins: [beta, alpha] }), dict);
+  assert.match(cardOf(html, "Beta"), /docx \/ xlsx is handled by Alpha/);
+  assert.ok(!cardOf(html, "Alpha").includes("plg-shadow"), "the winner has nothing to warn about");
+});
+
+test("a format is released when the winner is off or the format is off", () => {
+  const alpha = plugin({ id: "org.qbird.alpha", name: "Alpha", enabled: false });
+  const beta = plugin({ id: "org.qbird.beta", name: "Beta" });
+  const off = pluginSettingsHtml(model({ plugins: [alpha, beta] }), tr);
+  assert.ok(!off.includes("plg-shadow"), "a disabled plugin does not hold a format");
+
+  // The per-format switch is part of the same gate, so it hands over per format
+  // rather than for the whole plugin.
+  const dict = (key) => (key === "plg.shadowLine" ? "{formats} is handled by {plugin}" : key);
+  const mixed = pluginSettingsHtml(
+    model({
+      plugins: [
+        plugin({ id: "org.qbird.alpha", name: "Alpha", disabled_extensions: ["docx"] }),
+        beta,
+      ],
+    }),
+    dict,
+  );
+  assert.match(cardOf(mixed, "Beta"), /xlsx is handled by Alpha/);
+  assert.ok(!/docx is handled/.test(cardOf(mixed, "Beta")), "docx is free, so Beta keeps it");
+});
