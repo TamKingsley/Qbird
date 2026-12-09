@@ -111,6 +111,9 @@ class Workspace {
 
   open(source: WorkspaceSource): void {
     this.ensure();
+    // A file preview must keep the sidebar and conversation in view. Dropping the
+    // explicit fill-window state here also covers reopening an existing tab.
+    if (this.fullscreen && source.kind !== "web") this.toggleFullscreen();
     const existing = this.findTab(keyOf(source));
     if (existing) {
       this.activate(existing);

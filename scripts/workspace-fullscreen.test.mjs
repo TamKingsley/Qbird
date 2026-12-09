@@ -38,6 +38,19 @@ test("full window is a view state, not a system fullscreen call", () => {
   assert.doesNotMatch(workspace, /requestFullscreen|setFullscreen|set_fullscreen/);
 });
 
+test("opening a file preview leaves full window so the chat stays visible", () => {
+  const open = workspace.slice(
+    workspace.indexOf("  open(source: WorkspaceSource): void {"),
+    workspace.indexOf("  openUrl(raw: string): void {"),
+  );
+  assert.match(
+    open,
+    /if \(this\.fullscreen && source\.kind !== "web"\) this\.toggleFullscreen\(\)/,
+    "file previews drop the fill-window state on open",
+  );
+  assert.doesNotMatch(open, /setFullscreen\(true\)/, "open never enters full window");
+});
+
 test("head actions are icon buttons with accessible labels", () => {
   for (const ws of ["split", "fullscreen", "close-all"]) {
     assert.match(
