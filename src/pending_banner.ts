@@ -195,13 +195,19 @@ export class PendingBanner {
         accept.textContent = t("接收");
         accept.dataset.pendingAction = "accept";
         accept.dataset.pendingId = offer.message_id;
+        const saveAs = document.createElement("button");
+        saveAs.type = "button";
+        saveAs.className = "outline";
+        saveAs.textContent = t("另存为…");
+        saveAs.dataset.pendingAction = "saveas";
+        saveAs.dataset.pendingId = offer.message_id;
         const reject = document.createElement("button");
         reject.type = "button";
         reject.className = "outline";
         reject.textContent = t("拒绝");
         reject.dataset.pendingAction = "reject";
         reject.dataset.pendingId = offer.message_id;
-        row.append(name, size, accept, reject);
+        row.append(name, size, accept, saveAs, reject);
         this.body.append(row);
       }
     }
@@ -232,10 +238,18 @@ export class PendingBanner {
       );
       return;
     }
-    if (action === "accept") {
-      // Same flow as the chat card: ask where to save before resolving.
-      const result = await acceptIntoChosenFolder(id, t("选择该文件的保存位置"));
-      if (!result.accepted && !result.error) return;
+    if (action === "accept" || action === "saveas") {
+      if (action === "saveas") {
+        // Save-as asks for a folder first; plain accept uses the default folder.
+        const result = await acceptIntoChosenFolder(id, t("选择该文件的保存位置"));
+        if (!result.accepted && !result.error) return;
+      } else {
+        try {
+          await invoke("v1_resolve_file_offer", { id, accept: true, dir: null });
+        } catch {
+          // The offer may already be gone; the next refresh reconciles the list.
+        }
+      }
       this.dismissed.add(id);
       await this.refresh();
       return;

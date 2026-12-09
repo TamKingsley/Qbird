@@ -6334,12 +6334,10 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'choose-recv-group') { void chooseRecvDir('group'); return; }
   if (action?.dataset.action === 'reset-recv-direct') { void resetRecvDir('direct'); return; }
   if (action?.dataset.action === 'reset-recv-group') { void resetRecvDir('group'); return; }
-  if (action?.dataset.action === 'accept-file-offer' && action.dataset.id) { void direct.acceptOfferWithPath(action.dataset.id); return; }
+  if (action?.dataset.action === 'accept-file-offer' && action.dataset.id) { void direct.resolveOffer(action.dataset.id, true); return; }
   if (action?.dataset.action === 'reject-file-offer' && action.dataset.id) { void direct.resolveOffer(action.dataset.id, false); return; }
-  if (action?.dataset.action === 'accept-file-offer-remember' && action.dataset.id) { void direct.resolveOffer(action.dataset.id, true, { remember: true }); return; }
   if (action?.dataset.action === 'saveas-file-offer' && action.dataset.id) { void direct.saveOfferAs(action.dataset.id); return; }
-  if (action?.dataset.action === 'accept-group-file-offer' && action.dataset.id) { void groupChat.acceptOfferWithPath(action.dataset.id); return; }
-  if (action?.dataset.action === 'accept-group-file-offer-remember' && action.dataset.id) { void groupChat.resolveOffer(action.dataset.id, true, { remember: true }); return; }
+  if (action?.dataset.action === 'accept-group-file-offer' && action.dataset.id) { void groupChat.resolveOffer(action.dataset.id, true); return; }
   if (action?.dataset.action === 'saveas-group-file-offer' && action.dataset.id) { void groupChat.saveOfferAs(action.dataset.id); return; }
   if (action?.dataset.action === 'reject-group-file-offer' && action.dataset.id) { void groupChat.resolveOffer(action.dataset.id, false); return; }
   if (action?.dataset.action === 'group-older') { void groupChat.load(true); return; }

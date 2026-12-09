@@ -8,6 +8,7 @@ const direct = read("../src/direct_chat.ts");
 const group = read("../src/group_chat.ts");
 const main = read("../src/main.ts");
 const banner = read("../src/pending_banner.ts");
+const css = read("../src/style.css");
 const i18n = read("../src/i18n.ts");
 
 test("the shared helper picks a folder before resolving the offer", () => {
@@ -30,50 +31,104 @@ test("cancelling the picker leaves the offer pending", () => {
     "guards cancel and blank",
   );
   assert.match(shared, /return \{ accepted: false, dir: null, error: null \}/, "cancel is a no-op");
-  // No resolve call may sit before the cancel guard.
   const guardAt = shared.indexOf('typeof picked !== "string"');
   const resolveAt = shared.indexOf('await invoke("v1_resolve_file_offer"');
   assert.ok(guardAt < resolveAt, "cancel returns before resolving");
 });
 
-test("direct and group chats expose the choose-path accept action", () => {
-  for (const [name, src] of [
-    ["direct", direct],
-    ["group", group],
+test("chat cards and banner expose exactly three actions, no remember button", () => {
+  for (const [name, src, actions] of [
+    ["direct", direct, ["accept-file-offer", "saveas-file-offer", "reject-file-offer"]],
+    [
+      "group",
+      group,
+      ["accept-group-file-offer", "saveas-group-file-offer", "reject-group-file-offer"],
+    ],
   ]) {
-    assert.match(src, /async acceptOfferWithPath\(id: string\)/, `${name} has the action`);
-    assert.match(src, /acceptIntoChosenFolder\(id, t\(["']/, `${name} uses the shared helper`);
-    assert.match(
-      src,
-      /acceptIntoChosenFolder \} from ["']\.\/file_accept_path["']/,
-      `${name} imports helper`,
-    );
-    assert.match(src, /qbird:offer-resolved/, `${name} syncs the banner`);
+    for (const action of actions) {
+      assert.match(
+        src,
+        new RegExp(`dataset\\.action = ["']${action}["']`),
+        `${name} has ${action}`,
+      );
+    }
+    assert.ok(!src.includes("accept-file-offer-remember"), `${name} has no remember action`);
+    assert.ok(!src.includes("acceptOfferWithPath"), `${name} has no accept-with-path method`);
+    assert.match(src, /actions\.append\(accept, saveAs, reject\)/, `${name} appends three buttons`);
   }
+  for (const action of ["accept", "saveas", "reject"]) {
+    assert.match(
+      banner,
+      new RegExp(`dataset\\.pendingAction = "${action}"`),
+      `banner has ${action}`,
+    );
+  }
+  assert.ok(banner.includes('action === "saveas"'), "banner handles saveas");
+  assert.match(
+    banner,
+    /row\.append\(name, size, accept, saveAs, reject\)/,
+    "banner appends three buttons",
+  );
 });
 
-test("every accept entry point goes through the folder picker", () => {
+test("accept uses the default folder; save-as uses the folder picker", () => {
+  for (const [action, receiver] of [
+    ["file", "direct"],
+    ["group-file", "groupChat"],
+  ]) {
+    assert.match(
+      main,
+      new RegExp(
+        `'accept-${action}-offer'[^}]+${receiver}\\.resolveOffer\\(action\\.dataset\\.id, true\\)`,
+      ),
+      `${action} card accept uses the default folder`,
+    );
+    assert.match(
+      main,
+      new RegExp(`'saveas-${action}-offer'[^}]+${receiver}\\.saveOfferAs\\(`),
+      `${action} card save-as uses the folder picker`,
+    );
+  }
+  assert.ok(!main.includes("accept-file-offer-remember"), "no direct remember action");
+  assert.ok(!main.includes("accept-group-file-offer-remember"), "no group remember action");
   assert.match(
-    main,
-    /'accept-file-offer'[^}]+direct\.acceptOfferWithPath\(/,
-    "direct card accept asks for a path",
-  );
-  assert.match(
-    main,
-    /'accept-group-file-offer'[^}]+groupChat\.acceptOfferWithPath\(/,
-    "group card accept asks for a path",
+    banner,
+    /action === "accept" \|\| action === "saveas"[\s\S]*?acceptIntoChosenFolder\(id, t\("选择该文件的保存位置"\)\)/,
+    "banner save-as asks for a folder",
   );
   assert.match(
     banner,
-    /action === "accept"[\s\S]*?acceptIntoChosenFolder\(id, t\("选择该文件的保存位置"\)\)/,
-    "banner accept asks for a path",
+    /await invoke\("v1_resolve_file_offer", \{ id, accept: true, dir: null \}\)/,
+    "banner accept uses the default folder",
   );
 });
 
-test("reject and remember paths stay unchanged", () => {
-  assert.match(main, /'reject-file-offer'[^}]+direct\.resolveOffer\(action\.dataset\.id, false\)/);
-  assert.match(main, /'accept-file-offer-remember'[^}]+resolveOffer\([^)]*remember: true/);
-  assert.match(banner, /action === "reject"[\s\S]*?accept: false, dir: null/);
+test("button labels never wrap into vertical text", () => {
+  assert.match(
+    css,
+    /\.file-actions\s*\{[^}]*flex-wrap:\s*wrap/,
+    "card actions can wrap to a new row",
+  );
+  assert.match(
+    css,
+    /\.file-actions button\s*\{[^}]*white-space:\s*nowrap/,
+    "card labels stay on one line",
+  );
+  assert.match(
+    css,
+    /\.file-actions button\s*\{[^}]*flex:\s*none/,
+    "card buttons are not compressed",
+  );
+  assert.match(
+    css,
+    /\.offer-card\s*\{[^}]*flex-wrap:\s*wrap/,
+    "card body can wrap on narrow widths",
+  );
+  assert.match(
+    css,
+    /\.pending-item button\s*\{[^}]*white-space:\s*nowrap/,
+    "banner labels stay on one line",
+  );
 });
 
 test("i18n keys for the picker exist", () => {
