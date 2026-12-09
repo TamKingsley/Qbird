@@ -26,6 +26,7 @@ pub mod protocol;
 pub mod retry_queue;
 pub mod shake;
 pub mod stickers;
+pub mod voice;
 pub mod scan;
 pub mod storage;
 pub mod tls;
@@ -342,6 +343,7 @@ pub fn run() {
             app_state::v1_attachment_base64,
             app_state::v1_group_attachment_base64,
             app_state::v1_attachment_bytes,
+            app_state::v1_voice_bytes,
             app_state::v1_group_attachment_bytes,
             app_state::v1_open_external_url,
             app_state::v1_hover_settings,
@@ -404,6 +406,7 @@ pub fn run() {
             app_state::v1_queue_direct,
             app_state::v1_queue_forward_direct,
             app_state::v1_queue_direct_file,
+            app_state::v1_queue_voice,
             app_state::v1_file_progress,
             app_state::v1_read_attachment,
             app_state::v1_read_text_attachment,

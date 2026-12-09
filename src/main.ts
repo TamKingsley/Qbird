@@ -6027,6 +6027,7 @@ app.addEventListener("click", (event) => {
   }
   if (action?.dataset.action === 'direct-send') { void direct.send(); return; }
   if (action?.dataset.action === 'direct-shake') { void direct.shake(); return; }
+  if (action?.dataset.action === 'direct-voice') { void direct.toggleVoice(); return; }
   if (action?.dataset.action === 'direct-reply' && action.dataset.id) { direct.quote(action.dataset.id); return; }
   if (action?.dataset.action === 'direct-cancel-reply') { direct.cancelQuote(); return; }
   if (action?.dataset.action === 'direct-jump' && action.dataset.id) { void direct.jumpTo(action.dataset.id); return; }
