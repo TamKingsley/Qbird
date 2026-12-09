@@ -10,6 +10,8 @@ const PATHS: Record<string, string> = {
     '<path d="M3.6 7.2a2 2 0 0 1 2-2h3.6l1.8 2.2h7.4a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2H5.6a2 2 0 0 1-2-2z"/>',
   crop: '<path d="M7 3.6v13.8h13.4M3.6 7h13.8v13.4"/>',
   mic: '<rect x="9.2" y="3.6" width="5.6" height="10.4" rx="2.8"/><path d="M5.8 11.4a6.2 6.2 0 0 0 12.4 0M12 17.6v2.8"/>',
+  shake:
+    '<rect x="4.4" y="4.4" width="15.2" height="13.2" rx="2"/><path d="M8.4 8.6 6.6 10l1.8 1.4M6.6 13.4l1.8 1.4"/><path d="M15.6 8.6 17.4 10l-1.8 1.4M17.4 13.4l-1.8 1.4"/><path d="M10.4 13.6h3.2"/>',
   sticker:
     '<path d="M12 3.8a8.2 8.2 0 1 0 8.2 8.2H12z"/><path d="M13.6 3.9a7 7 0 0 1 6.5 6.4h-6.5z"/>',
   // --- Screenshot overlay -------------------------------------------------
@@ -47,7 +49,12 @@ export function toolIcon(name: string): string {
 }
 
 /// The composer toolbar shared by direct, group and self chat.
-export function composerTools(sendAction: string, hint: string, media = true): string {
+export function composerTools(
+  sendAction: string,
+  hint: string,
+  media = true,
+  shake = false,
+): string {
   return `<div class="compose-toolbar">
     <div class="tool-left">
       <button type="button" class="tool-btn" data-action="toggle-emoji" aria-label="${t("表情")}" title="${t("表情")}" aria-expanded="false">${toolIcon("smile")}</button>
@@ -59,6 +66,11 @@ export function composerTools(sendAction: string, hint: string, media = true): s
           : ""
       }
       <button type="button" class="tool-btn" aria-label="${t("语音")}" title="${t("语音（后续支持）")}" disabled>${toolIcon("mic")}</button>
+      ${
+        shake
+          ? `<button type="button" class="tool-btn" data-action="${sendAction}-shake" aria-label="${t("tool.shake")}" title="${t("tool.shake")}">${toolIcon("shake")}</button>`
+          : ""
+      }
     </div>
     <div class="tool-right">
       <span class="compose-hint">${hint}</span>

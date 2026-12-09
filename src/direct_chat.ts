@@ -99,6 +99,7 @@ export class DirectChat {
   private hasOlder = false;
   private loading = false;
   private sending = false;
+  private shaking = false;
   private attaching = false;
   private generation = 0;
   private address = "";
@@ -192,7 +193,7 @@ export class DirectChat {
       <div class="chat-columns">
       <div class="chat-main">
       <div class="chat-history" id="direct-history" aria-label="${t("单聊记录")}"><button class="load-older" data-action="direct-older" hidden>${t("加载更早消息")}</button><div id="direct-messages"></div><div id="direct-offers" class="direct-offers" hidden></div></div>
-      <div class="chat-compose"><div class="reply-bar" id="direct-reply-bar" hidden><span id="direct-reply-text"></span><button class="outline" data-action="direct-cancel-reply">${t("取消引用")}</button></div><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><div id="direct-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></div>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"))}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
+      <div class="chat-compose"><div class="reply-bar" id="direct-reply-bar" hidden><span id="direct-reply-text"></span><button class="outline" data-action="direct-cancel-reply">${t("取消引用")}</button></div><label for="direct-input">${t("消息")}</label><div class="compose-staging" id="direct-staging" aria-label="${t("待发送附件")}" hidden></div><div id="direct-input" class="compose-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="${t("写点什么，或把文件/图片拖进窗口…")}"></div>${composerTools("direct", t("Enter 发送 · Shift+Enter 换行"), true, true)}<p id="direct-file-status" role="status"></p><p id="direct-error" role="status"></p></div>
       </div>
       <aside class="chat-side${this.infoOpen ? "" : " collapsed"}" id="direct-side" style="--side-width:${this.infoWidth}px" aria-label="${t("联系人信息")}">
         <div class="side-resizer" aria-hidden="true"></div>
@@ -698,6 +699,24 @@ export class DirectChat {
         this.status("#direct-error", trError(error, t("无法保存待发送消息")));
     } finally {
       this.sending = false;
+      if (button?.isConnected) button.disabled = false;
+    }
+  }
+
+  /// Send an ephemeral window shake. No history row is created, so only the
+  /// local capsule confirms it; the backend enforces the same cooldown.
+  async shake(): Promise<void> {
+    const button = this.root.querySelector<HTMLButtonElement>('button[data-action="direct-shake"]');
+    if (!this.peer || !this.address || this.shaking) return;
+    const peer = this.peer;
+    this.shaking = true;
+    if (button) button.disabled = true;
+    try {
+      await invoke("v1_send_shake", { peer, address: this.address });
+    } catch (error) {
+      this.status("#direct-error", trError(error, t("震屏未送达")));
+    } finally {
+      this.shaking = false;
       if (button?.isConnected) button.disabled = false;
     }
   }

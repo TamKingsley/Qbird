@@ -12,6 +12,7 @@ import { version as appVersion } from '../package.json';
 import { DirectChat } from './direct_chat';
 import { GroupChat } from './group_chat';
 import { confirmGroupExit, groupExitCommand } from './group_exit';
+import { ShakeCapsule } from './shake_ui';
 import { groupedMessage, messageAvatar, invalidatePeerAvatar } from './message_avatar';
 import { composerTools, toolIcon } from './ui_icons';
 import { caretTextBefore, editorText } from './mixed_content';
@@ -170,6 +171,8 @@ type DmAlert = 'standard' | 'raise';
 type NoticeSettings = { mode: NoticeMode; raise_window: boolean; preview: boolean; dm_alert: DmAlert; invite_notice: boolean };
 let noticeSettings: NoticeSettings = { mode: 'popup', raise_window: false, preview: true, dm_alert: 'standard', invite_notice: true };
 let noticeNotice = '';
+/// Mirrors `ui_shake_receive`; absent means enabled. Loaded at startup.
+let shakeReceive = true;
 let invitesNotice = '';
 let autoJoinGroups = false;
 let autoAcceptContacts = true;
@@ -1994,6 +1997,10 @@ function generalSettingsHtml(): string {
     <div class="probe-box"><h3>${t("settings.chatDisplay")}</h3>
       <p><label><input id="chat-show-seconds" type="checkbox" ${getShowSeconds() ? "checked" : ""}> ${t("settings.showSeconds")}</label></p>
       <small>${t("settings.showSecondsHint")}</small>
+    </div>
+    <div class="probe-box"><h3>${t("general.shake")}</h3>
+      <p><label><input id="shake-receive" type="checkbox" ${shakeReceive ? "checked" : ""}> ${t("general.shakeReceive")}</label></p>
+      <small>${t("general.shakeHint")}</small>
     </div>
     <div class="probe-box"><h3>${t("settings.capture")}</h3>
       <p><label><input id="capture-hide-main" type="checkbox" ${captureHideMain ? "checked" : ""}> ${t("settings.captureHideMain")}</label></p>
@@ -4576,6 +4583,10 @@ async function refreshNoticeState(): Promise<void> {
   try {
     noticeSettings = await invoke<NoticeSettings>('v1_notice_settings');
   } catch { /* keep defaults */ }
+  try {
+    const value = await invoke<string | null>('v1_ui_pref', { key: 'ui_shake_receive' });
+    shakeReceive = value !== 'off';
+  } catch { /* keep default: enabled */ }
 }
 
 async function saveNoticeSettings(): Promise<void> {
@@ -5887,6 +5898,11 @@ app.addEventListener("change", (event) => {
     render();
     return;
   }
+  if (target instanceof HTMLInputElement && target.id === "shake-receive") {
+    shakeReceive = target.checked;
+    void invoke("v1_set_ui_pref", { key: "ui_shake_receive", value: shakeReceive ? null : "off" }).catch(() => undefined);
+    return;
+  }
   if (target instanceof HTMLInputElement && target.id === "capture-hide-main") {
     captureHideMain = target.checked;
     void writeCaptureHideMain(target.checked);
@@ -6010,6 +6026,7 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action?.dataset.action === 'direct-send') { void direct.send(); return; }
+  if (action?.dataset.action === 'direct-shake') { void direct.shake(); return; }
   if (action?.dataset.action === 'direct-reply' && action.dataset.id) { direct.quote(action.dataset.id); return; }
   if (action?.dataset.action === 'direct-cancel-reply') { direct.cancelQuote(); return; }
   if (action?.dataset.action === 'direct-jump' && action.dataset.id) { void direct.jumpTo(action.dataset.id); return; }
@@ -6610,6 +6627,30 @@ if (isTauri()) {
   ).catch(() => undefined);
   void listen<{ kind: "direct" | "group" | "invite"; id: string }>("qbird://open-chat", (event) => {
     void openFromNotice(event.payload);
+  }).catch(() => undefined);
+  // Window shakes: the backend already applied the receive switch and cooldown.
+  // Here we only present the capsule and, for incoming shakes, raise the window
+  // and jump to the sender's conversation.
+  const shakeCapsule = new ShakeCapsule(() => {
+    shakeReceive = false;
+    void invoke("v1_set_ui_pref", { key: "ui_shake_receive", value: "off" }).catch(() => undefined);
+    if (page === "settings") render();
+  });
+  void listen<{ peer: string; ts: number }>("qbird://shake", (event) => {
+    const peer = event.payload.peer;
+    const contact = contactsCache.find((item) => item.fingerprint === peer);
+    const name = contact?.remark || contact?.display_name || peer.slice(0, 8);
+    // Raise and switch sessions first, then shake the now-visible window.
+    void invoke("v1_open_notice", {
+      payload: { kind: "direct", id: peer, name, preview: t("chat.shakeReceived"), ts: event.payload.ts },
+    })
+      .then(() => new Promise((resolve) => window.setTimeout(resolve, 120)))
+      .then(() => invoke("v1_shake_window"))
+      .catch(() => undefined);
+    shakeCapsule.show(name, true);
+  }).catch(() => undefined);
+  void listen<{ peer: string; self: string }>("qbird://shake-sent", () => {
+    shakeCapsule.show("", false);
   }).catch(() => undefined);
   // One banner carries pending files, unread conversations and mentions.
   const pendingBanner = new PendingBanner();
