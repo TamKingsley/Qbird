@@ -23,12 +23,46 @@ _The screenshots show the current build with an isolated local profile and no pe
 
 A quick map of what Qbird does across its core areas.
 
-| Area                    | What you get                                                                                             |
-| ----------------------- | -------------------------------------------------------------------------------------------------------- |
-| **Direct & group chat** | LAN discovery, verified identities, direct/group/self chats with local history, replies and @ mentions.  |
-| **Files & media**       | Local file and image transfer with retry/resume, configurable receive folders and storage quotas.        |
-| **Records & privacy**   | Full-history search, encrypted password-protected export/backup, app lock and tray controls.             |
-| **Extensibility**       | A tabbed workspace with built-in read-only previews; richer previews and AI bots are planned as plugins. |
+| Area                    | What you get                                                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **Direct & group chat** | LAN discovery, verified identities, direct/group/self chats with local history, replies and @ mentions.           |
+| **Files & media**       | Local file and image transfer with retry/resume, configurable receive folders and storage quotas.                 |
+| **Records & privacy**   | Full-history search, encrypted password-protected export/backup, app lock and tray controls.                      |
+| **Extensibility**       | A tabbed workspace with built-in previews plus locally installed, sandboxed preview plugins; AI bots are planned. |
+
+## What makes Qbird different
+
+Most chat tools assume a server somewhere. Qbird is built around a few deliberate choices you can see in everyday use.
+
+### Private by design: direct, encrypted transport
+
+Devices on the same LAN discover each other and talk directly — no account, no hosted relay, no cloud copy of your conversations. Device-to-device traffic is encrypted with TLS, and certificates are pinned to the fingerprint stored with each contact, so an unknown device fails closed instead of being trusted automatically. Encryption protects data **in transit**; the local SQLite database is not encrypted (see the preview notice above).
+
+![First-run setup on an isolated local profile](docs/screenshots/user-archive-onboarding-en.png)
+
+### Migrate the whole "you", not just the chat log
+
+A password-protected `.quser` archive carries the identity private key, attachments and personalisation alongside the chat snapshot. Import it on a new machine and your Qbird ID and fingerprint stay the same, so contacts keep recognising you without re-verification. A regular backup deliberately leaves the private key out; the user archive is the one that moves your identity.
+
+![Importing a user archive on a new machine](docs/screenshots/user-archive-import-en.png)
+
+### Plugins extend the core instead of inflating it
+
+The core stays small. Formats such as docx and xlsx are rendered by locally installed plugins inside a sandboxed iframe — no network, no write-back, no access to chat records, identity keys or the database. Installation asks you to confirm the local source, three independent switches (global, plugin, file type) keep control in your hands, and previews inherit your light/dark theme.
+
+![Confirming a plugin's local source before installation](docs/screenshots/plugin-install-notice-en.png)
+
+![A spreadsheet rendered by a preview plugin](docs/screenshots/plugin-preview-sheet-en.png)
+
+### Conversation tools that work offline
+
+Quote a message to keep a reply in context, in both direct and group chats. Select several messages and forward them one by one or as a single merged card with the original senders and attachment labels preserved — all peer-to-peer, with no server to lose them.
+
+### Deliberate small details
+
+- Voice messages travel through the existing attachment channel, so older clients still receive them without a protocol or database change.
+- Recalled messages show the same centred system notice to both sides, never an empty bubble that looks like a real message.
+- Update checks touch the network only when you press the button — offline and intranet environments make zero automatic requests.
 
 ## Features
 
@@ -36,7 +70,7 @@ A quick map of what Qbird does across its core areas.
 - Direct, group, and self chats with local history, message search, replies and group mentions.
 - Local file and image transfers, retry/resume support, configurable receive folders, and attachment storage quotas.
 - Chat notifications, tray controls, and a minimize-to-tray option that keeps the app running in the background.
-- Encrypted, password-protected chat backups and current-conversation history import/export. Backups do not include identity private keys or attachment files.
+- Encrypted, password-protected chat backups and current-conversation history import/export. Backups do not include identity private keys or attachment files. A separate password-protected user archive carries the identity key and attachments for machine migration.
 - A tabbed workspace with built-in previews for images, PDF, text/log, CSV, JSON, Markdown, script-disabled HTML, and web links. Additional local preview plugins are experimental and read-only; see [plugin notes](docs/PLUGIN.md).
 - Simplified Chinese, Traditional Chinese, and English options for the app frame and selected surfaces. Chat screens and some backend messages are not fully translated yet.
 
