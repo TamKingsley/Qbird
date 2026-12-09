@@ -115,6 +115,32 @@ test("voice bubble never opens the file viewer", () => {
   assert.ok(!/voice-bubble[\s\S]{0,900}activateFile/.test(directChat));
 });
 
+test("voice bubble has a recall-aware context menu", () => {
+  assert.match(
+    directChat,
+    /bubble\.addEventListener\("contextmenu", \(event\) => this\.voiceMenu\(event, message\)\)/,
+  );
+  assert.ok(directChat.includes("private voiceMenu(event: MouseEvent, message: DirectMessage)"));
+  assert.ok(directChat.includes("...recallItems(message.sender !== this.peer"));
+  assert.ok(directChat.includes("void this.recall(message)"));
+  // Voice menu must not offer the unrelated file-app actions.
+  const menu = directChat.slice(
+    directChat.indexOf("private voiceMenu("),
+    directChat.indexOf("private fileMenu("),
+  );
+  assert.ok(!menu.includes("用默认程序打开"));
+  assert.ok(!menu.includes("openWithSystem"));
+});
+
+test("review actions use a clear primary/secondary hierarchy", () => {
+  assert.ok(panel.includes('class="voice-text-btn" data-voice="redo"'));
+  assert.ok(panel.includes('class="voice-text-btn" data-voice="cancel"'));
+  assert.ok(panel.includes('class="voice-review-send" data-voice="send"'));
+  assert.ok(panel.includes('class="voice-review-actions"'));
+  assert.ok(panel.includes("function formatClipTime("));
+  assert.ok(!panel.includes(">${seconds}s<"));
+});
+
 test("voice copy exists in all three languages", () => {
   for (const key of [
     "tool.voice",

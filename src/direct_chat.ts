@@ -1180,6 +1180,30 @@ export class DirectChat {
     }
   }
 
+  /// Voice is a file under the hood, but "open with default app" makes no sense
+  /// for a clip. Offer only the actions that matter for a voice message.
+  private voiceMenu(event: MouseEvent, message: DirectMessage): void {
+    const items = [
+      ...recallItems(message.sender !== this.peer, this.canRecall(message), () => {
+        void this.recall(message);
+      }),
+      {
+        label: t("多选消息"),
+        run: () => {
+          this.forward.begin(message.id);
+        },
+      },
+      {
+        label: t("删除"),
+        danger: true,
+        run: () => {
+          void this.deleteLocal(message.id);
+        },
+      },
+    ];
+    showContextMenu(event, items);
+  }
+
   /// Right-click on a file bubble: open with the default app, reveal it, or preview it.
   private fileMenu(event: MouseEvent, message: DirectMessage): void {
     const name = message.file_name ?? message.body;
@@ -1738,6 +1762,7 @@ export class DirectChat {
         const bubble = document.createElement("div");
         bubble.className = "message-bubble voice-bubble";
         this.appendQuoteBlock(bubble, message);
+        bubble.addEventListener("contextmenu", (event) => this.voiceMenu(event, message));
         const player = document.createElement("div");
         player.className = "voice-player";
         bubble.append(player);

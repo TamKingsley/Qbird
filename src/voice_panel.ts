@@ -24,6 +24,12 @@ export type VoicePanelHooks = {
 
 const METER_BARS = 22;
 
+/** mm:ss for clips, so it reads like the live timer instead of a bare "4s". */
+function formatClipTime(durationMs: number): string {
+  const total = Math.max(1, Math.round(durationMs / 1000));
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
 type Stage = "idle" | "recording" | "review";
 
 export class VoicePanel {
@@ -138,8 +144,10 @@ export class VoicePanel {
         <span class="voice-rec-time" id="voice-rec-time">00:00</span>
         <div class="voice-meter" aria-hidden="true">${"<i></i>".repeat(METER_BARS)}</div>
         <span class="voice-rec-hint">${t("voice.hint.recording")}</span>
-        <button type="button" class="outline voice-rec-cancel" data-voice="cancel">${t("voice.action.cancel")}</button>
-        <button type="button" class="voice-rec-done" data-voice="done">${t("voice.action.finish")}</button>
+        <div class="voice-review-actions">
+          <button type="button" class="voice-text-btn" data-voice="cancel">${t("voice.action.cancel")}</button>
+          <button type="button" class="voice-rec-done" data-voice="done">${t("voice.action.finish")}</button>
+        </div>
       </div>`;
     this.panel.querySelector<HTMLButtonElement>('[data-voice="cancel"]')!.onclick = () =>
       this.recorder.cancel();
@@ -173,16 +181,16 @@ export class VoicePanel {
     if (!this.attach()) return;
     this.panel.hidden = false;
     this.panel.className = "voice-panel is-review";
-    const seconds = Math.max(1, Math.round(clip.durationMs / 1000));
     this.panel.innerHTML = `
       <div class="voice-review-row">
         <button type="button" class="voice-review-play" data-voice="preview" aria-label="${t("voice.action.play")}">▶</button>
-        <span class="voice-review-label">${t("voice.stage.review")}</span>
         <div class="voice-review-wave" aria-hidden="true">${this.waveBars(clip.durationMs)}</div>
-        <span class="voice-review-time">${seconds}s</span>
-        <button type="button" class="outline" data-voice="redo">${t("voice.action.retry")}</button>
-        <button type="button" class="outline" data-voice="cancel">${t("voice.action.cancel")}</button>
-        <button type="button" class="voice-review-send" data-voice="send">${t("voice.action.send")}</button>
+        <span class="voice-review-time">${formatClipTime(clip.durationMs)}</span>
+        <div class="voice-review-actions">
+          <button type="button" class="voice-text-btn" data-voice="redo">${t("voice.action.retry")}</button>
+          <button type="button" class="voice-text-btn" data-voice="cancel">${t("voice.action.cancel")}</button>
+          <button type="button" class="voice-review-send" data-voice="send">${t("voice.action.send")}</button>
+        </div>
       </div>`;
     this.panel.querySelector<HTMLButtonElement>('[data-voice="preview"]')!.onclick = () => {
       void this.togglePreview();

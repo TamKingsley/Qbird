@@ -5184,12 +5184,16 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
 .voice-meter{display:flex;align-items:center;gap:2px;flex:1;min-width:90px;height:26px}
 .voice-meter i{flex:1;min-width:2px;height:8%;border-radius:2px;background:var(--accent);opacity:.7;transition:height .09s linear}
 .voice-rec-hint,.voice-review-label{font-size:var(--fs-mini);color:var(--text-2);white-space:nowrap}
-.voice-rec-done,.voice-review-send{padding:5px 12px;border:1px solid var(--accent);border-radius:7px;background:var(--accent);color:var(--on-accent);font-size:var(--fs-meta);cursor:pointer}
+.voice-review-actions{display:flex;align-items:center;gap:14px;margin-left:auto;flex:none}
+.voice-text-btn{border:0;background:none;padding:4px 0;color:var(--text-2);font-size:var(--fs-meta);cursor:pointer;white-space:nowrap}
+.voice-text-btn:hover{color:var(--accent)}
+.voice-rec-done,.voice-review-send{padding:6px 16px;border:1px solid var(--accent);border-radius:7px;background:var(--accent);color:var(--on-accent);font-size:var(--fs-meta);cursor:pointer;font-weight:600}
 .voice-rec-done:hover,.voice-review-send:hover{filter:brightness(1.06)}
+.voice-review-send:disabled{opacity:.6;cursor:not-allowed}
 .voice-review-play{flex:none;width:30px;height:30px;border:1px solid var(--line);border-radius:50%;background:var(--accent);color:var(--on-accent);font-size:12px;line-height:1;cursor:pointer;display:grid;place-items:center}
 .voice-review-wave{display:flex;align-items:center;gap:2px;flex:1;min-width:70px;height:24px}
 .voice-review-wave i{flex:1;min-width:2px;border-radius:2px;background:var(--text-3);opacity:.5}
-.voice-review-time{font-size:var(--fs-mini);color:var(--text-2);font-variant-numeric:tabular-nums}
+.voice-review-time{font-size:var(--fs-mini);color:var(--text-2);font-variant-numeric:tabular-nums;flex:none;white-space:nowrap}
 .voice-mic-desc{margin:0 0 8px;color:var(--text-2);line-height:1.6}
 .voice-mic-steps{margin:0;padding-left:18px;color:var(--text-2);line-height:1.8;font-size:var(--fs-meta)}
 .voice-bubble{min-width:180px;max-width:min(340px,70%)}
