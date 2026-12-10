@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const style = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+const index = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const lib = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
 const direct = readFileSync(new URL("../src/direct_chat.ts", import.meta.url), "utf8");
 const group = readFileSync(new URL("../src/group_chat.ts", import.meta.url), "utf8");
@@ -13,7 +14,11 @@ const group = readFileSync(new URL("../src/group_chat.ts", import.meta.url), "ut
 
 test("the main window cannot shrink below the width the drawer needs", () => {
   assert.match(lib, /\.min_inner_size\(920\.0, 480\.0\)/);
-  assert.match(style, /body \{[^}]*min-width: 920px;/);
+  assert.match(index, /<body class="main-window">/);
+  assert.match(style, /body\.main-window \{[^}]*min-width: 920px;/);
+  // The records window is 880px wide and shares style.css: it must not inherit
+  // the main window's floor, or it would grow a horizontal scrollbar.
+  assert.doesNotMatch(style, /^body \{[^}]*min-width: 920px;/m);
 });
 
 test("an open drawer never pushes the chat below its 320px floor", () => {

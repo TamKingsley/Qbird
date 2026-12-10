@@ -19,8 +19,11 @@ textarea {
 }
 body {
   margin: 0;
-  /* Matches the main window's min_inner_size in lib.rs: rail 70 + list 250 +
-     chat 320 + an open info drawer 240 still fit, so nothing is clipped. */
+}
+/* Matches the main window's min_inner_size in lib.rs: rail 70 + list 250 +
+   chat 320 + an open info drawer 240 still fit, so nothing is clipped. Scoped
+   to index.html — the records window (880px wide) shares this stylesheet. */
+body.main-window {
   min-width: 920px;
 }
 button {
