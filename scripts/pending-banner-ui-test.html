@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Pending banner acceptance</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <style>
+      body {
+        margin: 16px;
+        background: #faf6f0;
+        font-family: system-ui, sans-serif;
+      }
+      #app {
+        height: 420px;
+        border: 1px solid #ddd;
+        border-radius: 10px;
+        background: #fff;
+      }
+      .chat-header {
+        height: 48px;
+        display: flex;
+        align-items: center;
+        padding: 0 16px;
+        font-weight: 600;
+      }
+      #result {
+        font-weight: 600;
+      }
+      #steps {
+        font:
+          12px/1.7 ui-monospace,
+          monospace;
+        color: #6d5d4b;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <p id="result">Running…</p>
+    <div id="app">
+      <div class="chat-header">Project Group</div>
+      <div id="group-history">
+        <div id="group-messages">
+          <div class="message-row incoming" data-id="m1">
+            <div class="message-bubble">
+              <span class="message-text">@Me please review</span>
+              <small class="mention-badge">@我</small>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <pre id="steps"></pre>
+    <script type="module">
+      const self = "a".repeat(64);
+      let unread = 1;
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (command) => {
+          switch (command) {
+            case "v1_pending_file_offers":
+              return [];
+            case "v1_list_conversations":
+              return [
+                {
+                  id: "d".repeat(32),
+                  kind: "group",
+                  last_body: "new message",
+                  unread,
+                  muted: false,
+                  pinned: false,
+                },
+              ];
+            case "identity_fingerprint":
+              return self;
+            default:
+              return null;
+          }
+        },
+      };
+      window.isTauri = true;
+      localStorage.removeItem("qbird.group-mentions.viewed");
+
+      const result = document.querySelector("#result");
+      const steps = document.querySelector("#steps");
+      const lines = [];
+      const assert = (ok, message) => {
+        if (!ok) throw Error(message);
+        lines.push("PASS " + message);
+        steps.textContent = lines.join("\n");
+      };
+      const tick = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
+      const host = () => document.querySelector(".pending-banner");
+      const summary = () => host()?.querySelector(".pending-banner-text")?.textContent ?? "";
+
+      try {
+        await import("/src/mention_banner.ts");
+        const { PendingBanner } = await import("/src/pending_banner.ts");
+        new PendingBanner().start();
+        await tick();
+
+        assert(!!host() && !host().hidden, "banner visible with mention + unread");
+        assert(summary().includes("提及 1"), "summary counts the mention");
+        assert(summary().includes("未读消息 1"), "summary counts the unread chat");
+
+        host().querySelector(".pending-banner-toggle").click();
+        await tick();
+        assert(!host().querySelector(".pending-banner-body").hidden, "expand opens the details");
+
+        host().querySelector(".pending-banner-body .pending-item").click();
+        await tick();
+        assert(!summary().includes("提及"), "jumping to the mention clears it");
+        assert(summary().includes("未读消息 1"), "unread chat is still pending");
+
+        host().querySelector(".pending-banner-close").click();
+        await tick();
+        assert(host().hidden, "close hides the banner immediately");
+        await tick(3400);
+        assert(host().hidden, "close survives the 3s refresh");
+
+        unread = 2;
+        await tick(3400);
+        assert(!host().hidden, "a new unread count brings the banner back");
+        assert(summary().includes("未读消息 1"), "new unread count is counted");
+        assert(!summary().includes("提及"), "dismissed mention stays dismissed");
+
+        result.textContent = "PASS — 8/8 pending banner checks";
+      } catch (error) {
+        result.textContent = "FAIL — " + error.message;
+        steps.textContent = lines.join("\n") + "\nFAIL " + error.message;
+      }
+    </script>
+  </body>
+</html>
