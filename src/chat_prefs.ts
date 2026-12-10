@@ -54,7 +54,12 @@ export async function writeShowGroupNames(value: boolean): Promise<void> {
 /// Screenshot preference: hide the main window while capturing. Defaults to true
 /// so Qbird itself never lands in its own screenshot; the general settings tab
 /// can turn it off to capture the chat window on purpose.
-const CAPTURE_HIDE_MAIN_PREF = "capture.hideMain";
+///
+/// The key MUST carry the `ui_` prefix: `v1_ui_pref`/`v1_set_ui_pref` reject
+/// every other prefix so UI code can never rewrite feature flags. The old
+/// `capture.hideMain` key was silently rejected on both read and write, which
+/// made the settings checkbox a no-op.
+const CAPTURE_HIDE_MAIN_PREF = "ui_capture_hide_main";
 
 export async function readCaptureHideMain(): Promise<boolean> {
   return (await readUiPref(CAPTURE_HIDE_MAIN_PREF)) !== "0";
