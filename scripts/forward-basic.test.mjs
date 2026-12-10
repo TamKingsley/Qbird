@@ -62,6 +62,36 @@ test("both chats re-queue attachments through the existing file commands", () =>
   }
 });
 
+test("a mixed bubble is forwarded as one item with all of its parts", () => {
+  for (const [name, src] of [
+    ["direct", direct],
+    ["group", group],
+  ]) {
+    assert.ok(src.includes("partsFromManifest"), `${name} must replay the mixed manifest`);
+    assert.ok(src.includes("partsFromBatch"), `${name} must cover legacy batches`);
+    assert.ok(src.includes("partsMessageIds"), `${name} must delete every part of a bubble`);
+    assert.ok(src.includes("partsCopyText"), `${name} must copy the text of a mixed bubble`);
+    // Selection and the row id follow the bubble anchor, not the clicked image.
+    assert.match(
+      src,
+      /batchAnchors\.get\(batch\)/,
+      `${name} must key the bubble by its anchor message`,
+    );
+  }
+});
+
+test("right-click answers on the whole bubble, not only on its picture", () => {
+  assert.ok(direct.includes("batchMenu"), "direct mixed bubble needs its own menu");
+  assert.ok(
+    /bubble\.addEventListener\("contextmenu", \(event\)\s*=>\s*this\.batchMenu/.test(direct),
+    "direct bubble must bind the menu to the bubble element",
+  );
+  assert.ok(
+    /batch \? this\.messages\.find\(\(item\) => item\.id === rowId\)/.test(group),
+    "group bubble menu must target the bubble anchor",
+  );
+});
+
 test("forward copy exists in the shared dictionary", () => {
   for (const key of [
     "多选消息",

@@ -619,3 +619,22 @@ fn group_invite_creates_the_group_for_the_invited_member() {
     assert!(groups.iter().any(|item| item.id == group.id && item.name == "Team"));
     assert!(alice.store.lock().unwrap().next_pending_control(None).unwrap().is_none());
 }
+
+#[test]
+fn preview_fallback_drops_thumbnails_but_keeps_the_card() {
+    let text = protocol::ForwardEntry {
+        sender_name: "Alice".to_owned(), created_at: 10, body: "看看这张".to_owned(),
+        kind: "text".to_owned(), file_name: None, preview: None,
+    };
+    let image = protocol::ForwardEntry {
+        sender_name: "Alice".to_owned(), created_at: 10, body: "photo.png".to_owned(),
+        kind: "file".to_owned(), file_name: Some("photo.png".to_owned()),
+        preview: Some("data:image/jpeg;base64,AAAA".to_owned()),
+    };
+    let stripped = without_previews(vec![text.clone(), image.clone()]);
+    assert_eq!(stripped.len(), 2);
+    assert!(stripped.iter().all(|entry| entry.preview.is_none()));
+    assert_eq!(stripped[0], text);
+    assert_eq!(stripped[1].file_name, image.file_name);
+    assert_eq!(stripped[1].body, image.body);
+}

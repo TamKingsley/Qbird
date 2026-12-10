@@ -5,6 +5,7 @@ import { showImage } from './image_viewer';
 import { base64ToBytes, pluginUrl } from './plugin_view';
 import { recallItems, showContextMenu, type ContextItem } from './context_menu';
 import { ForwardFlow, type ForwardItem, type ForwardTarget } from './forward_flow';
+import { isImagePart, partsCopyText, partsFromBatch, partsFromManifest, partsMessageIds, partsText, type ForwardPart } from './forward_parts';
 import { isForwardCard, openForwardDetail, sendMergedForward } from './merged_forward';
 import { workspace, type LoadedTab } from './workspace';
 import { linkifiedText } from './linkify';
@@ -175,7 +176,8 @@ export class GroupChat {
       caption: async (target, text) => {
         await invoke('v1_queue_group', { groupId: target.id, body: text, replyTo: null, mentions: [] });
       },
-      merged: (items, target) => sendMergedForward(items, target),
+      merged: (items, target) =>
+        sendMergedForward(items, target, { kind: 'group', id: this.groupId }),
       repaint: () => this.paint('preserve'),
       notify: (message) => this.notify(message),
       refresh: async () => { await this.load(false, true); },
@@ -355,18 +357,54 @@ export class GroupChat {
       body: message.body,
       kind: message.kind === 'file' ? 'file' : 'text',
       file_name: message.file_name,
+      parts: message.kind === 'file'
+        ? [{ kind: 'file', message_id: message.id, file_name: message.file_name, body: message.body }]
+        : [{ kind: 'text', text: message.body }],
     };
   }
 
+  /// One selectable item per visible bubble: a mixed image+text bubble carries
+  /// every image plus its caption, so forwarding never loses the text or the
+  /// other pictures. `id` is the bubble anchor used by selection mode.
   private forwardItemById(id: string): ForwardItem | null {
     const message = this.messages.find((item) => item.id === id);
-    return message ? this.forwardItem(message) : null;
+    if (!message) return null;
+    const batch = this.batches.get(id);
+    if (!batch) return this.forwardItem(message);
+    const anchorId = this.batchAnchors.get(batch) ?? id;
+    const anchor = this.messages.find((item) => item.id === anchorId) ?? message;
+    const manifest = this.batchContents.get(batch);
+    const parts: ForwardPart[] = manifest
+      ? partsFromManifest(
+          manifest,
+          (messageId) => this.messages.find((item) => item.id === messageId) ?? null,
+        )
+      : partsFromBatch(
+          this.batchCaptions.get(batch) ?? '',
+          this.messages
+            .filter((item) => this.batches.get(item.id) === batch)
+            .map((item) => ({ id: item.id, file_name: item.file_name, body: item.body })),
+        );
+    if (!parts.length) return this.forwardItem(message);
+    return {
+      id: anchorId,
+      sender_name: anchor.sender === this.self ? (this.selfName() || t('我')) : anchor.sender_name,
+      created_at: anchor.created_at,
+      body: partsText(parts) || anchor.body,
+      kind: 'file',
+      file_name: null,
+      parts,
+    };
   }
 
   private async copyForwardItems(items: ForwardItem[]): Promise<void> {
     const text = items
       .map((item) =>
-        item.kind === 'file' ? `[${t('文件')}] ${item.file_name ?? item.body}` : item.body,
+        item.parts?.length
+          ? partsCopyText(item.parts, t('文件'))
+          : item.kind === 'file'
+            ? `[${t('文件')}] ${item.file_name ?? item.body}`
+            : item.body,
       )
       .join('\n');
     try {
@@ -378,39 +416,101 @@ export class GroupChat {
 
   private async deleteLocalMany(ids: string[]): Promise<void> {
     if (!isTauri() || !ids.length || !this.groupId) return;
-    await invoke('v1_delete_messages', { kind: 'group', id: this.groupId, ids });
+    const expanded = new Set<string>();
+    for (const id of ids) {
+      const batch = this.batches.get(id);
+      if (!batch) {
+        expanded.add(id);
+        continue;
+      }
+      for (const item of this.messages) {
+        if (this.batches.get(item.id) === batch) expanded.add(item.id);
+      }
+    }
+    await invoke('v1_delete_messages', { kind: 'group', id: this.groupId, ids: [...expanded] });
     await this.load();
   }
 
   /// Mirrors DirectChat.sendForward: text carries its origin and attachments are
-  /// re-queued from the backend-resolved local path.
+  /// re-queued from the backend-resolved local path. Attachments always belong
+  /// to this group, so they are resolved here regardless of the target kind.
   private async sendForward(
     items: ForwardItem[],
     target: ForwardTarget,
     progress: (done: number, total: number) => void,
   ): Promise<void> {
+    const partsOf = (item: ForwardItem): ForwardPart[] =>
+      item.parts?.length
+        ? item.parts
+        : [
+            item.kind === 'file'
+              ? { kind: 'file', message_id: item.id, file_name: item.file_name, body: item.body }
+              : { kind: 'text', text: item.body },
+          ];
+    const total = items.reduce((count, item) => count + partsOf(item).length, 0);
     let done = 0;
+    const resolvePath = async (messageId: string): Promise<string> => {
+      const source = await invoke<{ name: string; path: string } | null>(
+        'v1_group_attachment_for_forward',
+        { groupId: this.groupId, messageId },
+      );
+      if (!source) throw new Error(t('文件尚未接收完成或已被移动'));
+      return source.path;
+    };
+    const queueText = async (body: string): Promise<void> => {
+      if (target.kind === 'direct') await invoke('v1_queue_direct', { peer: target.id, body });
+      else await invoke('v1_queue_group', { groupId: target.id, body, replyTo: null, mentions: [] });
+    };
+    const queueFile = async (path: string): Promise<void> => {
+      if (target.kind === 'direct') await invoke('v1_queue_direct_file', { peer: target.id, path });
+      else await invoke('v1_queue_group_file', { groupId: target.id, path });
+    };
+    const queueMixed = async (
+      parts: ({ kind: 'text'; text: string } | { kind: 'image'; path: string })[],
+    ): Promise<void> => {
+      if (target.kind === 'direct')
+        await invoke('v1_queue_direct_mixed', { peer: target.id, parts });
+      else await invoke('v1_queue_group_mixed', { groupId: target.id, parts });
+    };
+
     for (const item of items) {
-      if (target.kind === 'direct') {
-        if (item.kind === 'file') {
-          const source = await invoke<{ name: string; path: string } | null>('v1_attachment_for_forward', { messageId: item.id });
-          if (!source) throw new Error(t('文件尚未接收完成或已被移动'));
-          await invoke('v1_queue_direct_file', { peer: target.id, path: source.path });
-        } else {
-          const label = `${t('转发自')} ${item.sender_name} · ${formatStamp(item.created_at)}`;
-          await invoke('v1_queue_direct', { peer: target.id, body: `${label}\n${item.body}` });
-        }
-      } else {
-        if (item.kind === 'file') {
-          const source = await invoke<{ name: string; path: string } | null>('v1_group_attachment_for_forward', { groupId: target.id, messageId: item.id });
-          if (!source) throw new Error(t('文件尚未接收完成或已被移动'));
-          await invoke('v1_queue_group_file', { groupId: target.id, path: source.path });
-        } else {
-          const label = `${t('转发自')} ${item.sender_name} · ${formatStamp(item.created_at)}`;
-          await invoke('v1_queue_group', { groupId: target.id, body: `${label}\n${item.body}` });
-        }
+      const parts = partsOf(item);
+      const label = `${t('转发自')} ${item.sender_name} · ${formatStamp(item.created_at)}`;
+      const images = new Map<ForwardPart, string>();
+      const files: string[] = [];
+      for (const part of parts) {
+        if (part.kind !== 'file') continue;
+        const path = await resolvePath(part.message_id);
+        if (isImagePart(part)) images.set(part, path);
+        else files.push(path);
       }
-      progress(++done, items.length);
+      if (images.size) {
+        // One mixed bubble keeps the original interleaving on the recipient.
+        const mixed: ({ kind: 'text'; text: string } | { kind: 'image'; path: string })[] = [];
+        let labelled = false;
+        for (const part of parts) {
+          if (part.kind === 'text') {
+            if (!part.text.trim()) continue;
+            mixed.push({ kind: 'text', text: labelled ? part.text : `${label}\n${part.text}` });
+            labelled = true;
+          } else {
+            const path = images.get(part);
+            if (path) mixed.push({ kind: 'image', path });
+          }
+        }
+        if (!labelled) mixed.unshift({ kind: 'text', text: label });
+        await queueMixed(mixed);
+        for (const path of files) await queueFile(path);
+      } else {
+        const text = parts
+          .filter((part): part is { kind: 'text'; text: string } => part.kind === 'text')
+          .map((part) => part.text)
+          .join('\n');
+        if (text.trim()) await queueText(`${label}\n${text}`);
+        for (const path of files) await queueFile(path);
+      }
+      done += parts.length;
+      progress(done, total);
     }
   }
 
@@ -2179,24 +2279,35 @@ export class GroupChat {
   }
 
   private textMenu(event: MouseEvent, message: GroupMessage): void {
-    const items = recallItems(message.sender === this.self, this.canRecall(message), () => {
-      void this.recall(message);
-    });
+    const item = this.forwardItemById(message.id);
+    const parts = item?.parts ?? [];
+    const composite = parts.length > 1;
+    // A mixed bubble cannot be recalled image by image, so the menu offers the
+    // whole-bubble actions instead of a half-working recall.
+    const items: ContextItem[] = composite
+      ? []
+      : recallItems(message.sender === this.self, this.canRecall(message), () => {
+          void this.recall(message);
+        });
     items.push({
       label: t('多选消息'),
-      run: () => { this.forward.begin(message.id); },
+      run: () => { this.forward.begin(item?.id ?? message.id); },
     });
-    items.push({
-      label: t("复制文字"),
-      run: () => {
-        void navigator.clipboard?.writeText(message.body).catch(() => {});
-      },
-    });
+    const text = composite ? partsText(parts) : message.body;
+    if (text.trim()) {
+      items.push({
+        label: t("复制文字"),
+        run: () => {
+          void navigator.clipboard?.writeText(text).catch(() => {});
+        },
+      });
+    }
     items.push({
       label: t("删除"),
       danger: true,
       run: () => {
-        void this.deleteLocal(message.id);
+        const ids = composite ? partsMessageIds(parts) : [];
+        void this.deleteLocalMany(ids.length ? ids : [message.id]);
       },
     });
     showContextMenu(event, items);
@@ -2337,13 +2448,17 @@ export class GroupChat {
     let previous: GroupMessage | null = null;
     for (const message of this.messages) {
       const incoming = message.sender !== this.self;
-      const row = document.createElement('div'); row.className = `message-row${incoming ? ' incoming' : ''}`; row.dataset.id = message.id;
+      const batch = this.batches.get(message.id);
+      // A batch paints one bubble shared by every image message; selection and
+      // the bubble menu work on the anchor so one click picks the whole bubble.
+      const rowId = batch ? this.batchAnchors.get(batch) ?? message.id : message.id;
+      const row = document.createElement('div'); row.className = `message-row${incoming ? ' incoming' : ''}`; row.dataset.id = rowId;
       if (groupedMessage(previous, message)) row.classList.add('grouped');
       if (this.forward.active) {
         row.classList.add('selecting');
-        if (this.forward.isSelected(message.id)) row.classList.add('selected');
+        if (this.forward.isSelected(rowId)) row.classList.add('selected');
         const circle = document.createElement('span');
-        circle.className = `select-circle${this.forward.isSelected(message.id) ? ' on' : ''}`;
+        circle.className = `select-circle${this.forward.isSelected(rowId) ? ' on' : ''}`;
         circle.setAttribute('aria-hidden', 'true');
         row.append(circle);
       }
@@ -2383,7 +2498,10 @@ export class GroupChat {
         column.append(source);
       }
       const bubble = document.createElement('div'); bubble.className = 'message-bubble';
-      bubble.addEventListener('contextmenu', (event) => this.textMenu(event, message));
+      // The menu must answer a right-click anywhere on the bubble; image cells
+      // inside a batch stop propagation and keep their attachment-specific menu.
+      const menuMessage = batch ? this.messages.find((item) => item.id === rowId) ?? message : message;
+      bubble.addEventListener('contextmenu', (event) => this.textMenu(event, menuMessage));
       if (message.reply_preview) {
         const quote = document.createElement("button");
         quote.className = "quote-block";
@@ -2392,7 +2510,6 @@ export class GroupChat {
         quote.textContent = `${message.reply_sender ?? t("原消息")}：${message.reply_preview}`;
         bubble.append(quote);
       }
-      const batch = this.batches.get(message.id);
       if (batch) {
         if (this.renderedBatches.has(batch)) continue;
         this.renderedBatches.add(batch);

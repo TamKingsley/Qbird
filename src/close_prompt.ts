@@ -16,7 +16,7 @@ export function dismissClosePrompt(): void {
 export function showClosePrompt(onDone?: (choice: CloseChoice | null) => void): void {
   if (prompt) return;
   prompt = document.createElement("div");
-  prompt.className = "close-dialog-backdrop";
+  prompt.className = "close-dialog-backdrop top-layer";
   prompt.innerHTML = `
     <div class="close-dialog" role="dialog" aria-modal="true" aria-labelledby="close-dialog-title">
       <span class="eyebrow">${t("close.eyebrow")}</span>

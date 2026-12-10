@@ -54,3 +54,83 @@ test("the UI loads card ids and opens a detail dialog", () => {
   assert.ok(module.includes("openForwardDetail"), "detail dialog must be reachable");
   assert.ok(module.includes("sendMergedForward"), "compose path must be available");
 });
+
+test("a merged card builds one entry per part and keeps files downloadable", () => {
+  const module = read("../src/merged_forward.ts");
+  assert.ok(module.includes("composeParts"), "items must expand into their bubble parts");
+  assert.ok(
+    module.includes("ForwardSource"),
+    "attachments must be resolved from their source chat",
+  );
+  assert.ok(
+    module.includes("v1_group_attachment_for_forward"),
+    "group files must be resolved from the source group",
+  );
+  assert.ok(
+    module.includes("v1_queue_direct_file") && module.includes("v1_queue_group_file"),
+    "files must travel as real transfers alongside the card",
+  );
+  assert.ok(module.includes("missingFiles"), "a moved source file must be reported");
+});
+
+test("thumbnails follow the source conversation, not the forwarding target", () => {
+  const module = read("../src/merged_forward.ts");
+  assert.ok(
+    module.includes(
+      'source.kind === "direct" ? "v1_forward_thumbnail" : "v1_group_forward_thumbnail"',
+    ),
+    "cross-kind forwards must resolve thumbnails from the source chat",
+  );
+  assert.ok(
+    !/target\.kind === "direct" \? "v1_forward_thumbnail"/.test(module),
+    "the target kind must never pick the thumbnail command",
+  );
+});
+
+test("image entries render as bubbles with a bounded preview", () => {
+  const module = read("../src/merged_forward.ts");
+  const css = read("../src/style.css");
+  const protocol = read("../src-tauri/src/protocol.rs");
+  const storage = read("../src-tauri/src/storage.rs");
+  const state = read("../src-tauri/src/app_state.rs");
+
+  assert.ok(module.includes("preview?: string | null"), "entries must accept a preview");
+  assert.ok(module.includes("v1_forward_thumbnail"), "direct thumbnails must be generated");
+  assert.ok(module.includes("v1_group_forward_thumbnail"), "group thumbnails must be generated");
+  assert.ok(module.includes("showImage"), "image bubbles must open the normal viewer");
+  assert.ok(module.includes("outgoing ?"), "bubbles must keep original left/right alignment");
+  assert.ok(css.includes(".forward-detail-bubble.image img"), "thumbnail style must exist");
+  assert.ok(css.includes(".forward-detail-row.outgoing"), "outgoing bubble style must exist");
+
+  assert.ok(protocol.includes("pub preview: Option<String>"), "wire entry must carry preview");
+  assert.ok(protocol.includes("MAX_FORWARD_PREVIEW_BYTES"), "preview size must be bounded");
+  assert.ok(storage.includes("if version < 35"), "schema migration must add the preview column");
+  assert.ok(state.includes("fn forward_thumbnail"), "sender must build a bounded thumbnail");
+});
+
+test("a mixed bubble stays one record in the card and one bubble in the detail", () => {
+  const module = read("../src/merged_forward.ts");
+  assert.ok(module.includes("groupForwardEntries"), "detail must regroup pieces into bubbles");
+  assert.ok(module.includes("forward-detail-bubble stack"), "mixed bubbles need a stacked layout");
+  assert.match(module, /items\.length/, "the title must count bubbles, not pieces");
+});
+
+test("old peers still receive the card after rejecting thumbnails", () => {
+  const transport = read("../src-tauri/src/chat_transport.rs");
+  assert.ok(transport.includes("without_previews"), "sender must be able to drop thumbnails");
+  assert.ok(transport.includes("preview_unsupported"), "the rejecting peer must be remembered");
+  assert.ok(
+    transport.includes("deliver_group_text"),
+    "group cards must use the same fallback path",
+  );
+});
+
+test("forwarding a mixed bubble requeues it as one mixed message", () => {
+  for (const [name, src] of [
+    ["direct", read("../src/direct_chat.ts")],
+    ["group", read("../src/group_chat.ts")],
+  ]) {
+    assert.ok(src.includes("v1_queue_direct_mixed"), `${name} must reuse the mixed queue`);
+    assert.ok(src.includes("v1_queue_group_mixed"), `${name} must reuse the group mixed queue`);
+  }
+});

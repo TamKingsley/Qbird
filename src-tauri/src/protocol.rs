@@ -21,6 +21,10 @@ pub struct ForwardEntry {
     pub body: String,
     pub kind: String,
     pub file_name: Option<String>,
+    /// Small data URL generated on the sender so image/sticker entries keep
+    /// their original bubble shape. Missing on legacy bundles.
+    #[serde(default)]
+    pub preview: Option<String>,
 }
 
 /// A chat-log card: the receiver stores one message plus these entries.
@@ -32,7 +36,12 @@ pub struct ForwardBundle {
 }
 
 pub const MAX_FORWARD_ENTRIES: usize = 50;
-pub const MAX_FORWARD_WIRE: usize = 200_000;
+/// Payload budget for one bundle. The frame wrapper (version tag and JSON
+/// escaping) adds bytes on top, so this stays below `MAX_FRAME`; a payload that
+/// passes `valid_forward` must also pass the size check in `write_frame`.
+pub const MAX_FORWARD_WIRE: usize = 190_000;
+/// Per-entry thumbnail cap. Keeps a whole bundle inside MAX_FRAME (200 KiB).
+pub const MAX_FORWARD_PREVIEW_BYTES: usize = 32 * 1024;
 
 /// One ordered text/image part in a mixed message bubble.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,6 +295,11 @@ fn valid_forward(title: &str, entries: &[ForwardEntry], body: &str, logical: i64
                 && entry.created_at > 0 && !entry.body.is_empty() && entry.body.len() <= MAX_BODY
                 && matches!(entry.kind.as_str(), "text" | "file")
                 && entry.file_name.as_ref().is_none_or(|name| valid_file_name(name))
+                && entry.preview.as_ref().is_none_or(|value| {
+                    value.starts_with("data:image/")
+                        && value.len() <= MAX_FORWARD_PREVIEW_BYTES
+                        && !value.chars().any(|c| c.is_control())
+                })
         })
         && !body.is_empty() && body.len() <= MAX_BODY && logical > 0
         && serde_json::to_vec(payload).is_ok_and(|bytes| bytes.len() <= MAX_FORWARD_WIRE)
@@ -538,7 +552,7 @@ mod tests {
     fn forward_cards_roundtrip_and_reject_invalid_bundles() {
         let entry = ForwardEntry {
             sender_name: "林小满".into(), created_at: 100, body: "周五三点评审".into(),
-            kind: "text".into(), file_name: None,
+            kind: "text".into(), file_name: None, preview: None,
         };
         let payload = Payload::ForwardDirect {
             id: "f1".into(), bundle_id: "f1".into(), title: "聊天记录（1 条）".into(),
@@ -572,6 +586,29 @@ mod tests {
             while entries.len() <= MAX_FORWARD_ENTRIES { entries.push(entry.clone()); }
         }
         assert!(write_frame(Vec::new(), &many).is_err());
+    }
+
+    #[test]
+    fn forward_entry_preview_is_backward_compatible_and_bounded() {
+        let legacy = r#"{"sender_name":"a","created_at":1,"body":"x","kind":"text","file_name":null}"#;
+        let entry: ForwardEntry = serde_json::from_str(legacy).unwrap();
+        assert_eq!(entry.preview, None);
+
+        let mut valid = entry.clone();
+        valid.preview = Some(format!("data:image/png;base64,{}", "A".repeat(64)));
+        let payload = Payload::ForwardDirect {
+            id: "f1".into(), bundle_id: "f1".into(), title: "聊天记录（1 条）".into(),
+            entries: vec![valid.clone()], body: "聊天记录（1 条）".into(), created_at: 2, logical: 1,
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &payload).unwrap();
+        assert_eq!(read_frame(Cursor::new(&bytes)).unwrap(), payload);
+
+        let mut bad = payload;
+        if let Payload::ForwardDirect { entries, .. } = &mut bad {
+            entries[0].preview = Some("https://example.invalid/x.png".into());
+        }
+        assert!(write_frame(Vec::new(), &bad).is_err());
     }
 
     #[test]

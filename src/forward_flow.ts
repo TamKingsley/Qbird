@@ -8,6 +8,7 @@
 /// a stale or forged path cannot be forwarded.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { t, trError } from "./i18n";
+import { partsCopyText, type ForwardPart } from "./forward_parts";
 
 export type ForwardItem = {
   id: string;
@@ -16,6 +17,10 @@ export type ForwardItem = {
   body: string;
   kind: "text" | "file";
   file_name: string | null;
+  /// Every piece of the visible bubble in display order. A mixed image+text
+  /// bubble is one selectable item, so forwarding must carry all parts; older
+  /// single-message items fall back to `body`/`file_name`.
+  parts?: ForwardPart[];
 };
 export type ForwardTarget = { id: string; kind: "direct" | "group"; name: string };
 export type ForwardSend = (
@@ -34,7 +39,10 @@ export type ForwardHooks = {
   /** Queue the optional note that travels with the forward. */
   caption: (target: ForwardTarget, text: string) => Promise<void>;
   /** Present only when merged forwarding is available; the button hides otherwise. */
-  merged?: (items: ForwardItem[], target: ForwardTarget) => Promise<void>;
+  merged?: (
+    items: ForwardItem[],
+    target: ForwardTarget,
+  ) => Promise<{ missingFiles: number } | void>;
   /** Re-render the message list so selection circles appear or disappear. */
   repaint: () => void;
   notify: ForwardNotify;
@@ -382,13 +390,17 @@ export class ForwardFlow {
     title.textContent = `${t("聊天记录")}（${items.length} ${t("条")}）`;
     host.append(title);
     for (const item of items.slice(0, 4)) {
-      const line = document.createElement("div");
-      line.className = "forward-preview-line";
-      line.textContent =
-        item.kind === "file"
-          ? `${item.sender_name}：[${t("文件")}] ${item.file_name ?? item.body}`
-          : `${item.sender_name}：${item.body.replace(/\s+/g, " ").slice(0, 40)}`;
-      host.append(line);
+      const text = item.parts?.length
+        ? partsCopyText(item.parts, t("文件"))
+        : item.kind === "file"
+          ? `[${t("文件")}] ${item.file_name ?? item.body}`
+          : item.body;
+      for (const line of text.split("\n").filter(Boolean).slice(0, 2)) {
+        const row = document.createElement("div");
+        row.className = "forward-preview-line";
+        row.textContent = `${item.sender_name}：${line.replace(/\s+/g, " ").slice(0, 40)}`;
+        host.append(row);
+      }
     }
     if (items.length > 4) {
       const more = document.createElement("div");
@@ -410,9 +422,11 @@ export class ForwardFlow {
     this.sending = true;
     try {
       if (caption) await this.hooks.caption(target, caption);
+      let missingFiles = 0;
       if (merged && this.hooks.merged) {
         status.textContent = `${t("正在转发")} ${items.length}`;
-        await this.hooks.merged(items, target);
+        const result = await this.hooks.merged(items, target);
+        missingFiles = result?.missingFiles ?? 0;
       } else {
         await this.hooks.send(items, target, (done, total) => {
           status.textContent = `${t("正在转发")} ${done}/${total}`;
@@ -422,6 +436,8 @@ export class ForwardFlow {
       this.cancel();
       await this.hooks.refresh();
       this.hooks.notify(t("转发完成"));
+      if (missingFiles)
+        this.hooks.notify(t("有 {n} 个文件已不在原位置，未能随聊天记录转发", { n: missingFiles }));
     } catch (error) {
       status.textContent = trError(error, t("转发失败"));
       button.disabled = false;

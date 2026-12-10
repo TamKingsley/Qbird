@@ -864,6 +864,7 @@ const bySource: Record<string, Entry> = {
   '数据目录磁盘': { zh: '数据目录磁盘', tw: '資料目錄磁碟', en: 'Data directory disk' },
   '文件': { zh: '文件', tw: '檔案', en: 'File' },
   '文件尚未接收完成': { zh: '文件尚未接收完成', tw: '檔案尚未接收完成', en: 'File not fully received yet' },
+  '有 {n} 个文件已不在原位置，未能随聊天记录转发': { zh: '有 {n} 个文件已不在原位置，未能随聊天记录转发', tw: '有 {n} 個檔案已不在原位置，未能隨聊天記錄轉發', en: '{n} file(s) are no longer at their original location and were not forwarded with the chat log' },
   '文件过大、不是文本或无法读取，未能预览': { zh: '文件过大、不是文本或无法读取，未能预览', tw: '檔案過大、不是文本或无法讀取，未能預覽', en: 'File too large, not text, or unreadable; no preview' },
   '文字': { zh: '文字', tw: '文字', en: 'Text' },
   '新成员只能看到加入之后的消息；邀请会在对方在线时送达。': { zh: '新成员只能看到加入之后的消息；邀请会在对方在线时送达。', tw: '新成員只能看到加入之後的訊息；邀請會在對方線上時送達。', en: 'New members only see messages after joining; invites deliver when they are online.' },

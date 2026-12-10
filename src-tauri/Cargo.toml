@@ -14,9 +14,9 @@ tauri-build = { version = "=2.7.6", features = [] }
 
 [dependencies]
 tauri = { version = "=2.12.7", features = ["tray-icon", "image-png"] }
-# Same version and png-only feature set tauri already pulls in via `image-png`,
-# so the capture encoder adds no new build graph.
-image = { version = "=0.25.10", default-features = false, features = ["png"] }
+# Decoders cover the image/sticker formats forwarded in chat; the encoder is
+# used to shrink them into bounded chat-log previews.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-single-instance = "=2.5.5"
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
