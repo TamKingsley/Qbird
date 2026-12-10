@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 34;
+const SCHEMA_VERSION: i64 = 35;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -1308,6 +1308,23 @@ impl Store {
             )?;
             transaction.commit()?;
         }
+        if version < 35 {
+            let transaction = connection.transaction()?;
+            // Image/sticker entries carry a small data-URL thumbnail so the
+            // chat-log detail can replay the original bubble shape. Tests can
+            // rewind user_version on a DB that already has the column, so the
+            // ALTER must stay idempotent.
+            let has_preview = {
+                let mut columns = transaction.prepare("PRAGMA table_info(forward_entries)")?;
+                let names = columns.query_map([], |row| row.get::<_, String>(1))?;
+                names.collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|name| name == "preview")
+            };
+            if !has_preview {
+                transaction.execute_batch("ALTER TABLE forward_entries ADD COLUMN preview TEXT;")?;
+            }
+            transaction.execute_batch("PRAGMA user_version = 35;")?;
+            transaction.commit()?;
+        }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
     }
 
@@ -1818,9 +1835,9 @@ impl Store {
         let tx = self.connection.unchecked_transaction()?;
         for (position, entry) in entries.iter().enumerate() {
             tx.execute(
-                "INSERT OR REPLACE INTO forward_entries(message_id, position, sender_name, created_at, body, kind, file_name)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![message_id, position as i64, entry.sender_name, entry.created_at, entry.body, entry.kind, entry.file_name],
+                "INSERT OR REPLACE INTO forward_entries(message_id, position, sender_name, created_at, body, kind, file_name, preview)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![message_id, position as i64, entry.sender_name, entry.created_at, entry.body, entry.kind, entry.file_name, entry.preview],
             )?;
         }
         tx.commit()?;
@@ -1830,13 +1847,13 @@ impl Store {
     /// Returns the stored bundle entries for a chat-log card, in original order.
     pub fn list_forward_entries(&self, message_id: &str) -> Result<Vec<crate::protocol::ForwardEntry>> {
         let mut statement = self.connection.prepare(
-            "SELECT sender_name, created_at, body, kind, file_name FROM forward_entries
+            "SELECT sender_name, created_at, body, kind, file_name, preview FROM forward_entries
              WHERE message_id = ?1 ORDER BY position",
         )?;
         let rows = statement.query_map([message_id], |row| {
             Ok(crate::protocol::ForwardEntry {
                 sender_name: row.get(0)?, created_at: row.get(1)?, body: row.get(2)?,
-                kind: row.get(3)?, file_name: row.get(4)?,
+                kind: row.get(3)?, file_name: row.get(4)?, preview: row.get(5)?,
             })
         })?;
         rows.collect()
@@ -5921,11 +5938,12 @@ mod tests {
         let entries = vec![
             crate::protocol::ForwardEntry {
                 sender_name: "Alice".to_owned(), created_at: 10, body: "first".to_owned(),
-                kind: "text".to_owned(), file_name: None,
+                kind: "text".to_owned(), file_name: None, preview: None,
             },
             crate::protocol::ForwardEntry {
                 sender_name: "Carol".to_owned(), created_at: 11, body: "report.pdf".to_owned(),
                 kind: "file".to_owned(), file_name: Some("report.pdf".to_owned()),
+                preview: Some("data:image/png;base64,AAAA".to_owned()),
             },
         ];
         store.store_forward_entries(&card.id, &entries).unwrap();

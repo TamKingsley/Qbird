@@ -54,3 +54,24 @@ test("the UI loads card ids and opens a detail dialog", () => {
   assert.ok(module.includes("openForwardDetail"), "detail dialog must be reachable");
   assert.ok(module.includes("sendMergedForward"), "compose path must be available");
 });
+
+test("image entries render as bubbles with a bounded preview", () => {
+  const module = read("../src/merged_forward.ts");
+  const css = read("../src/style.css");
+  const protocol = read("../src-tauri/src/protocol.rs");
+  const storage = read("../src-tauri/src/storage.rs");
+  const state = read("../src-tauri/src/app_state.rs");
+
+  assert.ok(module.includes("preview?: string | null"), "entries must accept a preview");
+  assert.ok(module.includes("v1_forward_thumbnail"), "direct thumbnails must be generated");
+  assert.ok(module.includes("v1_group_forward_thumbnail"), "group thumbnails must be generated");
+  assert.ok(module.includes("showImage"), "image bubbles must open the normal viewer");
+  assert.ok(module.includes("outgoing ?"), "bubbles must keep original left/right alignment");
+  assert.ok(css.includes(".forward-detail-bubble.image img"), "thumbnail style must exist");
+  assert.ok(css.includes(".forward-detail-row.outgoing"), "outgoing bubble style must exist");
+
+  assert.ok(protocol.includes("pub preview: Option<String>"), "wire entry must carry preview");
+  assert.ok(protocol.includes("MAX_FORWARD_PREVIEW_BYTES"), "preview size must be bounded");
+  assert.ok(storage.includes("if version < 35"), "schema migration must add the preview column");
+  assert.ok(state.includes("fn forward_thumbnail"), "sender must build a bounded thumbnail");
+});

@@ -473,6 +473,8 @@ pub fn run() {
             app_state::v1_queue_forward_group,
             app_state::v1_forward_entries,
             app_state::v1_forward_message_ids,
+            app_state::v1_forward_thumbnail,
+            app_state::v1_group_forward_thumbnail,
             app_state::v1_queue_direct_images,
             app_state::v1_queue_group_images,
             app_state::v1_queue_direct_mixed,
