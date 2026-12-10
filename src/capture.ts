@@ -145,80 +145,41 @@ let toolDown = false;
 
 // --- Toolbar placement ---------------------------------------------------
 //
-// The toolbar is positioned with left/top (not a fixed flex row) so it can be
-// dragged clear of the region being selected. The position is remembered per
-// machine and re-clamped on restore, because viewport size changes with DPI
-// scale and monitor layout.
-const TOOLBAR_POS_KEY = "qbird.capture.toolbar";
+// WeChat-style: the toolbar only exists while a selection does. It anchors
+// below the selection (flipping above when the screen edge is near) so it never
+// covers the region being captured, and follows the selection live as it is
+// moved or resized.
+const TOOLBAR_GAP = 10;
 const TOOLBAR_MARGIN = 12;
-let toolbarDrag: { x: number; y: number; left: number; top: number } | null = null;
 
-function placeToolbar(left: number, top: number): void {
-  const maxLeft = Math.max(
+function anchorToolbar(): void {
+  if (!toolbar.classList.contains("visible")) return;
+  const width = toolbar.offsetWidth;
+  const height = toolbar.offsetHeight;
+  const left = clamp(
+    rect.x + rect.w / 2 - width / 2,
     TOOLBAR_MARGIN,
-    window.innerWidth - toolbar.offsetWidth - TOOLBAR_MARGIN,
+    Math.max(TOOLBAR_MARGIN, window.innerWidth - width - TOOLBAR_MARGIN),
   );
-  const maxTop = Math.max(
+  let top = rect.y + rect.h + TOOLBAR_GAP;
+  if (top + height > window.innerHeight - TOOLBAR_MARGIN) {
+    top = rect.y - height - TOOLBAR_GAP;
+  }
+  top = clamp(
+    top,
     TOOLBAR_MARGIN,
-    window.innerHeight - toolbar.offsetHeight - TOOLBAR_MARGIN,
+    Math.max(TOOLBAR_MARGIN, window.innerHeight - height - TOOLBAR_MARGIN),
   );
-  toolbar.style.left = `${clamp(left, TOOLBAR_MARGIN, maxLeft)}px`;
-  toolbar.style.top = `${clamp(top, TOOLBAR_MARGIN, maxTop)}px`;
+  toolbar.style.left = `${left}px`;
+  toolbar.style.top = `${top}px`;
 }
 
-function restoreToolbarPosition(): void {
-  try {
-    const raw = localStorage.getItem(TOOLBAR_POS_KEY);
-    const pos = raw ? (JSON.parse(raw) as { left: number; top: number }) : null;
-    if (pos && Number.isFinite(pos.left) && Number.isFinite(pos.top)) {
-      placeToolbar(pos.left, pos.top);
-      return;
-    }
-  } catch {
-    /* fall through to the default position */
-  }
-  placeToolbar(
-    (window.innerWidth - toolbar.offsetWidth) / 2,
-    window.innerHeight - toolbar.offsetHeight - 28,
-  );
-}
-
-function saveToolbarPosition(): void {
-  try {
-    localStorage.setItem(
-      TOOLBAR_POS_KEY,
-      JSON.stringify({ left: toolbar.offsetLeft, top: toolbar.offsetTop }),
-    );
-  } catch {
-    /* the toolbar position is a convenience, never a requirement */
-  }
-}
-
-function onGripDown(event: PointerEvent): void {
-  if (event.button !== 0) return;
-  event.preventDefault();
-  event.stopPropagation();
-  toolbarDrag = {
-    x: event.clientX,
-    y: event.clientY,
-    left: toolbar.offsetLeft,
-    top: toolbar.offsetTop,
-  };
-  (event.target as Element).setPointerCapture?.(event.pointerId);
-}
-
-function onGripMove(event: PointerEvent): void {
-  if (!toolbarDrag) return;
-  placeToolbar(
-    toolbarDrag.left + event.clientX - toolbarDrag.x,
-    toolbarDrag.top + event.clientY - toolbarDrag.y,
-  );
-}
-
-function onGripUp(): void {
-  if (!toolbarDrag) return;
-  toolbarDrag = null;
-  saveToolbarPosition();
+/// Visibility follows the selection: hidden before the first region is drawn
+/// and again once the selection is cleared.
+function syncToolbar(): void {
+  const hasSelection = rect.w >= 1 && rect.h >= 1;
+  toolbar.classList.toggle("visible", hasSelection);
+  if (hasSelection) anchorToolbar();
 }
 
 // --- Geometry ------------------------------------------------------------
@@ -404,22 +365,23 @@ function renderToolbar(): void {
     );
   }).join("");
   toolbar.innerHTML =
-    `<span class="toolbar-grip" role="button" aria-label="${t("capture.dragToolbar")}" title="${t("capture.dragToolbar")}"></span>` +
     `<div class="tool-group">${toolButtons}</div>` +
     '<div class="tool-group">' +
     `<button type="button" class="tool" data-act="undo" title="${t("capture.undo")} (Ctrl+Z)" aria-label="${t("capture.undo")}"${editor.history.canUndo ? "" : " disabled"}>${toolIcon("undo")}</button>` +
     `<button type="button" class="tool" data-act="redo" title="${t("capture.redo")} (Ctrl+Shift+Z)" aria-label="${t("capture.redo")}"${editor.history.canRedo ? "" : " disabled"}>${toolIcon("redo")}</button>` +
     "</div>" +
     '<div class="properties" data-properties></div>' +
-    `<button type="button" data-act="cancel" title="${t("capture.cancel")} (Esc)">${t("capture.cancel")}</button>` +
-    `<button type="button" data-act="save" title="${t("capture.saveAs")} (Ctrl+S)">${t("capture.saveAs")}</button>` +
-    `<button type="button" class="primary" data-act="confirm" title="${t("capture.confirmHint")} (Enter)">${t("capture.confirm")}</button>`;
+    '<div class="tool-group actions">' +
+    `<button type="button" class="tool" data-act="save" title="${t("capture.saveAs")} (Ctrl+S)" aria-label="${t("capture.saveAs")}">${toolIcon("download")}</button>` +
+    `<button type="button" class="tool danger" data-act="cancel" title="${t("capture.cancel")} (Esc)" aria-label="${t("capture.cancel")}">${toolIcon("close")}</button>` +
+    `<button type="button" class="tool primary" data-act="confirm" title="${t("capture.confirmHint")} (Enter)" aria-label="${t("capture.confirm")}">${toolIcon("check")}</button>` +
+    "</div>";
 
   const props = toolbar.querySelector<HTMLElement>("[data-properties]");
   if (props) activeTool()?.properties?.(props);
 
-  // Re-render changes the toolbar size, so re-clamp it into the viewport.
-  placeToolbar(toolbar.offsetLeft, toolbar.offsetTop);
+  // Re-render changes the toolbar size, so re-anchor it to the selection.
+  anchorToolbar();
 }
 
 function setTool(id: ToolId): void {
@@ -484,6 +446,8 @@ function paint(): void {
   selection.style.height = `${rect.h}px`;
   if (sizeLabel && shot) sizeLabel.textContent = physicalSize(rect, currentScale());
   paintHover();
+  // The toolbar follows the selection live while it is being moved or resized.
+  anchorToolbar();
 }
 
 /// Tracks which application window sits under the cursor. Called on idle pointer
@@ -552,7 +516,6 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
-  if (toolbarDrag) return;
   if (editor.tool !== "select") {
     // Hovering must never paint: only a held button continues a stroke.
     if (!toolDown) return;
@@ -611,6 +574,7 @@ function onPointerUp(event: PointerEvent): void {
     }
     paint();
   }
+  syncToolbar();
   mode = "idle";
   handleDir = "";
 }
@@ -788,11 +752,9 @@ function autoMosaic(block: number): void {
 
 document.addEventListener("pointerdown", onPointerDown);
 document.addEventListener("pointermove", onPointerMove);
-document.addEventListener("pointermove", onGripMove);
 document.addEventListener("pointerup", onPointerUp);
 document.addEventListener("pointercancel", onPointerUp);
-document.addEventListener("pointerup", onGripUp);
-window.addEventListener("resize", () => placeToolbar(toolbar.offsetLeft, toolbar.offsetTop));
+window.addEventListener("resize", anchorToolbar);
 
 document.addEventListener("dblclick", (event) => {
   if (editor.tool !== "select" || mode !== "idle") return;
@@ -813,10 +775,6 @@ toolbar.addEventListener("click", (event) => {
   else if (act === "save") void saveAs();
   else if (act === "undo") undo();
   else if (act === "redo") redo();
-});
-
-toolbar.addEventListener("pointerdown", (event) => {
-  if ((event.target as HTMLElement).closest(".toolbar-grip")) onGripDown(event);
 });
 
 toolbar.addEventListener("mosaic-auto", (event) => {
@@ -980,6 +938,7 @@ function resetEditorState(): void {
   windowHover.classList.remove("visible");
   paint();
   updateScrim();
+  syncToolbar();
 }
 
 /// Loads a fresh shot into the (possibly reused) overlay: reset the editor,
@@ -1005,12 +964,9 @@ async function applyShot(meta: ShotMeta): Promise<void> {
   annotation.height = meta.height;
   renderAnnotations();
   renderToolbar();
-  restoreToolbarPosition();
+  syncToolbar();
   if (loading.isConnected) loading.remove();
   await revealWindow();
-  // Layout only exists once the window is visible, so re-clamp the remembered
-  // toolbar position now that offsetWidth / innerWidth are real numbers.
-  restoreToolbarPosition();
   // Window list powers hover-to-highlight; refreshed per capture and a failure
   // just disables that mode, leaving free-hand selection working.
   windows = await invoke<WindowRect[]>("v1_capture_windows").catch(() => []);

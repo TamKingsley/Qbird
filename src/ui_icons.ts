@@ -42,6 +42,8 @@ const PATHS: Record<string, string> = {
   collapse:
     '<path d="M14.6 9.4V4.2"/><path d="M14.6 9.4h5.2"/><path d="M9.4 14.6v5.2"/><path d="M9.4 14.6H4.2"/>',
   close: '<path d="M6.2 6.2 17.8 17.8"/><path d="M17.8 6.2 6.2 17.8"/>',
+  check: '<path d="M5 12.6 9.8 17.4 19 6.8"/>',
+  download: '<path d="M12 4.2v9.6"/><path d="M7.6 9.8 12 14.2l4.4-4.4"/><path d="M5 19.2h14"/>',
 };
 
 export function toolIcon(name: string): string {
