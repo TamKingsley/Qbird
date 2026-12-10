@@ -7,7 +7,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { t, trError } from "./i18n";
 import { showImage } from "./image_viewer";
-import type { ForwardPart } from "./forward_parts";
+import { isImageName, type ForwardPart } from "./forward_parts";
 
 export type ForwardEntry = {
   sender_name: string;
@@ -20,10 +20,6 @@ export type ForwardEntry = {
 
 let cardIds = new Set<string>();
 let overlay: HTMLElement | null = null;
-
-function isImageName(name: string | null): boolean {
-  return !!name && /\.(png|jpe?g|gif|webp|bmp)$/i.test(name);
-}
 
 function stamp(seconds: number): string {
   const date = new Date(seconds * 1000);
@@ -64,43 +60,100 @@ function closeDetail(): void {
   overlay = null;
 }
 
-function renderEntry(entry: ForwardEntry, mine: string): HTMLElement {
-  const outgoing = entry.sender_name === t("我") || (!!mine && entry.sender_name === mine);
+export type ForwardBubblePart =
+  | { kind: "text"; text: string }
+  | { kind: "image"; preview: string; name: string }
+  | { kind: "file"; name: string };
+
+export type ForwardBubble = {
+  sender_name: string;
+  created_at: number;
+  parts: ForwardBubblePart[];
+};
+
+/// Entries are stored one per bubble piece (a text block or a picture). The
+/// detail must replay the original shape, so consecutive pieces from the same
+/// sender at the same moment collapse back into a single bubble.
+export function groupForwardEntries(entries: readonly ForwardEntry[]): ForwardBubble[] {
+  const bubbles: ForwardBubble[] = [];
+  for (const entry of entries) {
+    const part: ForwardBubblePart =
+      entry.kind === "file"
+        ? entry.preview && isImageName(entry.file_name)
+          ? { kind: "image", preview: entry.preview, name: entry.file_name ?? entry.body }
+          : { kind: "file", name: entry.file_name ?? entry.body }
+        : { kind: "text", text: entry.body };
+    const last = bubbles[bubbles.length - 1];
+    if (last && last.sender_name === entry.sender_name && last.created_at === entry.created_at) {
+      last.parts.push(part);
+    } else {
+      bubbles.push({
+        sender_name: entry.sender_name,
+        created_at: entry.created_at,
+        parts: [part],
+      });
+    }
+  }
+  return bubbles;
+}
+
+function imageNode(preview: string, name: string): HTMLImageElement {
+  const image = document.createElement("img");
+  image.src = preview;
+  image.alt = name || t("图片");
+  image.loading = "lazy";
+  image.addEventListener("click", () => showImage(image.src, image.alt));
+  return image;
+}
+
+function renderBubble(bubble: ForwardBubble, mine: string): HTMLElement {
+  const outgoing = bubble.sender_name === t("我") || (!!mine && bubble.sender_name === mine);
   const row = document.createElement("div");
   row.className = `forward-detail-row ${outgoing ? "outgoing" : "incoming"}`;
 
   const avatar = document.createElement("span");
   avatar.className = "forward-detail-avatar";
-  avatar.textContent = entry.sender_name.slice(0, 1) || "?";
-  avatar.title = entry.sender_name;
+  avatar.textContent = bubble.sender_name.slice(0, 1) || "?";
+  avatar.title = bubble.sender_name;
 
   const column = document.createElement("div");
   column.className = "forward-detail-column";
   const head = document.createElement("div");
   head.className = "forward-detail-head";
-  head.textContent = `${entry.sender_name}  ${stamp(entry.created_at)}`;
-  const bubble = document.createElement("div");
-  bubble.className = "forward-detail-bubble";
+  head.textContent = `${bubble.sender_name}  ${stamp(bubble.created_at)}`;
+  const body = document.createElement("div");
 
-  if (entry.kind === "file") {
-    if (entry.preview && isImageName(entry.file_name)) {
-      bubble.classList.add("image");
-      const image = document.createElement("img");
-      image.src = entry.preview;
-      image.alt = entry.file_name ?? t("图片");
-      image.loading = "lazy";
-      image.addEventListener("click", () => showImage(image.src, image.alt));
-      bubble.append(image);
-    } else {
-      bubble.classList.add("file");
-      const label = document.createElement("span");
-      label.textContent = `[${t("文件")}] ${entry.file_name ?? entry.body}`;
-      bubble.append(label);
-    }
+  const only = bubble.parts.length === 1 ? bubble.parts[0] : null;
+  if (only?.kind === "image") {
+    body.className = "forward-detail-bubble image";
+    body.append(imageNode(only.preview, only.name));
+  } else if (only?.kind === "file") {
+    body.className = "forward-detail-bubble file";
+    body.textContent = `[${t("文件")}] ${only.name}`;
+  } else if (only?.kind === "text") {
+    body.className = "forward-detail-bubble";
+    body.textContent = only.text;
   } else {
-    bubble.textContent = entry.body;
+    // One mixed bubble: keep text and pictures in their original order.
+    body.className = "forward-detail-bubble stack";
+    for (const part of bubble.parts) {
+      if (part.kind === "text") {
+        const chunk = document.createElement("div");
+        chunk.className = "forward-detail-chunk";
+        chunk.textContent = part.text;
+        body.append(chunk);
+      } else if (part.kind === "image") {
+        body.append(imageNode(part.preview, part.name));
+      } else {
+        const chunk = document.createElement("div");
+        chunk.className = "forward-detail-file";
+        chunk.textContent = `[${t("文件")}] ${part.name}`;
+        body.append(chunk);
+      }
+    }
   }
-  column.append(head, bubble);
+
+  column.append(head, body);
   row.append(...(outgoing ? [column, avatar] : [avatar, column]));
   return row;
 }
@@ -140,7 +193,7 @@ export async function openForwardDetail(messageId: string, title: string): Promi
     ]);
     const list = document.createElement("div");
     list.className = "forward-detail-list";
-    for (const entry of entries) list.append(renderEntry(entry, mine));
+    for (const bubble of groupForwardEntries(entries)) list.append(renderBubble(bubble, mine));
     status.replaceWith(list);
   } catch (error) {
     status.textContent = trError(error, t("无法读取聊天记录"));
@@ -246,7 +299,9 @@ export async function sendMergedForward(
     }
   }
   if (!entries.length) return { missingFiles: 0 };
-  const title = `${t("聊天记录")}（${entries.length} ${t("条")}）`;
+  // Count bubbles, not pieces: one mixed bubble must read as one record even
+  // though it produces a text entry plus one entry per picture.
+  const title = `${t("聊天记录")}（${items.length} ${t("条")}）`;
   const command = target.kind === "direct" ? "v1_queue_forward_direct" : "v1_queue_forward_group";
   await invoke(command, { peer: target.id, groupId: target.id, title, entries });
   await refreshForwardCards();

@@ -5338,6 +5338,11 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
 .forward-detail-row.outgoing .forward-detail-bubble{border-radius:13px 13px 3px 13px;background:var(--accent-wash)}
 .forward-detail-bubble.image{padding:5px;line-height:0}
 .forward-detail-bubble.image img{display:block;max-width:min(220px,100%);max-height:180px;border-radius:9px;cursor:zoom-in;object-fit:contain}
+/* A mixed bubble replays text and pictures in their original order. */
+.forward-detail-bubble.stack{display:flex;flex-direction:column;gap:6px;padding:7px}
+.forward-detail-bubble.stack img{display:block;max-width:min(220px,100%);max-height:180px;border-radius:9px;cursor:zoom-in;object-fit:contain}
+.forward-detail-chunk{white-space:pre-wrap;word-break:break-word}
+.forward-detail-file{color:var(--text-2)}
 .forward-detail-bubble.file{display:flex;align-items:center;gap:6px;color:var(--text-2)}
 .forward-detail-body{font-size:13px;color:var(--text-1);line-height:1.6;white-space:pre-wrap;word-break:break-word}
 

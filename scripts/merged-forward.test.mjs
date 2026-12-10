@@ -107,3 +107,30 @@ test("image entries render as bubbles with a bounded preview", () => {
   assert.ok(storage.includes("if version < 35"), "schema migration must add the preview column");
   assert.ok(state.includes("fn forward_thumbnail"), "sender must build a bounded thumbnail");
 });
+
+test("a mixed bubble stays one record in the card and one bubble in the detail", () => {
+  const module = read("../src/merged_forward.ts");
+  assert.ok(module.includes("groupForwardEntries"), "detail must regroup pieces into bubbles");
+  assert.ok(module.includes("forward-detail-bubble stack"), "mixed bubbles need a stacked layout");
+  assert.match(module, /items\.length/, "the title must count bubbles, not pieces");
+});
+
+test("old peers still receive the card after rejecting thumbnails", () => {
+  const transport = read("../src-tauri/src/chat_transport.rs");
+  assert.ok(transport.includes("without_previews"), "sender must be able to drop thumbnails");
+  assert.ok(transport.includes("preview_unsupported"), "the rejecting peer must be remembered");
+  assert.ok(
+    transport.includes("deliver_group_text"),
+    "group cards must use the same fallback path",
+  );
+});
+
+test("forwarding a mixed bubble requeues it as one mixed message", () => {
+  for (const [name, src] of [
+    ["direct", read("../src/direct_chat.ts")],
+    ["group", read("../src/group_chat.ts")],
+  ]) {
+    assert.ok(src.includes("v1_queue_direct_mixed"), `${name} must reuse the mixed queue`);
+    assert.ok(src.includes("v1_queue_group_mixed"), `${name} must reuse the group mixed queue`);
+  }
+});

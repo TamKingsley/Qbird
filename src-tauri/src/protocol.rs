@@ -36,7 +36,10 @@ pub struct ForwardBundle {
 }
 
 pub const MAX_FORWARD_ENTRIES: usize = 50;
-pub const MAX_FORWARD_WIRE: usize = 200_000;
+/// Payload budget for one bundle. The frame wrapper (version tag and JSON
+/// escaping) adds bytes on top, so this stays below `MAX_FRAME`; a payload that
+/// passes `valid_forward` must also pass the size check in `write_frame`.
+pub const MAX_FORWARD_WIRE: usize = 190_000;
 /// Per-entry thumbnail cap. Keeps a whole bundle inside MAX_FRAME (200 KiB).
 pub const MAX_FORWARD_PREVIEW_BYTES: usize = 32 * 1024;
 

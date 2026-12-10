@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  isImageName,
+  isImagePart,
   partsCopyText,
   partsFromBatch,
   partsFromManifest,
@@ -67,4 +69,20 @@ test("clipboard and text helpers never drop the text of a mixed bubble", () => {
   assert.equal(partsText(parts), "标题\n结尾");
   assert.equal(partsCopyText(parts, "文件"), "标题\n[文件] photo.png\n结尾");
   assert.deepEqual(partsMessageIds(parts), ["a1"]);
+});
+
+test("only pictures join the mixed queue; other files stay standalone", () => {
+  assert.equal(isImageName("photo.PNG"), true);
+  assert.equal(isImageName("photo.webp"), true);
+  assert.equal(isImageName("plan.pdf"), false);
+  assert.equal(isImageName(null), false);
+  assert.equal(isImagePart({ kind: "text", text: "hi" }), false);
+  assert.equal(
+    isImagePart({ kind: "file", message_id: "a1", file_name: "photo.png", body: "" }),
+    true,
+  );
+  assert.equal(
+    isImagePart({ kind: "file", message_id: "a2", file_name: "plan.pdf", body: "plan.pdf" }),
+    false,
+  );
 });

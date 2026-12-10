@@ -8,6 +8,7 @@ import { linkifiedText } from "./linkify";
 import { recallItems, showContextMenu, type ContextItem } from "./context_menu";
 import { ForwardFlow, type ForwardItem, type ForwardTarget } from "./forward_flow";
 import {
+  isImagePart,
   partsCopyText,
   partsFromBatch,
   partsFromManifest,
@@ -487,32 +488,73 @@ export class DirectChat {
           ];
     const total = items.reduce((count, item) => count + partsOf(item).length, 0);
     let done = 0;
+    const resolvePath = async (messageId: string): Promise<string> => {
+      // The attachment lives in this conversation, so it is resolved here;
+      // only the queue command depends on the target's kind.
+      const source = await invoke<{ name: string; path: string } | null>(
+        "v1_attachment_for_forward",
+        { messageId },
+      );
+      if (!source) throw new Error(t("文件尚未接收完成或已被移动"));
+      return source.path;
+    };
+    const queueText = async (body: string): Promise<void> => {
+      if (target.kind === "direct") await invoke("v1_queue_direct", { peer: target.id, body });
+      else await invoke("v1_queue_group", { groupId: target.id, body });
+    };
+    const queueFile = async (path: string): Promise<void> => {
+      if (target.kind === "direct") await invoke("v1_queue_direct_file", { peer: target.id, path });
+      else await invoke("v1_queue_group_file", { groupId: target.id, path });
+    };
+    const queueMixed = async (
+      parts: ({ kind: "text"; text: string } | { kind: "image"; path: string })[],
+    ): Promise<void> => {
+      if (target.kind === "direct")
+        await invoke("v1_queue_direct_mixed", { peer: target.id, parts });
+      else await invoke("v1_queue_group_mixed", { groupId: target.id, parts });
+    };
+
     for (const item of items) {
+      const parts = partsOf(item);
       const label = `${t("转发自")} ${item.sender_name} · ${formatStamp(item.created_at)}`;
-      let labelled = false;
-      for (const part of partsOf(item)) {
-        if (part.kind === "file") {
-          // The attachment lives in this direct conversation, so it is resolved
-          // here; only the queue command depends on the target's kind.
-          const source = await invoke<{ name: string; path: string } | null>(
-            "v1_attachment_for_forward",
-            { messageId: part.message_id },
-          );
-          if (!source) throw new Error(t("文件尚未接收完成或已被移动"));
-          if (target.kind === "direct")
-            await invoke("v1_queue_direct_file", { peer: target.id, path: source.path });
-          else await invoke("v1_queue_group_file", { groupId: target.id, path: source.path });
-        } else if (part.text.trim()) {
-          // Only the first text part carries the "forwarded from" header; an
-          // interleaved bubble stays readable instead of repeating it.
-          const body = labelled ? part.text : `${label}\n${part.text}`;
-          labelled = true;
-          if (target.kind === "direct")
-            await invoke("v1_queue_direct", { peer: target.id, body });
-          else await invoke("v1_queue_group", { groupId: target.id, body });
-        }
-        progress(++done, total);
+      const images = new Map<ForwardPart, string>();
+      const files: string[] = [];
+      for (const part of parts) {
+        if (part.kind !== "file") continue;
+        const path = await resolvePath(part.message_id);
+        if (isImagePart(part)) images.set(part, path);
+        else files.push(path);
       }
+      if (images.size) {
+        // Replay the whole bubble in one queue: text and pictures keep their
+        // original order instead of arriving as separate messages.
+        const mixed: ({ kind: "text"; text: string } | { kind: "image"; path: string })[] = [];
+        let labelled = false;
+        for (const part of parts) {
+          if (part.kind === "text") {
+            if (!part.text.trim()) continue;
+            mixed.push({ kind: "text", text: labelled ? part.text : `${label}\n${part.text}` });
+            labelled = true;
+          } else {
+            const path = images.get(part);
+            if (path) mixed.push({ kind: "image", path });
+          }
+        }
+        if (!labelled) mixed.unshift({ kind: "text", text: label });
+        await queueMixed(mixed);
+        for (const path of files) await queueFile(path);
+      } else {
+        // No pictures: one text message (never one message per piece) plus any
+        // ordinary files, which cannot join a text bubble.
+        const text = parts
+          .filter((part): part is { kind: "text"; text: string } => part.kind === "text")
+          .map((part) => part.text)
+          .join("\n");
+        if (text.trim()) await queueText(`${label}\n${text}`);
+        for (const path of files) await queueFile(path);
+      }
+      done += parts.length;
+      progress(done, total);
     }
   }
 

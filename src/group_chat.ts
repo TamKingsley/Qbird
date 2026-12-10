@@ -5,7 +5,7 @@ import { showImage } from './image_viewer';
 import { base64ToBytes, pluginUrl } from './plugin_view';
 import { recallItems, showContextMenu, type ContextItem } from './context_menu';
 import { ForwardFlow, type ForwardItem, type ForwardTarget } from './forward_flow';
-import { partsCopyText, partsFromBatch, partsFromManifest, partsMessageIds, partsText, type ForwardPart } from './forward_parts';
+import { isImagePart, partsCopyText, partsFromBatch, partsFromManifest, partsMessageIds, partsText, type ForwardPart } from './forward_parts';
 import { isForwardCard, openForwardDetail, sendMergedForward } from './merged_forward';
 import { workspace, type LoadedTab } from './workspace';
 import { linkifiedText } from './linkify';
@@ -449,28 +449,68 @@ export class GroupChat {
           ];
     const total = items.reduce((count, item) => count + partsOf(item).length, 0);
     let done = 0;
+    const resolvePath = async (messageId: string): Promise<string> => {
+      const source = await invoke<{ name: string; path: string } | null>(
+        'v1_group_attachment_for_forward',
+        { groupId: this.groupId, messageId },
+      );
+      if (!source) throw new Error(t('文件尚未接收完成或已被移动'));
+      return source.path;
+    };
+    const queueText = async (body: string): Promise<void> => {
+      if (target.kind === 'direct') await invoke('v1_queue_direct', { peer: target.id, body });
+      else await invoke('v1_queue_group', { groupId: target.id, body, replyTo: null, mentions: [] });
+    };
+    const queueFile = async (path: string): Promise<void> => {
+      if (target.kind === 'direct') await invoke('v1_queue_direct_file', { peer: target.id, path });
+      else await invoke('v1_queue_group_file', { groupId: target.id, path });
+    };
+    const queueMixed = async (
+      parts: ({ kind: 'text'; text: string } | { kind: 'image'; path: string })[],
+    ): Promise<void> => {
+      if (target.kind === 'direct')
+        await invoke('v1_queue_direct_mixed', { peer: target.id, parts });
+      else await invoke('v1_queue_group_mixed', { groupId: target.id, parts });
+    };
+
     for (const item of items) {
+      const parts = partsOf(item);
       const label = `${t('转发自')} ${item.sender_name} · ${formatStamp(item.created_at)}`;
-      let labelled = false;
-      for (const part of partsOf(item)) {
-        if (part.kind === 'file') {
-          const source = await invoke<{ name: string; path: string } | null>(
-            'v1_group_attachment_for_forward',
-            { groupId: this.groupId, messageId: part.message_id },
-          );
-          if (!source) throw new Error(t('文件尚未接收完成或已被移动'));
-          if (target.kind === 'direct')
-            await invoke('v1_queue_direct_file', { peer: target.id, path: source.path });
-          else await invoke('v1_queue_group_file', { groupId: target.id, path: source.path });
-        } else if (part.text.trim()) {
-          const body = labelled ? part.text : `${label}\n${part.text}`;
-          labelled = true;
-          if (target.kind === 'direct')
-            await invoke('v1_queue_direct', { peer: target.id, body });
-          else await invoke('v1_queue_group', { groupId: target.id, body });
-        }
-        progress(++done, total);
+      const images = new Map<ForwardPart, string>();
+      const files: string[] = [];
+      for (const part of parts) {
+        if (part.kind !== 'file') continue;
+        const path = await resolvePath(part.message_id);
+        if (isImagePart(part)) images.set(part, path);
+        else files.push(path);
       }
+      if (images.size) {
+        // One mixed bubble keeps the original interleaving on the recipient.
+        const mixed: ({ kind: 'text'; text: string } | { kind: 'image'; path: string })[] = [];
+        let labelled = false;
+        for (const part of parts) {
+          if (part.kind === 'text') {
+            if (!part.text.trim()) continue;
+            mixed.push({ kind: 'text', text: labelled ? part.text : `${label}\n${part.text}` });
+            labelled = true;
+          } else {
+            const path = images.get(part);
+            if (path) mixed.push({ kind: 'image', path });
+          }
+        }
+        if (!labelled) mixed.unshift({ kind: 'text', text: label });
+        await queueMixed(mixed);
+        for (const path of files) await queueFile(path);
+      } else {
+        const text = parts
+          .filter((part): part is { kind: 'text'; text: string } => part.kind === 'text')
+          .map((part) => part.text)
+          .join('\n');
+        if (text.trim()) await queueText(`${label}\n${text}`);
+        for (const path of files) await queueFile(path);
+      }
+      done += parts.length;
+      progress(done, total);
     }
   }
 

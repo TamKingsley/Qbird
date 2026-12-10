@@ -9,6 +9,19 @@ export type ForwardPart =
   | { kind: "text"; text: string }
   | { kind: "file"; message_id: string; file_name: string | null; body: string };
 
+const IMAGE_NAME = /\.(png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i;
+
+/// Images stay inside the bubble (mixed queue / thumbnail); other files travel
+/// as standalone file messages. Both chats and the card detail must agree on
+/// this split, so the predicate lives here.
+export function isImageName(name: string | null): boolean {
+  return !!name && IMAGE_NAME.test(name);
+}
+
+export function isImagePart(part: ForwardPart): boolean {
+  return part.kind === "file" && isImageName(part.file_name);
+}
+
 /** Ordered text/image manifest shared by every image in a mixed bubble. */
 export type ManifestPart = { kind: "text"; text: string } | { kind: "image"; message_id: string };
 

@@ -1,5 +1,5 @@
 //! Direct-message and file transport primitives. Content is never sent outside TLS.
-use std::{fs::{self, File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write}, net::{SocketAddr, TcpStream}, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write}, net::{SocketAddr, TcpStream}, path::PathBuf, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use rustls::{ClientConnection, ServerConnection, StreamOwned, pki_types::ServerName};
 use crate::{certificate, files, identity::Identity, protocol::{self, Payload, ReadyGate}, shake, storage::{DirectMessage, FileOfferDecision, GroupFileDecision, GroupDispatch, IncomingResult, Store}, tls};
 
@@ -64,6 +64,36 @@ pub fn exchange_ready(stream: &mut (impl Read + Write)) -> io::Result<ReadyGate>
 }
 
 type ChatResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Peers that rejected a forward entry thumbnail. Older builds deserialize
+/// `ForwardEntry` with `deny_unknown_fields`, so one unknown `preview` field
+/// invalidates the whole frame; without a fallback the card stays pending and
+/// is retried forever. After the first rejection the peer is remembered and
+/// bundles are sent without thumbnails, which those builds render as before.
+fn preview_unsupported() -> &'static Mutex<HashSet<String>> {
+    static PEERS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    PEERS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn preview_allowed(peer: &str) -> bool {
+    preview_unsupported().lock().map(|peers| !peers.contains(peer)).unwrap_or(true)
+}
+
+fn mark_preview_unsupported(peer: &str) {
+    if let Ok(mut peers) = preview_unsupported().lock() {
+        if peers.insert(peer.to_owned()) {
+            // Logged once per peer and without identifiers so a stuck card can
+            // be explained later from the in-app log page.
+            crate::log_warn!("对方版本较旧，聊天记录卡片已改用无缩略图方式发送");
+        }
+    }
+}
+
+/// Thumbnails are the only optional part of a bundle; dropping them keeps the
+/// card (and its text/file entries) readable by builds without the field.
+fn without_previews(entries: Vec<protocol::ForwardEntry>) -> Vec<protocol::ForwardEntry> {
+    entries.into_iter().map(|mut entry| { entry.preview = None; entry }).collect()
+}
 fn invalid(message: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, message) }
 
 fn unix_now() -> i64 {
@@ -839,21 +869,38 @@ pub fn send_group_one(identity: &Identity, store: &Mutex<Store>, member: &str, a
     let dispatch = store.lock().map_err(|_| invalid("store unavailable"))?.group_dispatch(message_id)?
         .ok_or_else(|| invalid("group message not found"))?;
     if dispatch.kind == "file" { return send_group_file(identity, store, member, address, &dispatch); }
-    let (mut stream, mut gate) = connect(identity, member, address)?;
     let bundle = store.lock().map_err(|_| invalid("store unavailable"))?.list_forward_entries(&dispatch.message_id)?;
+    let has_preview = bundle.iter().any(|entry| entry.preview.is_some());
+    if has_preview && preview_allowed(member) {
+        match deliver_group_text(identity, store, member, address, &dispatch, &bundle) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                // Same compatibility fallback as direct cards: a peer that
+                // rejects thumbnails must still receive the card itself.
+                mark_preview_unsupported(member);
+                return deliver_group_text(identity, store, member, address, &dispatch, &without_previews(bundle))
+                    .map_err(|_| error);
+            }
+        }
+    }
+    deliver_group_text(identity, store, member, address, &dispatch, &bundle)
+}
+
+fn deliver_group_text(identity: &Identity, store: &Mutex<Store>, member: &str, address: SocketAddr, dispatch: &GroupDispatch, bundle: &[protocol::ForwardEntry]) -> ChatResult<()> {
+    let (mut stream, mut gate) = connect(identity, member, address)?;
     let text = if bundle.is_empty() {
         Payload::GroupText {
-            id: dispatch.message_id.clone(), group_id: dispatch.group_id, name: dispatch.group_name,
-            owner: dispatch.owner, members: dispatch.members, body: dispatch.body,
+            id: dispatch.message_id.clone(), group_id: dispatch.group_id.clone(), name: dispatch.group_name.clone(),
+            owner: dispatch.owner.clone(), members: dispatch.members.clone(), body: dispatch.body.clone(),
             created_at: dispatch.created_at, logical: dispatch.logical,
-            reply_to: dispatch.reply_to, reply_sender: dispatch.reply_sender,
-            reply_preview: dispatch.reply_preview, mentions: dispatch.mentions,
+            reply_to: dispatch.reply_to.clone(), reply_sender: dispatch.reply_sender.clone(),
+            reply_preview: dispatch.reply_preview.clone(), mentions: dispatch.mentions.clone(),
         }
     } else {
         Payload::ForwardGroup {
-            id: dispatch.message_id.clone(), bundle_id: dispatch.message_id.clone(), group_id: dispatch.group_id,
-            name: dispatch.group_name, owner: dispatch.owner, members: dispatch.members,
-            title: dispatch.body.clone(), entries: bundle, body: dispatch.body,
+            id: dispatch.message_id.clone(), bundle_id: dispatch.message_id.clone(), group_id: dispatch.group_id.clone(),
+            name: dispatch.group_name.clone(), owner: dispatch.owner.clone(), members: dispatch.members.clone(),
+            title: dispatch.body.clone(), entries: bundle.to_vec(), body: dispatch.body.clone(),
             created_at: dispatch.created_at, logical: dispatch.logical,
         }
     };
@@ -1153,8 +1200,23 @@ fn connect(identity: &Identity, peer: &str, address: SocketAddr) -> ChatResult<(
 }
 
 fn send_text(identity: &Identity, store: &Mutex<Store>, peer: &str, address: SocketAddr, message: &DirectMessage) -> ChatResult<()> {
-    let (mut stream, mut gate) = connect(identity, peer, address)?;
     let bundle = store.lock().map_err(|_| invalid("store unavailable"))?.list_forward_entries(&message.id)?;
+    let has_preview = bundle.iter().any(|entry| entry.preview.is_some());
+    if has_preview && preview_allowed(peer) {
+        match deliver_text(identity, store, peer, address, message, &bundle) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                mark_preview_unsupported(peer);
+                return deliver_text(identity, store, peer, address, message, &without_previews(bundle))
+                    .map_err(|_| error);
+            }
+        }
+    }
+    deliver_text(identity, store, peer, address, message, &bundle)
+}
+
+fn deliver_text(identity: &Identity, store: &Mutex<Store>, peer: &str, address: SocketAddr, message: &DirectMessage, bundle: &[protocol::ForwardEntry]) -> ChatResult<()> {
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
     let text = if bundle.is_empty() {
         Payload::Text {
             id: message.id.clone(), body: message.body.clone(), created_at: message.created_at, logical: message.logical,
@@ -1163,7 +1225,7 @@ fn send_text(identity: &Identity, store: &Mutex<Store>, peer: &str, address: Soc
     } else {
         Payload::ForwardDirect {
             id: message.id.clone(), bundle_id: message.id.clone(), title: message.body.clone(),
-            entries: bundle, body: message.body.clone(), created_at: message.created_at, logical: message.logical,
+            entries: bundle.to_vec(), body: message.body.clone(), created_at: message.created_at, logical: message.logical,
         }
     };
     gate.outbound(&text)?;
