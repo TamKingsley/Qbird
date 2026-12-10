@@ -318,6 +318,8 @@ pub fn run() {
             app_state::v1_forget_file_sources,
             app_state::v1_file_recv_settings,
             app_state::v1_set_file_recv_dir,
+            app_state::v1_set_file_recv_layout,
+            app_state::v1_recv_layout_preview,
             app_state::v1_file_offer_requests,
             app_state::v1_group_file_offer_requests,
             app_state::v1_pending_file_offers,

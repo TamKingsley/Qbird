@@ -106,6 +106,107 @@ pub fn outgoing_source(store: &Path, id: &str, name: &str) -> PathBuf {
     store.join(format!("{id}-{name}"))
 }
 
+/// Layout template limits for the receive-folder organizer (issue #146).
+pub const MAX_RECV_LAYOUT_DEPTH: usize = 4;
+pub const MAX_RECV_LAYOUT_LEN: usize = 200;
+pub const MAX_RECV_SEGMENT_LEN: usize = 64;
+const LAYOUT_VARS: [&str; 4] = ["name", "group", "sender", "date"];
+const RESERVED_SEGMENTS: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Reduce one directory segment to a safe Windows folder name. Illegal and
+/// control characters become `_`, trailing dots/spaces are trimmed and reserved
+/// device names are prefixed. An empty result means "skip this level".
+pub fn sanitize_segment(raw: &str) -> String {
+    let mapped: String = raw
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
+        .collect();
+    let base = mapped.trim().trim_matches(|c: char| c == '.' || c == ' ').trim();
+    let clipped: String = base.chars().take(MAX_RECV_SEGMENT_LEN).collect();
+    let cleaned = clipped.trim().trim_matches(|c: char| c == '.' || c == ' ').trim().to_string();
+    if cleaned.is_empty() { return String::new(); }
+    if RESERVED_SEGMENTS.contains(&cleaned.to_ascii_uppercase().as_str()) { return format!("_{cleaned}"); }
+    cleaned
+}
+
+enum LayoutToken<'a> {
+    Literal(&'a str),
+    Variable(&'a str),
+}
+
+/// Split a template into separator-delimited levels of literal and `{var}`
+/// tokens. `/` and `\` both start a new level; errors explain the rejection.
+fn parse_layout(template: &str) -> Result<Vec<Vec<LayoutToken<'_>>>, String> {
+    let mut levels = Vec::new();
+    for part in template.split(['/', '\\']) {
+        let mut tokens = Vec::new();
+        let mut rest = part;
+        while !rest.is_empty() {
+            match rest.find(['{', '}']) {
+                None => { tokens.push(LayoutToken::Literal(rest)); break; }
+                Some(index) => {
+                    let (head, tail) = rest.split_at(index);
+                    if !head.is_empty() { tokens.push(LayoutToken::Literal(head)); }
+                    if tail.starts_with('}') { return Err("模板包含多余的 }".into()); }
+                    let Some(close) = tail.find('}') else { return Err("模板包含未闭合的 {".into()); };
+                    let name = &tail[1..close];
+                    if !LAYOUT_VARS.contains(&name) { return Err(format!("未知变量 {{{name}}}")); }
+                    tokens.push(LayoutToken::Variable(name));
+                    rest = &tail[close + 1..];
+                }
+            }
+        }
+        levels.push(tokens);
+    }
+    Ok(levels)
+}
+
+/// Validate a user-entered layout template. The returned string is the trimmed
+/// template to persist; an empty template means "store files directly in the
+/// receive folder" (no sub-directories).
+pub fn validate_recv_layout(template: &str) -> Result<String, String> {
+    let trimmed = template.trim();
+    if trimmed.is_empty() { return Ok(String::new()); }
+    if trimmed.chars().count() > MAX_RECV_LAYOUT_LEN { return Err("模板过长（最多 200 个字符）".into()); }
+    if trimmed.chars().any(|c| c.is_control()) { return Err("模板包含控制字符".into()); }
+    let levels = parse_layout(trimmed)?;
+    let depth = levels.iter().filter(|level| level.iter().any(|token| match token {
+        LayoutToken::Variable(_) => true,
+        LayoutToken::Literal(text) => !text.trim().is_empty(),
+    })).count();
+    if depth > MAX_RECV_LAYOUT_DEPTH { return Err("目录层级不超过 4 级".into()); }
+    Ok(trimmed.to_string())
+}
+
+/// Render a validated template into safe directory segments. Values are
+/// sanitized before substitution so a name containing `/` can never add an
+/// extra level; unusable levels are skipped and depth is capped defensively.
+pub fn render_recv_layout(template: &str, name: &str, group: &str, sender: &str, date: &str) -> Vec<String> {
+    let Ok(levels) = parse_layout(template) else { return Vec::new(); };
+    let values = [("name", name), ("group", group), ("sender", sender), ("date", date)];
+    levels
+        .iter()
+        .filter_map(|level| {
+            let mut text = String::new();
+            for token in level {
+                match token {
+                    LayoutToken::Literal(literal) => text.push_str(literal),
+                    LayoutToken::Variable(var) => {
+                        let value = values.iter().find(|(key, _)| key == var).map(|(_, value)| *value).unwrap_or("");
+                        text.push_str(&sanitize_segment(value));
+                    }
+                }
+            }
+            let segment = sanitize_segment(&text);
+            (!segment.is_empty()).then_some(segment)
+        })
+        .take(MAX_RECV_LAYOUT_DEPTH)
+        .collect()
+}
+
 const MAX_RECV_PATH: usize = 240;
 
 fn trimmed_lower(path: &str) -> String {
@@ -272,6 +373,42 @@ mod tests {
         assert!(validate_recv_dir(&inner.to_string_lossy(), Some(&base), None).is_err());
         assert!(validate_recv_dir(&inner.to_string_lossy(), Some(&base), Some(&base)).is_ok());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[test]
+    fn recv_layout_validation_enforces_whitelist_and_depth() {
+        assert_eq!(validate_recv_layout("").unwrap(), "");
+        assert_eq!(validate_recv_layout(" {name}/{date} ").unwrap(), "{name}/{date}");
+        assert!(validate_recv_layout("{nick}/{date}").is_err());
+        assert!(validate_recv_layout("{name/{date}").is_err());
+        assert!(validate_recv_layout("a/b/c/d").is_ok());
+        assert!(validate_recv_layout("a/b/c/d/e").is_err());
+        assert!(validate_recv_layout("{name}\t{date}").is_err());
+        assert!(validate_recv_layout(&"x".repeat(201)).is_err());
+    }
+
+    #[test]
+    fn recv_layout_rendering_is_safe_and_depth_capped() {
+        assert_eq!(render_recv_layout("{name}/{date}", "张伟", "", "张伟", "2026-12-10"), vec!["张伟", "2026-12-10"]);
+        // A value containing separators or illegal characters cannot add levels.
+        assert_eq!(render_recv_layout("{group}/{sender}", "n", "A/B:C", "x\\y", "d"), vec!["A_B_C", "x_y"]);
+        // Empty values drop the level instead of creating blank folders.
+        assert_eq!(render_recv_layout("{group}/{sender}/{date}", "n", "", "s", "d"), vec!["s", "d"]);
+        // Invalid templates fall back to the flat layout.
+        assert!(render_recv_layout("{oops}", "a", "b", "c", "d").is_empty());
+        // Reserved device names are prefixed rather than rejected.
+        assert_eq!(render_recv_layout("con/{name}", "NUL", "", "", ""), vec!["_con", "_NUL"]);
+        // Depth is capped even if an invalid template slipped through.
+        assert_eq!(render_recv_layout("a/b/c/d/e/f", "", "", "", "").len(), MAX_RECV_LAYOUT_DEPTH);
+    }
+
+    #[test]
+    fn sanitize_segment_handles_edges() {
+        assert_eq!(sanitize_segment("张伟. "), "张伟");
+        assert_eq!(sanitize_segment("a:b*c?d"), "a_b_c_d");
+        assert_eq!(sanitize_segment(".."), "");
+        assert_eq!(sanitize_segment(&"x".repeat(100)).chars().count(), MAX_RECV_SEGMENT_LEN);
     }
 
     #[test]
