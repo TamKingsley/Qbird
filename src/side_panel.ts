@@ -9,10 +9,6 @@ export const SIDE_PANEL_DEFAULT_WIDTH = 280;
 export const SIDE_PANEL_MIN_WIDTH = 240;
 export const SIDE_PANEL_MAX_WIDTH = 420;
 
-/// The message column never goes narrower than this, so a small window
-/// collapses the sidebar instead of crushing the conversation.
-export const SIDE_PANEL_MIN_VIEWPORT = 720;
-
 export const DEFAULT_SIDE_PANEL: SidePanelPrefs = {
   open: true,
   width: SIDE_PANEL_DEFAULT_WIDTH,
@@ -47,12 +43,6 @@ export function parseSidePanel(raw: string | null): SidePanelPrefs {
 
 export function serializeSidePanel(prefs: SidePanelPrefs): string {
   return JSON.stringify({ open: prefs.open, width: clampSideWidth(prefs.width) });
-}
-
-export function shouldAutoCollapse(viewportWidth: number): boolean {
-  return (
-    Number.isFinite(viewportWidth) && viewportWidth > 0 && viewportWidth < SIDE_PANEL_MIN_VIEWPORT
-  );
 }
 
 /// Direct conversations use their own key so resizing one sidebar does not
