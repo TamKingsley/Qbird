@@ -45,3 +45,18 @@ test("the lightbox is a body-level overlay so no clipping ancestor can trap it",
   );
   assert.ok(forward.includes("showImage("), "forwarded picture bubbles must reuse the lightbox");
 });
+
+test("the window-close confirm stays reachable above the lightbox", () => {
+  // Raising the lightbox puts it over every normal dialog, so the confirm that
+  // blocks quitting has to sit on a higher system tier — otherwise closing the
+  // window while a picture is open would look like a frozen black screen.
+  const prompt = read("../src/close_prompt.ts");
+  assert.ok(
+    prompt.includes('"close-dialog-backdrop top-layer"'),
+    "the close prompt must opt into the system tier",
+  );
+  assert.ok(
+    layerOf(".close-dialog-backdrop.top-layer") > layerOf(".image-viewer"),
+    "the close prompt must outrank the lightbox",
+  );
+});

@@ -3833,6 +3833,9 @@ body.ws-dragging {
 
 /* Close-button prompt: keeps the window open until the user picks an action. */
 .close-dialog-backdrop{position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;background:rgba(38,32,27,.42)}
+/* System prompts (the window-close confirm) must stay reachable even when the
+   image lightbox is open above every normal dialog. */
+.close-dialog-backdrop.top-layer{z-index:130}
 .close-dialog{width:min(420px,calc(100% - 40px));padding:26px 26px 22px;border:1px solid var(--line);border-radius:var(--r-xl);background:var(--surface-warm);box-shadow:0 24px 60px rgba(60,45,30,.24)}
 .close-dialog h2{margin:6px 0 8px;font-size:18px}
 .close-dialog>p{margin:0;font-size:var(--fs-meta);line-height:1.7;color:var(--text-2)}
