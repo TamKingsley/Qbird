@@ -46,11 +46,9 @@
 5. **推 tag 前先问 Tam** → `git push origin main --follow-tags`（不通则显式 `git push origin vX.Y.Z`）。
 6. release.yml 自动：等 main CI 绿 → 构建 NSIS + 便携 ZIP → 发布 GitHub Release（notes 取自 CHANGELOG 对应段）。
 
-## 关键坑（实测）
+## 本地环境
 
-- **沙箱内 gh/git push 读不到 Windows keyring token**，会误报 401/连不上 → gh、git push 必须**提权**运行。
-- **github.com（git push 走它）国内间歇不通**；api.github.com（gh 走它）通常通 → push 失败先重试，长期不通可临时加仓库 deploy key 走 `ssh.github.com:443`（用完删）。
-- **gh 便携版**在 `.tools/bin/gh.exe`（已在 .gitignore）；已登录 TamKingsley，scopes: gist/read:org/repo。
+沙箱 / 网络相关的环境坑另记于私有笔记，不在此公开。
 
 ## 工具链
 
