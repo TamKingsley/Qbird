@@ -262,6 +262,9 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            // Warm the capture overlay shortly after startup so the first
+            // screenshot does not pay the WebView2 window-creation cost.
+            app_state::prewarm_capture_window(app.handle());
             let default_dir = app.path().app_data_dir()?;
             let resolved = match std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
                 Some(exe_dir) => resolve_data_dir(&exe_dir, default_dir.clone())?,
@@ -345,7 +348,6 @@ pub fn run() {
             app_state::v1_group_file_offer_requests,
             app_state::v1_pending_file_offers,
             app_state::v1_resolve_file_offer,
-            app_state::v1_capture_screen,
             titlebar::v1_set_titlebar_dark,
             app_state::v1_begin_capture,
             app_state::v1_capture_current,

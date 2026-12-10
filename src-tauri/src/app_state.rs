@@ -1600,26 +1600,51 @@ pub fn v1_remember_file_source(state: tauri::State<'_, AppState>, source: String
     accept_settings(&store)
 }
 
-#[derive(serde::Serialize)]
-pub struct ScreenCaptureResult {
-    pub data_url: String,
-    pub width: u32,
-    pub height: u32,
-    pub origin_x: i32,
-    pub origin_y: i32,
-    pub dpi_scale: f64,
+/// Creates the hidden capture overlay window if it does not exist yet, wiring
+/// the destroy safety net. The window is created once and reused by every
+/// capture; the startup warmup also calls this shortly after launch so the
+/// first screenshot does not pay the WebView2 creation cost.
+pub fn ensure_capture_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    if let Some(window) = app.get_webview_window("capture") { return Ok(window); }
+    let window = match tauri::WebviewWindowBuilder::new(app, "capture", tauri::WebviewUrl::App("capture.html".into()))
+        .title("Qbird 截图")
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(false)
+        .build()
+    {
+        Ok(window) => window,
+        Err(_) => return Err("无法打开截图窗口".to_owned()),
+    };
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        // Safety net: the app must never stay invisible if the overlay goes away.
+        if let tauri::WindowEvent::Destroyed = event {
+            if let Some(main) = handle.get_webview_window("main") {
+                let _ = main.show();
+                force_show(&main);
+                let _ = main.set_focus();
+            }
+            if let Some(state) = handle.try_state::<AppState>() {
+                if let Ok(mut slot) = state.capture.lock() { *slot = None; }
+            }
+        }
+    });
+    Ok(window)
 }
 
-/// Captures the whole virtual desktop (all monitors); the UI crops a region and
-/// sends it back as an image.
-#[tauri::command]
-pub async fn v1_capture_screen() -> Result<ScreenCaptureResult, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        crate::capture::capture().map(|capture| ScreenCaptureResult {
-            data_url: capture.data_url, width: capture.width, height: capture.height,
-            origin_x: capture.origin_x, origin_y: capture.origin_y, dpi_scale: capture.dpi_scale,
-        })
-    }).await.map_err(|_| "截图任务异常".to_owned())?
+/// Warms up the capture overlay in the background so the first screenshot is
+/// as fast as every later one (the WebView2 window already exists by then).
+pub fn prewarm_capture_window(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Give the main window's first paint a head start before spending main-
+        // thread time on the hidden overlay.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let _ = ensure_capture_window(&handle);
+    });
 }
 
 /// Validates a Save As target: absolute path, .png extension, real PNG bytes.
@@ -1824,39 +1849,12 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
     // so secondary monitors (including ones at negative coordinates) are selectable.
     // The window is created hidden: showing it before the shot is ready painted
     // a black frame over the whole desktop, which read as the screen flashing.
-    let window = match app.get_webview_window("capture") {
-        // Reuse: the page is already loaded and only needs a fresh shot.
-        Some(window) => window,
-        None => {
-            let window = match tauri::WebviewWindowBuilder::new(&app, "capture", tauri::WebviewUrl::App("capture.html".into()))
-                .title("Qbird 截图")
-                .decorations(false)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .resizable(false)
-                .visible(false)
-                .build()
-            {
-                // Never leave the app invisible when the overlay cannot open.
-                Err(_) => return abort_capture(&app, None, "无法打开截图窗口"),
-                Ok(window) => window,
-            };
-            let handle = app.clone();
-            window.on_window_event(move |event| {
-                // Safety net: the app must never stay invisible if the overlay goes away.
-                if let tauri::WindowEvent::Destroyed = event {
-                    if let Some(main) = handle.get_webview_window("main") {
-                        let _ = main.show();
-                        force_show(&main);
-                        let _ = main.set_focus();
-                    }
-                    if let Some(state) = handle.try_state::<AppState>() {
-                        if let Ok(mut slot) = state.capture.lock() { *slot = None; }
-                    }
-                }
-            });
-            window
-        }
+    // Reuse: the overlay window (and its page) already exists after the first
+    // capture or the startup warmup; only a fresh shot is needed.
+    let window = match ensure_capture_window(&app) {
+        // Never leave the app invisible when the overlay cannot open.
+        Err(message) => return abort_capture(&app, None, &message),
+        Ok(window) => window,
     };
     let shot = match job.await {
         Ok(Ok(shot)) => shot,
@@ -4229,7 +4227,6 @@ mod tests {
     #[test]
     fn served_capture_matches_only_the_pending_id() {
         let shot = crate::capture::ScreenCapture {
-            data_url: "data:image/png;base64,AA==".into(),
             encoded: vec![1, 2, 3],
             mime: "image/png",
             width: 2,
