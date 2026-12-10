@@ -5336,7 +5336,7 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
 .forward-detail-head{font-size:11px;color:var(--text-3);margin:0 3px 4px}
 .forward-detail-bubble{max-width:100%;padding:9px 12px;border-radius:13px 13px 13px 3px;background:var(--surface-hover);color:var(--text);font-size:13px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
 .forward-detail-row.outgoing .forward-detail-bubble{border-radius:13px 13px 3px 13px;background:var(--accent-wash)}
-.forward-detail-bubble.image{padding:5px}
+.forward-detail-bubble.image{padding:5px;line-height:0}
 .forward-detail-bubble.image img{display:block;max-width:min(220px,100%);max-height:180px;border-radius:9px;cursor:zoom-in;object-fit:contain}
 .forward-detail-bubble.file{display:flex;align-items:center;gap:6px;color:var(--text-2)}
 .forward-detail-body{font-size:13px;color:var(--text-1);line-height:1.6;white-space:pre-wrap;word-break:break-word}
