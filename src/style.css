@@ -2896,6 +2896,63 @@ body.ws-dragging {
   margin: 2px 0 6px;
 }
 
+/* ---------- receive-folder layout templates ---------- */
+.recv-layout {
+  margin-top: 14px;
+}
+.recv-layout h4 {
+  margin: 0 0 8px;
+}
+.recv-layout-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.recv-layout-input {
+  box-sizing: border-box;
+}
+/* Match the full-width receive-folder path boxes instead of the 320px
+   probe-box input cap. */
+#recv-layout-direct,
+#recv-layout-group {
+  max-width: none;
+}
+.recv-layout-vars {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.recv-layout-chip {
+  border: 1px solid var(--line-input);
+  background: var(--surface-sunken);
+  color: var(--text-2);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.recv-layout-chip:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.recv-layout-preview-title {
+  margin: 10px 0 4px;
+}
+.recv-layout-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 8px 10px;
+}
+.recv-layout-preview code {
+  font-size: 12px;
+  color: var(--text-2);
+  word-break: break-all;
+}
+
 /* ---------- first run ---------- */
 .boot {
   height: 100vh;

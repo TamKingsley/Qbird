@@ -22,6 +22,8 @@ tauri-plugin-single-instance = "=2.5.5"
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
 rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "ring"] }
 sha2 = "=0.11.1"
+# Local time zone for `{date}` receive-folder levels.
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 ring = "=0.17.14"
 zeroize = "=1.9.2"
 serde = { version = "=1.0.229", features = ["derive"] }

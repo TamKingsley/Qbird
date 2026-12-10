@@ -338,6 +338,28 @@ pub struct GroupMessage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecvKind { Direct, Group }
 
+/// Default receive-folder layout templates (issue #146). Variables:
+/// `{name}` conversation name, `{group}` group name, `{sender}` sender,
+/// `{date}` the message date as `YY-MM-DD` (e.g. 26-12-10).
+pub const DEFAULT_RECV_LAYOUT_DIRECT: &str = "{name}/{date}";
+pub const DEFAULT_RECV_LAYOUT_GROUP: &str = "{group}/{sender}/{date}";
+
+/// Conversation context for rendering a receive-folder layout template.
+pub struct RecvLayoutVars {
+    pub name: String,
+    pub group: String,
+    pub sender: String,
+    pub created_at: i64,
+}
+
+/// `YY-MM-DD` (e.g. 26-12-10) in the user's local time zone, used for `{date}` folder levels.
+pub fn recv_date_label(created_at: i64) -> String {
+    match chrono::DateTime::from_timestamp(created_at, 0) {
+        Some(time) => time.with_timezone(&chrono::Local).format("%y-%m-%d").to_string(),
+        None => "unknown".to_owned(),
+    }
+}
+
 /// How incoming files are handled before bytes are written to disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -1916,6 +1938,73 @@ impl Store {
 
     pub fn attachments_dir(&self) -> PathBuf { self.data_dir.join("attachments") }
 
+    /// Layout template for one conversation kind. Missing or unreadable settings
+    /// fall back to the built-in default; an explicitly saved empty string means
+    /// files land directly in the receive folder without sub-directories.
+    pub fn recv_layout(&self, kind: RecvKind) -> String {
+        let key = match kind { RecvKind::Direct => "recv_layout_direct", RecvKind::Group => "recv_layout_group" };
+        match self.get_setting(key) {
+            Ok(Some(value)) => value,
+            _ => match kind {
+                RecvKind::Direct => DEFAULT_RECV_LAYOUT_DIRECT.to_owned(),
+                RecvKind::Group => DEFAULT_RECV_LAYOUT_GROUP.to_owned(),
+            },
+        }
+    }
+
+    /// Whether the user saved a layout template for this conversation kind.
+    pub fn recv_layout_custom(&self, kind: RecvKind) -> bool {
+        let key = match kind { RecvKind::Direct => "recv_layout_direct", RecvKind::Group => "recv_layout_group" };
+        matches!(self.get_setting(key), Ok(Some(_)))
+    }
+
+    /// `None` clears the custom template and restores the built-in default.
+    pub fn set_recv_layout(&self, kind: RecvKind, template: Option<&str>) -> Result<()> {
+        let key = match kind { RecvKind::Direct => "recv_layout_direct", RecvKind::Group => "recv_layout_group" };
+        self.set_setting(key, template)?;
+        Ok(())
+    }
+
+    /// Human-readable label for a contact: remark, then display name, then a
+    /// short fingerprint so every conversation still gets a stable folder.
+    pub fn contact_label(&self, fingerprint: &str) -> String {
+        let row: Option<(Option<String>, String)> = self.connection.query_row(
+            "SELECT remark, display_name FROM contacts WHERE fingerprint = ?1", [fingerprint],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional().ok().flatten();
+        match row {
+            Some((Some(remark), _)) if !remark.trim().is_empty() => remark.trim().to_owned(),
+            Some((_, display)) if !display.trim().is_empty() => display.trim().to_owned(),
+            _ => fingerprint.chars().take(8).collect(),
+        }
+    }
+
+    /// Rebuild layout variables from stored rows for call sites that only have a
+    /// message id (recall and cleanup paths).
+    fn recv_layout_vars_from_rows(&self, id: &str, kind: RecvKind) -> Option<RecvLayoutVars> {
+        match kind {
+            RecvKind::Direct => {
+                let (sender, created_at): (String, i64) = self.connection.query_row(
+                    "SELECT sender, created_at FROM direct_messages WHERE id = ?1", [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                ).optional().ok().flatten()?;
+                let label = self.contact_label(&sender);
+                Some(RecvLayoutVars { name: label.clone(), group: String::new(), sender: label, created_at })
+            }
+            RecvKind::Group => {
+                let (group_id, sender, created_at): (String, String, i64) = self.connection.query_row(
+                    "SELECT group_id, sender, created_at FROM group_messages WHERE id = ?1", [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                ).optional().ok().flatten()?;
+                let group_name: Option<String> = self.connection.query_row(
+                    "SELECT name FROM groups WHERE id = ?1", [&group_id], |r| r.get(0),
+                ).optional().ok().flatten();
+                let group_name = group_name.unwrap_or_else(|| group_id.chars().take(8).collect());
+                Some(RecvLayoutVars { name: group_name.clone(), group: group_name, sender: self.contact_label(&sender), created_at })
+            }
+        }
+    }
+
     /// Incoming files are separated by conversation kind so a direct chat and a
     /// group never compete for the same file name.
     fn default_recv_dir(&self, kind: RecvKind) -> PathBuf {
@@ -1948,12 +2037,25 @@ impl Store {
 
     /// Folder for one inbound file: an in-flight transfer keeps the folder it started
     /// in, then a one-shot "save as" choice, then the configured default.
-    fn incoming_dir_for(&self, id: &str, kind: RecvKind) -> Result<PathBuf> {
+    fn incoming_dir_for(&self, id: &str, kind: RecvKind, vars: Option<&RecvLayoutVars>) -> Result<PathBuf> {
         if let Some(existing) = self.file_transfer_target(id)? {
             if let Some(parent) = existing.parent() { return Ok(parent.to_path_buf()); }
         }
         if let Some(chosen) = self.file_offer_target_dir(id)? { return Ok(chosen); }
-        Ok(self.recv_dir(kind))
+        let mut dir = self.recv_dir(kind);
+        let fallback_vars;
+        let vars = match vars {
+            Some(vars) => Some(vars),
+            None => { fallback_vars = self.recv_layout_vars_from_rows(id, kind); fallback_vars.as_ref() }
+        };
+        if let Some(vars) = vars {
+            let date = recv_date_label(vars.created_at);
+            for segment in crate::files::render_recv_layout(
+                &self.recv_layout(kind), &vars.name, &vars.group, &vars.sender, &date) {
+                dir.push(segment);
+            }
+        }
+        Ok(dir)
     }
 
     /// True when the directory is inside the app attachment store, which is the only
@@ -2356,7 +2458,10 @@ impl Store {
         let tx = self.connection.unchecked_transaction()?;
         let verified: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')", [peer], |r| r.get(0))?;
         if !verified { return Ok(FileOfferDecision::Untrusted); }
-        let dir = self.incoming_dir_for(id, RecvKind::Direct)?;
+        let layout_vars = RecvLayoutVars {
+            name: self.contact_label(peer), group: String::new(), sender: self.contact_label(peer), created_at,
+        };
+        let dir = self.incoming_dir_for(id, RecvKind::Direct, Some(&layout_vars))?;
         let target = crate::files::incoming_target(&dir, id, &clean);
         let partial = crate::files::incoming_partial(&dir, id);
         let existing: Option<(String, String, Option<String>, Option<i64>, Option<String>, i64, i64, Option<String>, Option<String>, Option<String>)> = tx.query_row(
@@ -3109,7 +3214,7 @@ impl Store {
         // Resolve the destination before deleting the offer request: otherwise a custom
         // folder falls back to the default one and the partial file survives.
         let partial_to_drop = if kind == "file" && file_status.as_deref() != Some("completed") {
-            self.incoming_dir_for(message_id, RecvKind::Direct).ok()
+            self.incoming_dir_for(message_id, RecvKind::Direct, None).ok()
                 .map(|dir| crate::files::incoming_partial(&dir, message_id))
         } else { None };
         tx.execute("UPDATE direct_messages SET body = ' ', recalled_at = ?2 WHERE id = ?1", params![message_id, now])?;
@@ -4160,7 +4265,10 @@ impl Store {
             "SELECT EXISTS(SELECT 1 FROM groups WHERE id = ?1)", [group_id], |row| row.get(0),
         )?;
         if !known_group && !members.iter().any(|member| member == self_id) { return Ok(GroupFileDecision::NotMember); }
-        let dir = self.incoming_dir_for(id, RecvKind::Group)?;
+        let layout_vars = RecvLayoutVars {
+            name: name.to_owned(), group: name.to_owned(), sender: self.contact_label(peer), created_at,
+        };
+        let dir = self.incoming_dir_for(id, RecvKind::Group, Some(&layout_vars))?;
         let target = crate::files::incoming_target(&dir, id, &clean);
         let partial = crate::files::incoming_partial(&dir, id);
         // A partial download may already occupy space; count the full offer conservatively.
@@ -5499,7 +5607,7 @@ impl Store {
                 // Resolve the destination before deleting the offer request, for the same
                 // reason as the direct recall path.
                 let partial_to_drop = if kind == "file" && file_status.as_deref() != Some("completed") {
-                    self.incoming_dir_for(&message_id, RecvKind::Group).ok()
+                    self.incoming_dir_for(&message_id, RecvKind::Group, None).ok()
                         .map(|dir| crate::files::incoming_partial(&dir, &message_id))
                 } else { None };
                 tx.execute("UPDATE group_messages SET body = ' ', recalled_at = ?3 WHERE id = ?1 AND group_id = ?2",
@@ -8117,6 +8225,86 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn recv_layout_settings_roundtrip_and_defaults() {
+        let store = memory_store();
+        // `{date}` renders as a compact local `YY-MM-DD` (e.g. 26-12-10).
+        let sample = recv_date_label(0);
+        assert_eq!(sample.len(), 8);
+        assert_eq!(&sample[2..3], "-");
+        assert_eq!(&sample[5..6], "-");
+        assert_eq!(store.recv_layout(RecvKind::Direct), DEFAULT_RECV_LAYOUT_DIRECT);
+        assert_eq!(store.recv_layout(RecvKind::Group), DEFAULT_RECV_LAYOUT_GROUP);
+        assert!(!store.recv_layout_custom(RecvKind::Direct));
+        store.set_recv_layout(RecvKind::Direct, Some("{sender}/{date}")).unwrap();
+        assert!(store.recv_layout_custom(RecvKind::Direct));
+        assert_eq!(store.recv_layout(RecvKind::Direct), "{sender}/{date}");
+        // An explicitly saved empty template is a flat layout, not the default.
+        store.set_recv_layout(RecvKind::Group, Some("")).unwrap();
+        assert!(store.recv_layout_custom(RecvKind::Group));
+        assert_eq!(store.recv_layout(RecvKind::Group), "");
+        store.set_recv_layout(RecvKind::Direct, None).unwrap();
+        assert!(!store.recv_layout_custom(RecvKind::Direct));
+        assert_eq!(store.recv_layout(RecvKind::Direct), DEFAULT_RECV_LAYOUT_DIRECT);
+    }
+
+    #[test]
+    fn incoming_files_land_in_template_subdirectories() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "张伟").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        let created = 1_700_000_000;
+        let date = recv_date_label(created);
+
+        let decision = store.receive_file_offer(&peer, "m-direct-file-1", "report.pdf", 10, &"0".repeat(64), created, 1, 1).unwrap();
+        let FileOfferDecision::Ready { target, .. } = decision else { panic!("expected ready offer") };
+        let parent = target.parent().unwrap();
+        assert_eq!(parent.file_name().unwrap().to_string_lossy(), date, "direct date level");
+        assert_eq!(parent.parent().unwrap().file_name().unwrap().to_string_lossy(), "张伟", "direct conversation level");
+        assert!(store.recv_dir(RecvKind::Direct).starts_with(parent.parent().unwrap().parent().unwrap()));
+
+        let (group_id, sender, other) = group_with_two_members(&store, &me);
+        let roster = vec![me.clone(), sender.clone(), other];
+        let decision = store.receive_group_file(&me, &sender, &group_id, "Team", &me, &roster, "m-group-file-1", "design.psd", 10, &"1".repeat(64), created, 2, 1).unwrap();
+        let GroupFileDecision::Ready { target, .. } = decision else { panic!("expected ready group offer") };
+        let parent = target.parent().unwrap();
+        assert_eq!(parent.file_name().unwrap().to_string_lossy(), date, "group date level");
+        assert_eq!(parent.parent().unwrap().file_name().unwrap().to_string_lossy(), store.contact_label(&sender), "group sender level");
+        assert_eq!(parent.parent().unwrap().parent().unwrap().file_name().unwrap().to_string_lossy(), "Team", "group name level");
+    }
+
+    #[test]
+    fn custom_layout_flattens_and_custom_root_keeps_template() {
+        let store = memory_store();
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "张伟").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        store.set_recv_layout(RecvKind::Direct, Some("")).unwrap();
+        let decision = store.receive_file_offer(&peer, "m-direct-file-2", "report.pdf", 10, &"0".repeat(64), 1_700_000_000, 1, 1).unwrap();
+        let FileOfferDecision::Ready { target, .. } = decision else { panic!("expected ready offer") };
+        assert_eq!(target.parent().unwrap(), store.recv_dir(RecvKind::Direct), "flat template lands in the root");
+
+        // A custom root keeps the template underneath, and existing targets stay put.
+        let root = std::env::temp_dir().join(format!("qbird-layout-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        store.set_recv_dir(RecvKind::Direct, Some(&root.to_string_lossy())).unwrap();
+        store.set_recv_layout(RecvKind::Direct, Some("{name}/{date}")).unwrap();
+        let decision = store.receive_file_offer(&peer, "m-direct-file-3", "notes.txt", 10, &"0".repeat(64), 1_700_000_000, 1, 1).unwrap();
+        let FileOfferDecision::Ready { target, .. } = decision else { panic!("expected ready offer") };
+        assert!(target.starts_with(&root), "template renders under the custom root");
+        let saved = store.file_transfer_target("m-direct-file-3").unwrap().unwrap();
+        assert_eq!(saved, target, "transfer records the rendered target");
+        // Re-offering keeps the in-flight folder even if the template changed meanwhile.
+        store.set_recv_layout(RecvKind::Direct, Some("flat-{date}")).unwrap();
+        let decision = store.receive_file_offer(&peer, "m-direct-file-3", "notes.txt", 10, &"0".repeat(64), 1_700_000_000, 1, 2).unwrap();
+        let FileOfferDecision::Ready { target: resumed, .. } = decision else { panic!("expected resumed offer") };
+        assert_eq!(resumed, target, "in-flight transfer keeps its folder");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn recalled_inflight_file_removes_the_partial_download() {
         let store = memory_store();
         let me = "a".repeat(64);
@@ -8127,7 +8315,7 @@ mod tests {
         store.connection.execute(
             "INSERT INTO file_transfers(message_id, peer, direction, total, status, updated_at) VALUES ('inflight-direct', ?1, 'incoming', 10, 'transferring', 1)",
             [&peer]).unwrap();
-        let direct_dir = store.incoming_dir_for("inflight-direct", RecvKind::Direct).unwrap();
+        let direct_dir = store.incoming_dir_for("inflight-direct", RecvKind::Direct, None).unwrap();
         std::fs::create_dir_all(&direct_dir).unwrap();
         let direct_partial = crate::files::incoming_partial(&direct_dir, "inflight-direct");
         std::fs::write(&direct_partial, b"half a file").unwrap();
@@ -8140,7 +8328,7 @@ mod tests {
         store.connection.execute(
             "INSERT INTO group_file_transfers(message_id, group_id, peer, direction, total, status, updated_at) VALUES ('inflight-group', ?1, ?2, 'incoming', 10, 'transferring', 1)",
             params![group_id, peer]).unwrap();
-        let group_dir = store.incoming_dir_for("inflight-group", RecvKind::Group).unwrap();
+        let group_dir = store.incoming_dir_for("inflight-group", RecvKind::Group, None).unwrap();
         std::fs::create_dir_all(&group_dir).unwrap();
         let group_partial = crate::files::incoming_partial(&group_dir, "inflight-group");
         std::fs::write(&group_partial, b"half a file").unwrap();

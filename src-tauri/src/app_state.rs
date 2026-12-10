@@ -1438,6 +1438,10 @@ pub struct FileRecvSettings {
     pub group: String,
     pub direct_custom: bool,
     pub group_custom: bool,
+    pub direct_layout: String,
+    pub group_layout: String,
+    pub direct_layout_custom: bool,
+    pub group_layout_custom: bool,
 }
 
 fn recv_settings(store: &Store) -> FileRecvSettings {
@@ -1447,6 +1451,10 @@ fn recv_settings(store: &Store) -> FileRecvSettings {
         group: store.recv_dir(RecvKind::Group).to_string_lossy().to_string(),
         direct_custom: store.recv_dir_custom(RecvKind::Direct),
         group_custom: store.recv_dir_custom(RecvKind::Group),
+        direct_layout: store.recv_layout(RecvKind::Direct),
+        group_layout: store.recv_layout(RecvKind::Group),
+        direct_layout_custom: store.recv_layout_custom(RecvKind::Direct),
+        group_layout_custom: store.recv_layout_custom(RecvKind::Group),
     }
 }
 
@@ -1477,6 +1485,50 @@ pub fn v1_set_file_recv_dir(state: tauri::State<'_, AppState>, kind: String, pat
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
     store.set_recv_dir(recv_kind, cleaned.as_deref()).map_err(|_| "无法保存接收目录".to_owned())?;
     Ok(recv_settings(&store))
+}
+
+/// `template` `None` restores the built-in default layout; `Some("")` saves a
+/// flat layout (files land directly in the receive folder).
+#[tauri::command]
+pub fn v1_set_file_recv_layout(state: tauri::State<'_, AppState>, kind: String, template: Option<String>) -> Result<FileRecvSettings, String> {
+    let recv_kind = match kind.as_str() {
+        "direct" => crate::storage::RecvKind::Direct,
+        "group" => crate::storage::RecvKind::Group,
+        _ => return Err("未知的会话类型".to_owned()),
+    };
+    let cleaned = match template.as_deref() {
+        Some(value) => Some(crate::files::validate_recv_layout(value)?),
+        None => None,
+    };
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    store.set_recv_layout(recv_kind, cleaned.as_deref()).map_err(|_| "无法保存目录模板".to_owned())?;
+    Ok(recv_settings(&store))
+}
+
+#[derive(serde::Serialize)]
+pub struct RecvLayoutPreview {
+    pub direct: String,
+    pub group: String,
+}
+
+fn recv_layout_example(template: &str, name: &str, group: &str, sender: &str, date: &str) -> String {
+    let mut segments = crate::files::render_recv_layout(template, name, group, sender, date);
+    segments.push("report.pdf".to_owned());
+    segments.join("/")
+}
+
+/// Example receive paths for the settings preview, rendered with localized
+/// placeholder labels instead of sample people. Invalid templates render as
+/// the flat layout here; saving still validates strictly.
+#[tauri::command]
+pub fn v1_recv_layout_preview(direct: String, group: String, name_label: String, group_label: String, sender_label: String) -> Result<RecvLayoutPreview, String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs() as i64).map_err(|_| "系统时间异常".to_owned())?;
+    let date = crate::storage::recv_date_label(now);
+    Ok(RecvLayoutPreview {
+        direct: recv_layout_example(&direct, &name_label, "", &sender_label, &date),
+        group: recv_layout_example(&group, &name_label, &group_label, &sender_label, &date),
+    })
 }
 
 #[tauri::command]

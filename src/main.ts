@@ -208,12 +208,20 @@ type FileRecvSettings = {
   group: string;
   direct_custom: boolean;
   group_custom: boolean;
+  direct_layout: string;
+  group_layout: string;
+  direct_layout_custom: boolean;
+  group_layout_custom: boolean;
 };
 let fileRecv: FileRecvSettings = {
   direct: "",
   group: "",
   direct_custom: false,
   group_custom: false,
+  direct_layout: "",
+  group_layout: "",
+  direct_layout_custom: false,
+  group_layout_custom: false,
 };
 const ACCEPT_MODE_LABEL: Record<FileAcceptSettings["mode"], () => string> = {
   always: () => t("pr.acceptAlways"),
@@ -221,6 +229,12 @@ const ACCEPT_MODE_LABEL: Record<FileAcceptSettings["mode"], () => string> = {
   auto: () => t("pr.acceptAuto"),
 };
 let fileAcceptNotice = "";
+type RecvLayoutPreview = { direct: string; group: string };
+let layoutDraftDirect: string | null = null;
+let layoutDraftGroup: string | null = null;
+let layoutPreviewDirect = "";
+let layoutPreviewGroup = "";
+let layoutPreviewTimer: ReturnType<typeof setTimeout> | null = null;
 let team = { name: "", has_logo: false };
 let teamLogoUrl: string | null = null;
 let teamNotice = "";
@@ -2315,6 +2329,29 @@ function privacySettingsHtml(): string {
       <label>${t("pr.groupDir")}</label>
       <p><code class="recv-dir">${escapeText(fileRecv.group || t("side.reading"))}</code>${fileRecv.group_custom ? t("pr.custom") : t("pr.default")}</p>
       <div class="probe-row"><button class="outline" data-action="choose-recv-group">${t("pr.changeGroup")}</button><button class="outline" data-action="reset-recv-group" ${fileRecv.group_custom ? "" : "disabled"}>${t("ob.resetDefault")}</button></div>
+      <div class="recv-layout">
+        <h4>${t("pr.layoutTitle")}</h4>
+        <label for="recv-layout-direct">${t("pr.layoutDirect")}</label>
+        <div class="recv-layout-row">
+          <input id="recv-layout-direct" class="recv-layout-input" type="text" value="${escapeText(layoutDraftDirect ?? fileRecv.direct_layout)}" placeholder="${t("pr.layoutPlaceholder")}">
+          ${layoutVarChips("recv-layout-direct")}
+        </div>
+        <label for="recv-layout-group">${t("pr.layoutGroup")}</label>
+        <div class="recv-layout-row">
+          <input id="recv-layout-group" class="recv-layout-input" type="text" value="${escapeText(layoutDraftGroup ?? fileRecv.group_layout)}" placeholder="${t("pr.layoutPlaceholder")}">
+          ${layoutVarChips("recv-layout-group")}
+        </div>
+        <p class="recv-layout-preview-title">${t("pr.layoutPreview")}</p>
+        <div class="recv-layout-preview" id="recv-layout-preview">
+          <code>${escapeText(layoutPreviewDirect || t("pr.layoutPreviewPending"))}</code>
+          <code>${escapeText(layoutPreviewGroup || t("pr.layoutPreviewPending"))}</code>
+        </div>
+        <div class="probe-row">
+          <button class="outline" data-action="save-recv-layout">${t("pr.saveLayout")}</button>
+          <button class="outline" data-action="reset-recv-layout">${t("pr.resetLayout")}</button>
+        </div>
+        <small>${t("pr.layoutHint")}</small>
+      </div>
       <p id="file-accept-notice" role="status">${fileAcceptNotice}</p>
       <small>${t("pr.recvHint")}</small>
     </div>
@@ -2617,6 +2654,7 @@ async function refreshFileAccept(): Promise<void> {
   }
   try {
     fileRecv = await invoke<FileRecvSettings>("v1_file_recv_settings");
+    void refreshLayoutPreview();
   } catch {
     fileAcceptNotice = t("status.recvDirReadErr");
   }
@@ -2642,6 +2680,110 @@ async function forgetFileSources(): Promise<void> {
   } catch (error) {
     fileAcceptNotice = displayError(error);
   }
+  if (page === "settings") render();
+}
+
+function layoutVarChips(target: string): string {
+  return `<span class="recv-layout-vars">${["name", "group", "sender", "date"]
+    .map(
+      (name) =>
+        `<button type="button" class="recv-layout-chip" data-action="insert-layout-var" data-target="${target}" data-var="{${name}}">{${name}}</button>`,
+    )
+    .join("")}</span>`;
+}
+
+/** Mirror of the backend rules so the settings page can explain rejections in
+ * the active language before the template reaches Rust. */
+function validateLayoutTemplate(template: string): string | null {
+  if (template.length > 200) return t("pr.layoutErrTooLong");
+  if (/[\u0000-\u001f]/.test(template)) return t("pr.layoutErrControl");
+  for (const match of template.matchAll(/\{([^{}]*)\}/g)) {
+    if (!["name", "group", "sender", "date"].includes(match[1])) return t("pr.layoutErrUnknownVar");
+  }
+  if (/[{}]/.test(template.replace(/\{[^{}]*\}/g, ""))) return t("pr.layoutErrBraces");
+  const depth = template.split(/[/\\]/).filter((part) => part.trim().length > 0).length;
+  if (depth > 4) return t("pr.layoutErrDepth");
+  return null;
+}
+
+function scheduleLayoutPreview(): void {
+  if (layoutPreviewTimer !== null) clearTimeout(layoutPreviewTimer);
+  layoutPreviewTimer = setTimeout(() => {
+    layoutPreviewTimer = null;
+    void refreshLayoutPreview();
+  }, 200);
+}
+
+async function refreshLayoutPreview(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    const preview = await invoke<RecvLayoutPreview>("v1_recv_layout_preview", {
+      direct: layoutDraftDirect ?? fileRecv.direct_layout,
+      group: layoutDraftGroup ?? fileRecv.group_layout,
+      nameLabel: t("pr.layoutSampleName"),
+      groupLabel: t("pr.layoutSampleGroup"),
+      senderLabel: t("pr.layoutSampleSender"),
+    });
+    layoutPreviewDirect = preview.direct;
+    layoutPreviewGroup = preview.group;
+  } catch {
+    return;
+  }
+  const rows = app.querySelectorAll<HTMLElement>("#recv-layout-preview code");
+  if (rows[0]) rows[0].textContent = layoutPreviewDirect;
+  if (rows[1]) rows[1].textContent = layoutPreviewGroup;
+}
+
+function insertLayoutVar(target: HTMLElement): void {
+  const input = app.querySelector<HTMLInputElement>(`#${target.dataset.target ?? ""}`);
+  const variable = target.dataset.var ?? "";
+  if (!input || !variable) return;
+  const start = input.selectionStart ?? input.value.length;
+  const end = input.selectionEnd ?? start;
+  input.value = input.value.slice(0, start) + variable + input.value.slice(end);
+  const caret = start + variable.length;
+  input.setSelectionRange(caret, caret);
+  input.focus();
+  if (input.id === "recv-layout-direct") layoutDraftDirect = input.value;
+  else layoutDraftGroup = input.value;
+  scheduleLayoutPreview();
+}
+
+async function saveRecvLayout(): Promise<void> {
+  if (!isTauri()) return;
+  const direct = (layoutDraftDirect ?? fileRecv.direct_layout).trim();
+  const group = (layoutDraftGroup ?? fileRecv.group_layout).trim();
+  const invalid = validateLayoutTemplate(direct) ?? validateLayoutTemplate(group);
+  if (invalid) {
+    fileAcceptNotice = invalid;
+    if (page === "settings") render();
+    return;
+  }
+  try {
+    fileRecv = await invoke<FileRecvSettings>("v1_set_file_recv_layout", { kind: "direct", template: direct });
+    fileRecv = await invoke<FileRecvSettings>("v1_set_file_recv_layout", { kind: "group", template: group });
+    layoutDraftDirect = null;
+    layoutDraftGroup = null;
+    fileAcceptNotice = t("pr.layoutSaved");
+  } catch (error) {
+    fileAcceptNotice = displayError(error);
+  }
+  void refreshLayoutPreview();
+  if (page === "settings") render();
+}
+
+async function resetRecvLayout(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    fileRecv = await invoke<FileRecvSettings>("v1_set_file_recv_layout", { kind: "direct", template: null });
+    fileRecv = await invoke<FileRecvSettings>("v1_set_file_recv_layout", { kind: "group", template: null });
+    layoutDraftDirect = null;
+    layoutDraftGroup = null;
+    fileAcceptNotice = t("pr.layoutReset");
+  } catch (error) {
+    fileAcceptNotice = displayError(error);
+  }
+  void refreshLayoutPreview();
   if (page === "settings") render();
 }
 
@@ -5834,6 +5976,8 @@ app.addEventListener("input", (event) => {
   if (target.id === 'scan-cidr') scanCidr = target.value;
   if (target.id === 'scan-block') scanBlacklistDraft = target.value;
   if (target.id === 'probe-address') { manualAddress = target.value; remoteFingerprint = ''; observedAddress = ''; paintDiscovery(); }
+  if (target.id === 'recv-layout-direct') { layoutDraftDirect = target.value; scheduleLayoutPreview(); return; }
+  if (target.id === 'recv-layout-group') { layoutDraftGroup = target.value; scheduleLayoutPreview(); return; }
   if (target.id === 'backup-password') { backupPassword = target.value; return; }
   if (target.id === 'ua-password') { uaPassword = target.value; return; }
   if (target.id === 'contact-search') { contactQuery = target.value; void refreshContacts(); return; }
@@ -6377,6 +6521,9 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'choose-recv-group') { void chooseRecvDir('group'); return; }
   if (action?.dataset.action === 'reset-recv-direct') { void resetRecvDir('direct'); return; }
   if (action?.dataset.action === 'reset-recv-group') { void resetRecvDir('group'); return; }
+  if (action?.dataset.action === 'insert-layout-var') { insertLayoutVar(action); return; }
+  if (action?.dataset.action === 'save-recv-layout') { void saveRecvLayout(); return; }
+  if (action?.dataset.action === 'reset-recv-layout') { void resetRecvLayout(); return; }
   if (action?.dataset.action === 'accept-file-offer' && action.dataset.id) { void direct.resolveOffer(action.dataset.id, true); return; }
   if (action?.dataset.action === 'reject-file-offer' && action.dataset.id) { void direct.resolveOffer(action.dataset.id, false); return; }
   if (action?.dataset.action === 'saveas-file-offer' && action.dataset.id) { void direct.saveOfferAs(action.dataset.id); return; }
