@@ -7,6 +7,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { t, trError } from "./i18n";
 import { showImage } from "./image_viewer";
+import type { ForwardPart } from "./forward_parts";
 
 export type ForwardEntry = {
   sender_name: string;
@@ -153,45 +154,105 @@ export type ForwardComposeItem = {
   body: string;
   kind: "text" | "file";
   file_name: string | null;
+  /// Ordered pieces of one visible bubble; a mixed bubble forwards as one item
+  /// but still produces one entry per picture and text block.
+  parts?: ForwardPart[];
 };
 
 export type ForwardComposeTarget = { id: string; kind: "direct" | "group"; name: string };
 
+/// Where the selected messages live: attachments must be resolved from their
+/// own conversation, not from the forwarding target.
+export type ForwardSource = { kind: "direct" | "group"; id: string };
+
+function composeParts(item: ForwardComposeItem): ForwardPart[] {
+  if (item.parts?.length) return item.parts;
+  return item.kind === "file"
+    ? [{ kind: "file", message_id: item.id, file_name: item.file_name, body: item.body }]
+    : [{ kind: "text", text: item.body }];
+}
+
+async function thumbnailFor(source: ForwardSource, messageId: string): Promise<string | null> {
+  const command = source.kind === "direct" ? "v1_forward_thumbnail" : "v1_group_forward_thumbnail";
+  try {
+    return await invoke<string | null>(command, {
+      messageId,
+      ...(source.kind === "group" ? { groupId: source.id } : {}),
+    });
+  } catch {
+    return null;
+  }
+}
+
+/// Files cannot ride inside the card payload, so they are queued as real file
+/// messages right after it: the recipient can download them while the sender's
+/// copy still exists, and a moved/deleted source is counted as missing.
+async function sendFilePart(
+  source: ForwardSource,
+  target: ForwardComposeTarget,
+  messageId: string,
+): Promise<boolean> {
+  try {
+    const resolved = await invoke<{ name: string; path: string } | null>(
+      source.kind === "direct" ? "v1_attachment_for_forward" : "v1_group_attachment_for_forward",
+      source.kind === "direct" ? { messageId } : { groupId: source.id, messageId },
+    );
+    if (!resolved) return false;
+    if (target.kind === "direct")
+      await invoke("v1_queue_direct_file", { peer: target.id, path: resolved.path });
+    else await invoke("v1_queue_group_file", { groupId: target.id, path: resolved.path });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /// Queue one chat-log card to the chosen conversation. The card lands in the
 /// normal outbox, so delivery, retry and acknowledgement need no special path.
-/// Image/sticker entries get a bounded thumbnail from the local attachment.
+/// Image/sticker entries get a bounded thumbnail; plain files travel as real
+/// transfers so they stay downloadable.
 export async function sendMergedForward(
   items: ForwardComposeItem[],
   target: ForwardComposeTarget,
-): Promise<void> {
-  if (!isTauri() || !items.length) return;
-  const entries = await Promise.all(
-    items.map(async (item) => {
-      let preview: string | null = null;
-      if (item.kind === "file" && isImageName(item.file_name)) {
-        const command =
-          target.kind === "direct" ? "v1_forward_thumbnail" : "v1_group_forward_thumbnail";
-        try {
-          preview = await invoke<string | null>(command, {
-            messageId: item.id,
-            ...(target.kind === "group" ? { groupId: target.id } : {}),
-          });
-        } catch {
-          preview = null;
-        }
+  source: ForwardSource,
+): Promise<{ missingFiles: number }> {
+  if (!isTauri() || !items.length) return { missingFiles: 0 };
+  const entries: ForwardEntry[] = [];
+  const files: string[] = [];
+  for (const item of items) {
+    for (const part of composeParts(item)) {
+      if (part.kind === "text") {
+        if (!part.text) continue;
+        entries.push({
+          sender_name: item.sender_name,
+          created_at: item.created_at,
+          body: part.text,
+          kind: "text",
+          file_name: null,
+          preview: null,
+        });
+        continue;
       }
-      return {
+      const image = isImageName(part.file_name);
+      entries.push({
         sender_name: item.sender_name,
         created_at: item.created_at,
-        body: item.body,
-        kind: item.kind,
-        file_name: item.file_name,
-        preview,
-      };
-    }),
-  );
-  const title = `${t("聊天记录")}（${items.length} ${t("条")}）`;
+        body: part.body,
+        kind: "file",
+        file_name: part.file_name,
+        preview: image ? await thumbnailFor(source, part.message_id) : null,
+      });
+      if (!image) files.push(part.message_id);
+    }
+  }
+  if (!entries.length) return { missingFiles: 0 };
+  const title = `${t("聊天记录")}（${entries.length} ${t("条")}）`;
   const command = target.kind === "direct" ? "v1_queue_forward_direct" : "v1_queue_forward_group";
   await invoke(command, { peer: target.id, groupId: target.id, title, entries });
   await refreshForwardCards();
+  let missingFiles = 0;
+  for (const messageId of files) {
+    if (!(await sendFilePart(source, target, messageId))) missingFiles += 1;
+  }
+  return { missingFiles };
 }

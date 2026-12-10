@@ -55,6 +55,38 @@ test("the UI loads card ids and opens a detail dialog", () => {
   assert.ok(module.includes("sendMergedForward"), "compose path must be available");
 });
 
+test("a merged card builds one entry per part and keeps files downloadable", () => {
+  const module = read("../src/merged_forward.ts");
+  assert.ok(module.includes("composeParts"), "items must expand into their bubble parts");
+  assert.ok(
+    module.includes("ForwardSource"),
+    "attachments must be resolved from their source chat",
+  );
+  assert.ok(
+    module.includes("v1_group_attachment_for_forward"),
+    "group files must be resolved from the source group",
+  );
+  assert.ok(
+    module.includes("v1_queue_direct_file") && module.includes("v1_queue_group_file"),
+    "files must travel as real transfers alongside the card",
+  );
+  assert.ok(module.includes("missingFiles"), "a moved source file must be reported");
+});
+
+test("thumbnails follow the source conversation, not the forwarding target", () => {
+  const module = read("../src/merged_forward.ts");
+  assert.ok(
+    module.includes(
+      'source.kind === "direct" ? "v1_forward_thumbnail" : "v1_group_forward_thumbnail"',
+    ),
+    "cross-kind forwards must resolve thumbnails from the source chat",
+  );
+  assert.ok(
+    !/target\.kind === "direct" \? "v1_forward_thumbnail"/.test(module),
+    "the target kind must never pick the thumbnail command",
+  );
+});
+
 test("image entries render as bubbles with a bounded preview", () => {
   const module = read("../src/merged_forward.ts");
   const css = read("../src/style.css");
