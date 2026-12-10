@@ -240,6 +240,27 @@ pub fn run() {
                 }
             }
         })
+        // Serves the pending capture to the overlay as an image response keyed
+        // by capture id. The pixels never cross the IPC bridge as base64, which
+        // used to add hundreds of milliseconds to every capture.
+        .register_uri_scheme_protocol("qbird-shot", |ctx, request| {
+            use std::borrow::Cow;
+            use tauri::Manager;
+            let empty: Cow<'static, [u8]> = Cow::Borrowed(&[]);
+            let served = ctx.app_handle().try_state::<app_state::AppState>().and_then(|state| {
+                let id = request.uri().path().trim_start_matches('/').parse::<u64>().ok()?;
+                state.served_capture(id)
+            });
+            match served {
+                Some((mime, body)) => tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", mime)
+                    .header("Cache-Control", "no-store")
+                    .body(Cow::Owned(body))
+                    .unwrap_or_else(|_| tauri::http::Response::builder().status(500).body(empty).unwrap()),
+                None => tauri::http::Response::builder().status(404).body(empty).unwrap(),
+            }
+        })
         .setup(|app| {
             let default_dir = app.path().app_data_dir()?;
             let resolved = match std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {

@@ -4,7 +4,8 @@
 // exact physical size. A region can be drawn, moved and resized; annotations are
 // rendered on a canvas above the shot and baked into the export. The result is
 // handed back to the chat as a staged attachment (never sent directly).
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { initTheme } from "./theme";
 
@@ -46,8 +47,10 @@ import { setLang, t, type Lang } from "./i18n";
 import { toolIcon } from "./ui_icons";
 import "./capture.css";
 
-type Capture = {
-  data_url: string;
+/// Metadata of one captured desktop. The pixels are served over the
+/// `qbird-shot` protocol keyed by `id` — never as a base64 string through IPC.
+type ShotMeta = {
+  id: number;
   width: number;
   height: number;
   origin_x: number;
@@ -122,7 +125,7 @@ applyStrings();
 const sizeLabel = selection.querySelector<HTMLElement>(".size");
 const hoverTitle = windowHover.querySelector<HTMLElement>(".window-title");
 
-let shot: Capture | null = null;
+let shot: ShotMeta | null = null;
 let rect: Rect = { x: 0, y: 0, w: 0, h: 0 };
 let mode: Mode = "idle";
 let dragStart = { x: 0, y: 0 };
@@ -132,7 +135,7 @@ let windows: WindowRect[] = [];
 let hoverWin: Rect | null = null;
 let hoverWinTitle = "";
 
-const editor = createEditorState();
+let editor = createEditorState();
 const ops: EditOp[] = [];
 let draft: EditOp | null = null;
 /// True between pointerdown and pointerup while an annotation tool is active.
@@ -932,15 +935,92 @@ async function revealWindow(): Promise<void> {
 /// The overlay window is created in parallel with the desktop grab so the webview
 /// boot overlaps the capture instead of following it. That means this page can be
 /// ready before the shot exists: poll briefly rather than declaring it expired.
-async function waitForShot(): Promise<Capture | null> {
+/// Only metadata travels over IPC; `loadedId` keeps a reused overlay from
+/// re-applying a shot it has already displayed.
+let loadedId = 0;
+
+async function waitForShot(): Promise<ShotMeta | null> {
   for (let attempt = 0; attempt < 40; attempt += 1) {
     try {
-      return await invoke<Capture>("v1_capture_current");
+      const meta = await invoke<ShotMeta>("v1_capture_current");
+      if (meta.id > loadedId) return meta;
     } catch {
-      await new Promise((resolve) => window.setTimeout(resolve, 50));
+      /* the grab has not produced a shot yet */
     }
+    await new Promise((resolve) => window.setTimeout(resolve, 50));
   }
   return null;
+}
+
+function shotUrl(id: number): string {
+  // The protocol handler ignores everything but the id and answers with the
+  // pending shot bytes; the id keeps successive captures cache-distinct.
+  return convertFileSrc(String(id), "qbird-shot");
+}
+
+/// Wipes the previous capture's editor state so the reused window starts every
+/// capture the way a freshly opened one would.
+function resetEditorState(): void {
+  editor = createEditorState();
+  ops.length = 0;
+  draft = null;
+  toolDown = false;
+  mode = "idle";
+  handleDir = "";
+  rect = { x: 0, y: 0, w: 0, h: 0 };
+  baseRect = { ...rect };
+  hoverWin = null;
+  hoverWinTitle = "";
+  erasePoints = [];
+  finishing = false;
+  saving = false;
+  if (isPickingColour()) cancelColourPick();
+  resetSequence();
+  selection.classList.remove("annotating");
+  windowHover.classList.remove("visible");
+  paint();
+  updateScrim();
+}
+
+/// Loads a fresh shot into the (possibly reused) overlay: reset the editor,
+/// decode the image, then reveal the window so no black or stale frame is ever
+/// visible. A decode failure is reported like an expired capture.
+async function applyShot(meta: ShotMeta): Promise<void> {
+  if (meta.id <= loadedId) return;
+  loadedId = meta.id;
+  resetEditorState();
+  shot = meta;
+  image.src = shotUrl(meta.id);
+  try {
+    await image.decode();
+  } catch {
+    loading.textContent = t("capture.expired");
+    await revealWindow();
+    window.setTimeout(() => {
+      void invoke("v1_end_capture", { path: null }).catch(() => undefined);
+    }, 1200);
+    return;
+  }
+  annotation.width = meta.width;
+  annotation.height = meta.height;
+  renderAnnotations();
+  renderToolbar();
+  restoreToolbarPosition();
+  if (loading.isConnected) loading.remove();
+  await revealWindow();
+  // Layout only exists once the window is visible, so re-clamp the remembered
+  // toolbar position now that offsetWidth / innerWidth are real numbers.
+  restoreToolbarPosition();
+  // Window list powers hover-to-highlight; refreshed per capture and a failure
+  // just disables that mode, leaving free-hand selection working.
+  windows = await invoke<WindowRect[]>("v1_capture_windows").catch(() => []);
+}
+
+/// Applies are serialized: a new capture event must never interleave with the
+/// decode of the previous one on the reused window.
+let applyChain: Promise<void> = Promise.resolve();
+function queueApplyShot(meta: ShotMeta): void {
+  applyChain = applyChain.then(() => applyShot(meta)).catch(() => undefined);
 }
 
 async function start(): Promise<void> {
@@ -951,6 +1031,12 @@ async function start(): Promise<void> {
   if (saved === "zh-CN" || saved === "zh-TW" || saved === "en") setLang(saved as Lang);
   applyStrings();
   renderToolbar();
+  // Reuse path: the window is hidden with an old shot still on its page, and
+  // this event is what swaps in the fresh one. Registered before the poll so a
+  // capture cannot slip through between the two.
+  await listen<ShotMeta>("qbird://capture-ready", (event) => {
+    queueApplyShot(event.payload);
+  });
   const captured = await waitForShot();
   if (!captured) {
     loading.textContent = t("capture.expired");
@@ -960,23 +1046,7 @@ async function start(): Promise<void> {
     }, 1200);
     return;
   }
-  shot = captured;
-  image.src = shot.data_url;
-  await image.decode().catch(() => undefined);
-  annotation.width = shot.width;
-  annotation.height = shot.height;
-  resetSequence();
-  renderAnnotations();
-  renderToolbar();
-  restoreToolbarPosition();
-  loading.remove();
-  await revealWindow();
-  // Layout only exists once the window is visible, so re-clamp the remembered
-  // toolbar position now that offsetWidth / innerWidth are real numbers.
-  restoreToolbarPosition();
-  // Window list powers hover-to-highlight; a failure just disables that mode and
-  // leaves free-hand selection working.
-  windows = await invoke<WindowRect[]>("v1_capture_windows").catch(() => []);
+  await applyShot(captured);
 }
 
 renderToolbar();

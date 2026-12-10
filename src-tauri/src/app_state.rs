@@ -1,4 +1,4 @@
-use std::{fs, io, net::SocketAddr, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::Duration};
+use std::{fs, io, net::SocketAddr, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::Duration};
 use tauri::{Emitter, Manager};
 use crate::{discovery::Discovery, identity::Identity, probe_service::{ProbeRequest, ProbeService}, storage::Store};
 
@@ -18,7 +18,10 @@ pub struct AppState {
     /// Data directory for local-only assets such as the profile avatar.
     data_dir: Arc<PathBuf>,
     /// Pending full-screen capture shown by the capture overlay window.
-    capture: Mutex<Option<crate::capture::ScreenCapture>>,
+    capture: Mutex<Option<PendingCapture>>,
+    /// Monotonic capture id so the reused overlay can tell a fresh shot from one
+    /// it has already displayed.
+    capture_seq: AtomicU64,
     /// Whether the running listener also serves chat, not probes only. Kept beside
     /// `probe_service` because `ProbeService` itself does not expose the mode.
     chat_listener: AtomicBool,
@@ -1156,7 +1159,7 @@ impl AppState {
         }
         // A configured lock always starts locked, even after a crash.
         let locked = crate::lock::is_configured(&store).unwrap_or(false);
-        Ok(Self { identity, store: Arc::new(Mutex::new(store)), discovery: Mutex::new(None), probe_service: Mutex::new(None), retry_queue: Mutex::new(None), outbound_probe: Arc::new(AtomicBool::new(false)), outbound_chat: Arc::new(AtomicBool::new(false)), last_outbound_fingerprint: Arc::new(Mutex::new(None)), locked: AtomicBool::new(locked), data_dir: Arc::new(dir.to_path_buf()), capture: Mutex::new(None), chat_listener: AtomicBool::new(false) })
+        Ok(Self { identity, store: Arc::new(Mutex::new(store)), discovery: Mutex::new(None), probe_service: Mutex::new(None), retry_queue: Mutex::new(None), outbound_probe: Arc::new(AtomicBool::new(false)), outbound_chat: Arc::new(AtomicBool::new(false)), last_outbound_fingerprint: Arc::new(Mutex::new(None)), locked: AtomicBool::new(locked), data_dir: Arc::new(dir.to_path_buf()), capture: Mutex::new(None), capture_seq: AtomicU64::new(0), chat_listener: AtomicBool::new(false) })
     }
 }
 
@@ -1779,14 +1782,23 @@ fn abort_capture(
     Err(message.to_owned())
 }
 
-/// Captures the virtual desktop and opens an overlay covering every monitor at
-/// physical-pixel scale. The capture is stored so the overlay can fetch it after
-/// its page has loaded. `hide_main` defaults to true: a screenshot that contains
-/// Qbird itself is rarely wanted, but the general settings tab can keep the
-/// window visible.
+/// Captures the virtual desktop and shows an overlay covering every monitor at
+/// physical-pixel scale. The capture is stored so the overlay can fetch it and
+/// load the pixels over the `qbird-shot` protocol. `hide_main` defaults to true:
+/// a screenshot that contains Qbird itself is rarely wanted, but the general
+/// settings tab can keep the window visible.
+///
+/// The overlay window is created once and reused across captures: creating a
+/// WebView2 window costs hundreds of milliseconds, which used to sit on every
+/// capture between the button press and the first visible pixel.
 #[tauri::command]
 pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) -> Result<(), String> {
-    if app.get_webview_window("capture").is_some() { return Ok(()); }
+    {
+        // A capture in progress owns the overlay; a second request is a no-op.
+        let state = app.state::<AppState>();
+        let pending = state.capture.lock().map_err(|_| "截图状态不可用".to_owned())?;
+        if pending.is_some() { return Ok(()); }
+    }
     let hide_main = hide_main.unwrap_or(true);
     if hide_main {
         if let Some(window) = app.get_webview_window("main") {
@@ -1810,20 +1822,41 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
     // A fullscreen window only covers the primary monitor. Place a borderless
     // window at the virtual desktop origin with its exact physical size instead,
     // so secondary monitors (including ones at negative coordinates) are selectable.
-    // The window is created hidden: showing it before the shot is decoded painted
+    // The window is created hidden: showing it before the shot is ready painted
     // a black frame over the whole desktop, which read as the screen flashing.
-    let window = tauri::WebviewWindowBuilder::new(&app, "capture", tauri::WebviewUrl::App("capture.html".into()))
-        .title("Qbird 截图")
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .visible(false)
-        .build();
-    let window = match window {
-        // Never leave the app invisible when the overlay cannot open.
-        Err(_) => return abort_capture(&app, None, "无法打开截图窗口"),
-        Ok(window) => window,
+    let window = match app.get_webview_window("capture") {
+        // Reuse: the page is already loaded and only needs a fresh shot.
+        Some(window) => window,
+        None => {
+            let window = match tauri::WebviewWindowBuilder::new(&app, "capture", tauri::WebviewUrl::App("capture.html".into()))
+                .title("Qbird 截图")
+                .decorations(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .visible(false)
+                .build()
+            {
+                // Never leave the app invisible when the overlay cannot open.
+                Err(_) => return abort_capture(&app, None, "无法打开截图窗口"),
+                Ok(window) => window,
+            };
+            let handle = app.clone();
+            window.on_window_event(move |event| {
+                // Safety net: the app must never stay invisible if the overlay goes away.
+                if let tauri::WindowEvent::Destroyed = event {
+                    if let Some(main) = handle.get_webview_window("main") {
+                        let _ = main.show();
+                        force_show(&main);
+                        let _ = main.set_focus();
+                    }
+                    if let Some(state) = handle.try_state::<AppState>() {
+                        if let Ok(mut slot) = state.capture.lock() { *slot = None; }
+                    }
+                }
+            });
+            window
+        }
     };
     let shot = match job.await {
         Ok(Ok(shot)) => shot,
@@ -1831,14 +1864,17 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
         Err(_) => return abort_capture(&app, Some(&window), "截图任务异常"),
     };
     let (ox, oy, width, height) = (shot.origin_x, shot.origin_y, shot.width, shot.height);
-    {
+    let dpi_scale = shot.dpi_scale;
+    let id = {
         let state = app.state::<AppState>();
         let mut slot = match state.capture.lock() {
             Ok(slot) => slot,
             Err(_) => return abort_capture(&app, Some(&window), "截图状态不可用"),
         };
-        *slot = Some(shot);
-    }
+        let id = state.capture_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        *slot = Some(PendingCapture { id, shot });
+        id
+    };
     // Builder position/size take logical pixels; set physical bounds after creation
     // so the overlay matches the captured bitmap 1:1 on every monitor. If this
     // fails, fall back to the primary screen rather than leaving a misaligned overlay.
@@ -1847,28 +1883,26 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
     if window.set_position(origin).and_then(|_| window.set_size(physical)).is_err() {
         return abort_capture(&app, Some(&window), "无法定位截图窗口到虚拟桌面");
     }
-    let handle = app.clone();
-    window.on_window_event(move |event| {
-        // Safety net: the app must never stay invisible if the overlay goes away.
-        if let tauri::WindowEvent::Destroyed = event {
-            if let Some(main) = handle.get_webview_window("main") {
-                let _ = main.show();
-                force_show(&main);
-                let _ = main.set_focus();
-            }
-            if let Some(state) = handle.try_state::<AppState>() {
-                if let Ok(mut slot) = state.capture.lock() { *slot = None; }
-            }
-        }
+    // Tell the overlay (already loaded when the window is reused) to fetch the
+    // fresh metadata and load the pixels over the `qbird-shot` protocol.
+    let _ = window.emit("qbird://capture-ready", CaptureImage {
+        id, width, height, origin_x: ox, origin_y: oy, dpi_scale,
     });
-    // The overlay stays hidden until its page has decoded the shot and painted it
-    // (see revealWindow in capture.ts), which is what removes the black flash.
-    // If the frontend never gets that far, show it anyway: an invisible always-on-top
-    // window would swallow every click with nothing on screen to explain why.
+    // The overlay stays hidden until it has decoded the shot (see revealWindow
+    // in capture.ts), which is what removes the black flash. If the frontend
+    // never gets that far, show it anyway: an invisible always-on-top window
+    // would swallow every click with nothing on screen to explain why.
     let reveal = window.clone();
     tauri::async_runtime::spawn_blocking(move || {
         std::thread::sleep(std::time::Duration::from_secs(3));
-        if !reveal.is_visible().unwrap_or(true) {
+        // Only reveal while this capture is still pending: a cancelled capture
+        // hides the window on purpose and must not be resurrected here.
+        let still_pending = reveal.app_handle().try_state::<AppState>()
+            .map(|state| state.capture.lock()
+                .map(|slot| slot.as_ref().map(|pending| pending.id) == Some(id))
+                .unwrap_or(false))
+            .unwrap_or(false);
+        if still_pending && !reveal.is_visible().unwrap_or(true) {
             let _ = reveal.show();
             let _ = reveal.set_focus();
         }
@@ -1876,9 +1910,17 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
     Ok(())
 }
 
-#[derive(serde::Serialize)]
+/// One captured desktop waiting in the overlay window. `id` is monotonic per
+/// app run: the overlay window is reused across captures, so the frontend needs
+/// it to tell a fresh shot from one it has already displayed.
+pub struct PendingCapture {
+    pub id: u64,
+    pub shot: crate::capture::ScreenCapture,
+}
+
+#[derive(serde::Serialize, Clone)]
 pub struct CaptureImage {
-    pub data_url: String,
+    pub id: u64,
     pub width: u32,
     pub height: u32,
     pub origin_x: i32,
@@ -1886,15 +1928,42 @@ pub struct CaptureImage {
     pub dpi_scale: f64,
 }
 
-/// Screen image for the overlay window; only valid while a capture is in progress.
+fn capture_image(pending: &PendingCapture) -> CaptureImage {
+    CaptureImage {
+        id: pending.id,
+        width: pending.shot.width,
+        height: pending.shot.height,
+        origin_x: pending.shot.origin_x,
+        origin_y: pending.shot.origin_y,
+        dpi_scale: pending.shot.dpi_scale,
+    }
+}
+
+/// Metadata of the shot for the overlay window; only valid while a capture is
+/// in progress. The pixels travel over the `qbird-shot` protocol instead of
+/// crossing the IPC bridge as a base64 string.
 #[tauri::command]
 pub fn v1_capture_current(state: tauri::State<'_, AppState>) -> Result<CaptureImage, String> {
     let slot = state.capture.lock().map_err(|_| "截图状态不可用".to_owned())?;
-    let shot = slot.as_ref().ok_or_else(|| "没有待处理的截图".to_owned())?;
-    Ok(CaptureImage {
-        data_url: shot.data_url.clone(), width: shot.width, height: shot.height,
-        origin_x: shot.origin_x, origin_y: shot.origin_y, dpi_scale: shot.dpi_scale,
-    })
+    let pending = slot.as_ref().ok_or_else(|| "没有待处理的截图".to_owned())?;
+    Ok(capture_image(pending))
+}
+
+/// Picks the bytes to serve for `id`. The request must match the pending capture
+/// exactly, so a stale request can never read a newer shot. Pure so the id
+/// matching is unit-testable without standing up an `AppState`.
+fn served_bytes(pending: Option<&PendingCapture>, id: u64) -> Option<(&'static str, Vec<u8>)> {
+    let pending = pending?;
+    if pending.id != id { return None; }
+    Some((pending.shot.mime, pending.shot.encoded.clone()))
+}
+
+impl AppState {
+    /// Encoded bytes of the pending shot for the `qbird-shot` protocol handler.
+    pub fn served_capture(&self, id: u64) -> Option<(&'static str, Vec<u8>)> {
+        let slot = self.capture.lock().ok()?;
+        served_bytes(slot.as_ref(), id)
+    }
 }
 
 /// Visible top-level windows for the overlay's window-picking mode, ordered
@@ -1905,11 +1974,24 @@ pub fn v1_capture_windows() -> Vec<crate::window_pick::WindowRect> {
     crate::window_pick::windows()
 }
 
-/// Closes the overlay, restores the main window and hands the cropped temp file
-/// (if any) back to the chat window. `None` means the user cancelled.
+/// Hides the overlay, restores the main window and hands the cropped temp file
+/// (if any) back to the chat window. `None` means the user cancelled. The
+/// window is hidden rather than closed so the next capture reuses its webview.
 #[tauri::command]
 pub fn v1_end_capture(app: tauri::AppHandle, path: Option<String>) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("capture") { let _ = window.close(); }
+    if let Some(window) = app.get_webview_window("capture") {
+        let queued = app.run_on_main_thread({
+            let window = window.clone();
+            move || {
+                let _ = window.hide();
+                force_hide(&window);
+            }
+        });
+        if queued.is_err() {
+            let _ = window.hide();
+            force_hide(&window);
+        }
+    }
     {
         let state = app.state::<AppState>();
         if let Ok(mut slot) = state.capture.lock() { *slot = None; };
@@ -4142,5 +4224,25 @@ mod tests {
         assert_eq!(calls, 3);
         let mut flips = 0;
         assert!(wait_until(|| { flips += 1; flips >= 2 }, 5));
+    }
+
+    #[test]
+    fn served_capture_matches_only_the_pending_id() {
+        let shot = crate::capture::ScreenCapture {
+            data_url: "data:image/png;base64,AA==".into(),
+            encoded: vec![1, 2, 3],
+            mime: "image/png",
+            width: 2,
+            height: 3,
+            origin_x: -10,
+            origin_y: -20,
+            dpi_scale: 1.5,
+        };
+        let pending = PendingCapture { id: 7, shot };
+        assert!(served_bytes(None, 7).is_none());
+        assert!(served_bytes(Some(&pending), 6).is_none());
+        let (mime, bytes) = served_bytes(Some(&pending), 7).unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes, vec![1, 2, 3]);
     }
 }

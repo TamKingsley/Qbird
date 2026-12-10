@@ -19,6 +19,12 @@ use std::ptr::null_mut;
 
 pub struct ScreenCapture {
     pub data_url: String,
+    /// Raw encoded image bytes (PNG, or BMP when PNG encoding failed). Served
+    /// over the `qbird-shot` protocol so the overlay loads the shot like a file
+    /// instead of pushing a multi-megabyte base64 string through the IPC bridge.
+    pub encoded: Vec<u8>,
+    /// MIME type matching `encoded` ("image/png" or "image/bmp").
+    pub mime: &'static str,
     /// Physical width of the virtual desktop (all monitors combined).
     pub width: u32,
     /// Physical height of the virtual desktop.
@@ -122,13 +128,16 @@ pub fn capture() -> Result<ScreenCapture, String> {
         DeleteDC(memory);
         ReleaseDC(null_mut(), screen);
         if lines == 0 || lines as i32 != h { return Err("无法读取截图像素".into()); }
-        // PNG keeps the IPC payload small; BMP stays as the dependency-free fallback.
+        // PNG keeps the payload small; BMP stays as the dependency-free fallback.
         let (encoded, mime) = match encode_png(&pixels, w as u32, h as u32) {
             Ok(png) => (png, "image/png"),
             Err(_) => (encode_bmp(&pixels, w as u32, h as u32), "image/bmp"),
         };
+        let data_url = format!("data:{mime};base64,{}", crate::files::base64_encode(&encoded));
         Ok(ScreenCapture {
-            data_url: format!("data:{mime};base64,{}", crate::files::base64_encode(&encoded)),
+            data_url,
+            encoded,
+            mime,
             width: w as u32,
             height: h as u32,
             origin_x: ox,
