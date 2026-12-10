@@ -24,6 +24,7 @@ pub mod probe;
 pub mod probe_service;
 pub mod protocol;
 pub mod retry_queue;
+pub mod reveal;
 pub mod shake;
 pub mod stickers;
 pub mod voice;

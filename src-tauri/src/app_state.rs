@@ -451,7 +451,7 @@ pub fn v1_reveal_group_attachment(state: tauri::State<'_, AppState>, group_id: S
         .map_err(|_| "无法读取群文件".to_owned())? else {
         return Err("文件尚未接收完成或已被移动".into());
     };
-    reveal_path(&path)
+    crate::reveal::reveal_path(&path)
 }
 
 /// Bounded JPEG thumbnail carried inside a merged-forward bundle. The bytes
@@ -523,27 +523,7 @@ pub fn v1_reveal_attachment(state: tauri::State<'_, AppState>, message_id: Strin
     let Some((_, path)) = store.attachment_path(&message_id).map_err(|_| "无法读取附件".to_owned())? else {
         return Err("附件尚未完成传输或已被移动".into());
     };
-    reveal_path(&path)
-}
-
-fn reveal_path(path: &std::path::Path) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.to_string_lossy()))
-            .spawn()
-            .map_err(|_| "无法打开文件所在目录".to_owned())?;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg("-R").arg(&path).spawn().map_err(|_| "无法打开文件所在目录".to_owned())?;
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let parent = path.parent().ok_or_else(|| "无法打开文件所在目录".to_owned())?;
-        std::process::Command::new("xdg-open").arg(parent).spawn().map_err(|_| "无法打开文件所在目录".to_owned())?;
-    }
-    Ok(())
+    crate::reveal::reveal_path(&path)
 }
 
 /// Opens a completed attachment with the system default program. The path always
