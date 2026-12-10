@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 35;
+const SCHEMA_VERSION: i64 = 36;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -1324,6 +1324,44 @@ impl Store {
             }
             transaction.execute_batch("PRAGMA user_version = 35;")?;
             transaction.commit()?;
+        }
+        if version < 36 {
+            // `fail_file_transfer` marks the message 'failed' so the retry queue
+            // stops re-offering files the peer refused or whose source is gone.
+            // SQLite cannot alter a CHECK constraint, and the transfer tables
+            // reference this one, so the rebuild needs foreign keys toggled
+            // outside the transaction (the pragma is a no-op inside one).
+            connection.execute_batch("PRAGMA foreign_keys = OFF;")?;
+            let result = (|| {
+                let transaction = connection.transaction()?;
+                transaction.execute_batch(
+                    "CREATE TABLE direct_messages_v36 (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        peer TEXT NOT NULL REFERENCES direct_conversations(peer),
+                        sender TEXT NOT NULL CHECK(length(sender) = 64),
+                        body TEXT NOT NULL CHECK(length(body) > 0 AND length(body) <= 32768),
+                        created_at INTEGER NOT NULL,
+                        logical INTEGER NOT NULL CHECK(logical > 0),
+                        status TEXT NOT NULL CHECK(status IN ('pending', 'delivered', 'received', 'failed')),
+                        kind TEXT NOT NULL DEFAULT 'text' CHECK(kind IN ('text', 'file')),
+                        file_name TEXT,
+                        file_size INTEGER,
+                        file_sha256 TEXT,
+                        recalled_at INTEGER,
+                        reply_to TEXT,
+                        reply_sender TEXT,
+                        reply_preview TEXT
+                     );
+                     INSERT INTO direct_messages_v36(id, peer, sender, body, created_at, logical, status, kind, file_name, file_size, file_sha256, recalled_at, reply_to, reply_sender, reply_preview)
+                        SELECT id, peer, sender, body, created_at, logical, status, kind, file_name, file_size, file_sha256, recalled_at, reply_to, reply_sender, reply_preview FROM direct_messages;
+                     DROP TABLE direct_messages;
+                     ALTER TABLE direct_messages_v36 RENAME TO direct_messages;
+                     CREATE INDEX IF NOT EXISTS direct_messages_order ON direct_messages(peer, logical, sender, id);
+                     PRAGMA user_version = 36;")?;
+                transaction.commit()
+            })();
+            connection.execute_batch("PRAGMA foreign_keys = ON;")?;
+            result?;
         }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
     }
@@ -3908,7 +3946,7 @@ impl Store {
              JOIN contact_addresses a ON a.peer = o.member
              JOIN contacts c ON c.fingerprint = o.member AND c.trust_state = 'verified'
              WHERE o.status = 'pending' AND (?1 IS NULL OR o.member > ?1)
-             AND NOT EXISTS(SELECT 1 FROM group_file_transfers f WHERE f.message_id = o.message_id AND f.status = 'paused')
+             AND NOT EXISTS(SELECT 1 FROM group_file_transfers f WHERE f.message_id = o.message_id AND f.status IN ('paused', 'failed'))
              ORDER BY o.member,
                       CASE WHEN EXISTS(SELECT 1 FROM group_file_transfers f WHERE f.message_id = o.message_id AND f.error = '等待对方确认接收') THEN 1 ELSE 0 END,
                       o.message_id LIMIT 1", [after],
@@ -4219,6 +4257,28 @@ impl Store {
             "UPDATE group_file_transfers SET status = 'failed', error = ?2, updated_at = ?3 WHERE message_id = ?1 AND COALESCE(error, '') != 'recalled'",
             params![id, error, now],
         )?;
+        Ok(())
+    }
+
+    /// One member refused a group file: drop only that member's delivery so the
+    /// other members still receive it. The shared transfer goes terminal (the
+    /// retry queue stops and the file card shows the reason) only once nobody is
+    /// left to deliver to.
+    pub fn fail_group_delivery(&self, member: &str, id: &str, error: &str, now: i64) -> Result<()> {
+        if !valid_fingerprint(member) || !valid_message_id(id) || error.is_empty() || error.len() > 200 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        tx.execute("DELETE FROM group_outbox WHERE message_id = ?1 AND member = ?2 AND status = 'pending'", params![id, member])?;
+        let pending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM group_outbox WHERE message_id = ?1 AND status = 'pending')", [id], |row| row.get(0))?;
+        if !pending {
+            tx.execute(
+                "UPDATE group_file_transfers SET status = 'failed', error = ?2, updated_at = ?3
+                 WHERE message_id = ?1 AND status != 'completed' AND COALESCE(error, '') != 'recalled'",
+                params![id, error, now],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -6097,6 +6157,98 @@ mod tests {
         assert_eq!(store.contact_address(&peer).unwrap().as_deref(), Some("127.0.0.1:3"));
         assert!(store.set_discovered_address(&peer, "0.0.0.0:4", store.address_revision()).is_err());
         assert!(store.is_verified(&peer).unwrap());
+    }
+
+    #[test]
+    fn fail_file_transfer_marks_pending_message_and_stops_retry() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        store.set_contact_address(&peer, "127.0.0.1:42853").unwrap();
+        let id = store.queue_direct_file(&me, &peer, "报告.pdf", 12, &"0".repeat(64), &Path::new("C:\\qbird-tests\\gone.bin"), 10).unwrap().id;
+        assert!(store.next_pending_delivery(None).unwrap().is_some());
+        // This used to roll back silently: direct_messages.status rejected
+        // 'failed' inside the transaction, so the retry queue re-offered the
+        // file forever and the real reason was overwritten.
+        store.fail_file_transfer(&id, "对方拒绝接收文件", 16).unwrap();
+        let transfer = store.file_transfer(&id).unwrap().unwrap();
+        assert_eq!(transfer.status, "failed");
+        assert_eq!(transfer.error.as_deref(), Some("对方拒绝接收文件"));
+        assert!(store.pending_direct_by_id(&peer, &id).unwrap().is_none());
+        assert!(store.pending_direct(&peer, 20).unwrap().is_empty());
+        assert!(store.next_pending_delivery(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn v36_migration_preserves_rows_and_permanent_failures() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("storage-tests");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("fail-status-{}-{}.sqlite", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        let id;
+        {
+            let store = Store::open(&path).unwrap();
+            store.add_candidate(&peer, "Bob").unwrap();
+            store.confirm_candidate(&peer).unwrap();
+            store.set_contact_address(&peer, "127.0.0.1:42853").unwrap();
+            id = store.queue_direct_file(&me, &peer, "报告.pdf", 12, &"0".repeat(64), &Path::new("C:\\qbird-tests\\gone.bin"), 10).unwrap().id;
+            // Rewind to the pre-v36 schema: the strict status CHECK without 'failed'.
+            store.connection.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            store.connection.execute_batch(
+                "CREATE TABLE direct_messages_old (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    peer TEXT NOT NULL REFERENCES direct_conversations(peer),
+                    sender TEXT NOT NULL CHECK(length(sender) = 64),
+                    body TEXT NOT NULL CHECK(length(body) > 0 AND length(body) <= 32768),
+                    created_at INTEGER NOT NULL,
+                    logical INTEGER NOT NULL CHECK(logical > 0),
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'delivered', 'received')),
+                    kind TEXT NOT NULL DEFAULT 'text' CHECK(kind IN ('text', 'file')),
+                    file_name TEXT, file_size INTEGER, file_sha256 TEXT,
+                    recalled_at INTEGER, reply_to TEXT, reply_sender TEXT, reply_preview TEXT);
+                 INSERT INTO direct_messages_old(id, peer, sender, body, created_at, logical, status, kind, file_name, file_size, file_sha256, recalled_at, reply_to, reply_sender, reply_preview)
+                    SELECT id, peer, sender, body, created_at, logical, status, kind, file_name, file_size, file_sha256, recalled_at, reply_to, reply_sender, reply_preview FROM direct_messages;
+                 DROP TABLE direct_messages;
+                 ALTER TABLE direct_messages_old RENAME TO direct_messages;
+                 CREATE INDEX direct_messages_order ON direct_messages(peer, logical, sender, id);
+                 PRAGMA user_version = 35;").unwrap();
+        }
+        {
+            let store = Store::open(&path).unwrap();
+            // The rebuild keeps every row and the transfer link intact.
+            assert_eq!(store.pending_direct_by_id(&peer, &id).unwrap().unwrap().id, id);
+            assert_eq!(store.file_transfer(&id).unwrap().unwrap().status, "pending");
+            store.fail_file_transfer(&id, "对方拒绝接收文件", 20).unwrap();
+            assert_eq!(store.file_transfer(&id).unwrap().unwrap().status, "failed");
+            assert!(store.next_pending_delivery(None).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn group_refusal_drops_only_that_member_until_the_last() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let members: Vec<String> = vec!["b".repeat(64), "c".repeat(64)];
+        for member in &members {
+            store.add_candidate(member, "member").unwrap();
+            store.confirm_candidate(member).unwrap();
+            store.set_contact_address(member, "127.0.0.1:42853").unwrap();
+        }
+        let group = store.create_group(&me, "Team", &[members[0].clone(), members[1].clone()], 5).unwrap();
+        let id = store.queue_group_file(&me, &group.id, "report.pdf", 12, &"0".repeat(64), &Path::new("C:\\qbird-tests\\gone.bin"), 10).unwrap().id;
+        // The first refusal stops only that member's delivery.
+        store.fail_group_delivery(&members[0], &id, "对方拒绝接收文件", 16).unwrap();
+        assert_eq!(store.group_file_transfer(&id).unwrap().unwrap().status, "pending");
+        assert_eq!(store.next_pending_group_delivery(None).unwrap().unwrap().member, members[1]);
+        // The last refusal goes terminal so the retry queue stops for good.
+        store.fail_group_delivery(&members[1], &id, "对方拒绝接收文件", 17).unwrap();
+        assert_eq!(store.group_file_transfer(&id).unwrap().unwrap().status, "failed");
+        assert!(store.next_pending_group_delivery(None).unwrap().is_none());
     }
 
     #[test]
