@@ -27,12 +27,7 @@ import { readUiPref, writeUiPref } from "./chat_prefs";
 import { VoicePanel } from "./voice_panel";
 import type { VoiceRecording } from "./voice_recorder";
 import { disposeVoicePlayers, mountVoicePlayer, voiceDuration } from "./voice_bubble";
-import {
-  DIRECT_INFO_PREF,
-  parseInfoPanel,
-  serializeInfoPanel,
-  shouldAutoCollapse,
-} from "./side_panel";
+import { DIRECT_INFO_PREF, parseInfoPanel, serializeInfoPanel } from "./side_panel";
 import {
   createImageNode,
   editorParts,
@@ -301,13 +296,9 @@ export class DirectChat {
     // Stored widths may come from an older build with a smaller floor; clamp
     // so the sidebar content always fits when expanded.
     this.infoWidth = Math.min(420, Math.max(240, Math.round(prefs.width)));
-    if (shouldAutoCollapse(window.innerWidth) && this.infoOpen) {
-      this.infoOpen = false;
-      void writeUiPref(
-        DIRECT_INFO_PREF,
-        serializeInfoPanel({ open: false, width: this.infoWidth }),
-      );
-    }
+    // Narrow windows no longer collapse the drawer behind the user's back:
+    // the layout floats an open drawer over the chat (style.css container
+    // query), so the stored preference is preserved as-is.
     this.applyInfo();
   }
 

@@ -19,7 +19,9 @@ textarea {
 }
 body {
   margin: 0;
-  min-width: 700px;
+  /* Matches the main window's min_inner_size in lib.rs: rail 70 + list 250 +
+     chat 320 + an open info drawer 240 still fit, so nothing is clipped. */
+  min-width: 920px;
 }
 button {
   font: inherit;
@@ -3605,7 +3607,11 @@ body.ws-dragging {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  row-gap: 8px;
   margin-top: 4px;
+  /* Narrow chat columns drop the hint/send group onto its own row instead of
+     squeezing the hint into a three-line column. */
+  flex-wrap: wrap;
 }
 .compose-staging {
   display: flex;
@@ -3704,6 +3710,7 @@ body.ws-dragging {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex: none;
 }
 .tool-btn {
   display: grid;
@@ -3738,10 +3745,15 @@ body.ws-dragging {
   display: flex;
   align-items: center;
   gap: 10px;
+  /* Never shrink the hint or the button; the toolbar wraps them to a new row
+     when the chat column is too narrow. */
+  flex: none;
+  margin-left: auto;
 }
 .compose-hint {
   font-size: 10.5px;
   color: var(--text-3);
+  white-space: nowrap;
 }
 .send-btn {
   border: 0;
@@ -3751,6 +3763,8 @@ body.ws-dragging {
   color: var(--on-accent);
   font-size: 13px;
   font-weight: 600;
+  flex: none;
+  white-space: nowrap;
 }
 .send-btn:hover {
   background: var(--accent);
@@ -4689,7 +4703,18 @@ body.ws-dragging {
    header spans the full window width, and the columns row holds the chat
    and the sidebar side by side (squeeze, not overlap). */
 .self-chat.has-info { display: flex; flex-direction: column; }
-.chat-columns { flex: 1; min-height: 0; display: flex; align-items: stretch; }
+/* The columns row is the container that decides how the info sidebar fits:
+   inline beside the chat when there is room, floating over it when there is
+   not (see the container query below). */
+.chat-columns {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  position: relative;
+  container-type: inline-size;
+  container-name: chat-columns;
+}
 /* Flex column (not a fixed row grid): the header now lives outside .chat-main,
    so the visible children vary per view — flex keeps history growing and the
    composer pinned to the bottom regardless. */
@@ -4699,8 +4724,27 @@ body.ws-dragging {
 .chat-main > .group-notice-editor,
 .chat-main > .readonly-note { flex: none; }
 .chat-side { position: relative; flex: none; display: flex; flex-direction: column; width: var(--side-width, 280px); min-height: 0; background: var(--surface); border-left: 1px solid var(--line); box-shadow: -12px 0 30px rgba(80, 60, 40, .10); }
+/* Never take the chat column below its 320px floor: a stored 420px drawer in a
+   narrow window used to push the sidebar past the window edge, where the
+   workspace clipped it. `100cqw` is the .chat-columns width. */
+.chat-side { width: min(var(--side-width, 280px), calc(100cqw - 320px)); }
 .chat-side.collapsed { width: 0; border-left: 0; box-shadow: none; }
 .chat-side.collapsed .side-body, .chat-side.collapsed .side-resizer { display: none; }
+/* Narrow columns: the drawer floats over the chat instead of squeezing it
+   below its floor. The declared 920px window minimum keeps this off in normal
+   use; it is the guard for a side workspace (or an embedded view) that eats
+   the columns row. */
+@container chat-columns (max-width: 599px) {
+  .chat-side:not(.collapsed) {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 7;
+    width: min(var(--side-width, 280px), calc(100cqw - 120px));
+    box-shadow: -18px 0 40px rgba(80, 60, 40, .2);
+  }
+}
 .side-resizer { position: absolute; left: -3px; top: 0; bottom: 0; z-index: 1; width: 6px; cursor: col-resize; }
 .side-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px 12px; overflow-y: auto; }
 .side-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-sunken); }
@@ -4881,6 +4925,10 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
   font-size: 12px;
 }
 .detail-line span small { display: block; color: var(--text-3); font-size: 10px; }
+/* Group names can be long; the row keeps its controls and ellipsizes instead
+   of pushing the text into an unreadable stack. */
+.detail-line > span { min-width: 0; }
+.detail-line strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .detail-line input[type="text"] {
   width: 140px;
   padding: 5px 8px;
@@ -4912,7 +4960,15 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
   cursor: pointer;
 }
 .detail-row:hover { background: var(--accent-wash); }
-.detail-row .row-chev { color: var(--text-3); font-size: 14px; }
+/* Keep toggle labels on one readable line; only an unusually long custom name
+   may ellipsize, and the switch never shrinks. */
+.detail-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-row .row-chev { flex: none; color: var(--text-3); font-size: 14px; }
 .detail-row.danger, .detail-row.danger span { color: var(--danger); }
 .detail-row:last-child { border-bottom: 0; }
 
