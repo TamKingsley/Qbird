@@ -86,14 +86,12 @@ fn append(level: &str, message: &str) {
 fn rotate_if_needed(path: &Path) {
     let Ok(meta) = fs::metadata(path) else { return };
     if meta.len() < MAX_FILE_BYTES { return; }
-    // Shift qbird.log.4 -> .5 (dropped) ... qbird.log -> .1
+    // Shift qbird.log.4 -> .5 (replacing the oldest) ... qbird.log -> .1.
+    // Backup names are siblings like `qbird.log.1`; `with_extension` would
+    // produce `qbird.qbird.log.1` here, so all names go through `sibling`.
     for i in (1..KEEP_ROTATIONS).rev() {
-        let from = path.with_extension(format!("{FILE_NAME}.{i}"));
-        let to = path.with_extension(format!("{FILE_NAME}.{}", i + 1));
-        if i + 1 > KEEP_ROTATIONS { let _ = fs::remove_file(&to); continue; }
-        let _ = fs::rename(&from, &to);
+        let _ = fs::rename(sibling(path, i), sibling(path, i + 1));
     }
-    // The base file has no extension change; build sibling names manually.
     let _ = fs::rename(path, sibling(path, 1));
 }
 
@@ -135,6 +133,35 @@ mod tests {
     fn civil_conversion_matches_known_dates() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(19_723), (2024, 1, 1)); // 2024-01-01
+    }
+
+    #[test]
+    fn rotation_uses_sibling_names_and_keeps_five_backups() {
+        let dir = std::env::temp_dir()
+            .join(format!("qbird-log-rotation-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+
+        // Six generations of just-over-limit files, each triggering rotation.
+        for gen in 1..=6u8 {
+            let mut bytes = vec![b'0' + gen; (MAX_FILE_BYTES + 1) as usize];
+            bytes[0] = b'0' + gen;
+            fs::write(&path, &bytes).unwrap();
+            rotate_if_needed(&path);
+        }
+
+        // Backups must use sibling names (qbird.log.N) and keep the newest five.
+        for i in 1..=5usize {
+            let backup = sibling(&path, i);
+            assert!(backup.exists(), "missing {}", backup.display());
+            let expected = b'0' + (7 - i as u8); // .1 is the newest generation
+            assert_eq!(fs::read(&backup).unwrap()[0], expected);
+        }
+        assert!(!sibling(&path, 6).exists());
+        assert!(!path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
