@@ -1681,12 +1681,12 @@ fn flush_compositor(frames: usize) {
 #[cfg(not(windows))]
 fn flush_compositor(_frames: usize) {}
 
-/// Hides a window through Win32 instead of Tauri's dispatcher.
+/// Hides a window through Win32 (`ShowWindow`).
 ///
-/// `WebviewWindow::hide()` posts a message and returns: if the event loop is
-/// busy the window is still on screen when the grab runs, which is exactly how
-/// Qbird used to end up in its own screenshots. ShowWindow blocks until the
-/// owning thread has applied it, so the window is gone before we return.
+/// The state change is applied synchronously only when called on the thread
+/// that owns the window; cross-thread calls are best effort. The capture grab
+/// must therefore go through [`hide_main_confirmed`], which runs this on the
+/// owning thread and verifies the window is actually gone.
 #[cfg(windows)]
 fn force_hide(window: &tauri::WebviewWindow) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
@@ -1699,6 +1699,52 @@ fn force_hide(window: &tauri::WebviewWindow) {
 
 #[cfg(not(windows))]
 fn force_hide(_window: &tauri::WebviewWindow) {}
+
+/// Polls `is_hidden` every 10 ms until it succeeds or `attempts` runs out.
+/// Kept free of window handles so the timeout behaviour is unit-testable.
+fn wait_until<F: FnMut() -> bool>(mut is_hidden: F, attempts: usize) -> bool {
+    for attempt in 0..attempts {
+        if is_hidden() { return true; }
+        if attempt + 1 < attempts {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    false
+}
+
+/// Hides the main window and returns `true` only once it is confirmed invisible.
+///
+/// Both Tauri's `hide()` and Win32's `ShowWindow` can return before the owning
+/// thread has applied the change; a desktop BitBlt taken in that moment captures
+/// Qbird itself, chat content and all. The hide therefore runs on the window's
+/// own thread via `run_on_main_thread` (where `ShowWindow` is synchronous), the
+/// result is verified with `is_visible`, and only then is the compositor allowed
+/// to settle before the grab.
+fn hide_main_confirmed(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> bool {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (tx, rx) = mpsc::channel();
+    let target = window.clone();
+    let queued = app.run_on_main_thread(move || {
+        let _ = target.hide();
+        force_hide(&target);
+        let _ = tx.send(());
+    });
+    if queued.is_ok() {
+        let _ = rx.recv_timeout(Duration::from_millis(1_000));
+    } else {
+        // Fallback: still try the direct path rather than grabbing a visible window.
+        force_hide(window);
+    }
+    if !wait_until(|| !window.is_visible().unwrap_or(false), 50) {
+        return false;
+    }
+    // The hide is applied; DwmFlush lets the compositor drop the window from the
+    // desktop image before the grab (cheaper and more precise than sleeping).
+    flush_compositor(3);
+    true
+}
 
 /// Mirror of [`force_hide`]; Tauri's `show()` is called first so its internal
 /// visibility flag stays in sync, then Win32 guarantees the window is back.
@@ -1744,13 +1790,16 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
     let hide_main = hide_main.unwrap_or(true);
     if hide_main {
         if let Some(window) = app.get_webview_window("main") {
-            let _ = window.hide();
-            force_hide(&window);
+            let hide_app = app.clone();
+            let hidden = tauri::async_runtime::spawn_blocking(move || hide_main_confirmed(&hide_app, &window))
+                .await
+                .unwrap_or(false);
+            if !hidden {
+                // A shot that still contains Qbird leaks the whole chat; refuse
+                // to capture instead of silently returning a tainted image.
+                return abort_capture(&app, None, "无法隐藏 Qbird 主窗口，请稍后重试");
+            }
         }
-        // The grab must not see the window mid-hide. DwmFlush returns once the
-        // next composed frame has been presented, which is both correct and
-        // cheaper than the fixed 180 ms sleep this replaces.
-        flush_compositor(3);
     }
     // Kick the grab off first and build the overlay while it runs. Creating the
     // webview takes a few hundred milliseconds and the overlay must stay invisible
@@ -4083,5 +4132,15 @@ mod tests {
         assert!(bob.store.lock().unwrap().is_verified(&alice_key).unwrap());
         drop(bob.probe_service.lock().unwrap().take());
         assert!(bob.confirm_observed(&alice_key, &alice_key, "Alice").is_err());
+    }
+
+    #[test]
+    fn wait_until_stops_on_success_and_gives_up_after_the_budget() {
+        assert!(wait_until(|| true, 5));
+        let mut calls = 0;
+        assert!(!wait_until(|| { calls += 1; false }, 3));
+        assert_eq!(calls, 3);
+        let mut flips = 0;
+        assert!(wait_until(|| { flips += 1; flips >= 2 }, 5));
     }
 }
