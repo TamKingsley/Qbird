@@ -61,3 +61,46 @@ test("open-file actions are dispatched from the shared click handler", () => {
   assert.ok(main.includes("group-open-file"), "group open action must be dispatched");
   assert.ok(main.includes("new PendingBanner()"), "the banner must be started once");
 });
+
+test("closing dismisses mentions and unread rows, not only file offers", () => {
+  assert.ok(
+    banner.includes("for (const item of this.unread) this.dismissed.add(unreadKey(item));"),
+    "unread rows must survive the 3s refresh after close",
+  );
+  assert.ok(
+    banner.includes("for (const id of this.mentionIds) this.dismissed.add(mentionKey(id));"),
+    "mentions must survive the 3s refresh after close",
+  );
+  assert.ok(banner.includes("this.expanded = false;"), "close collapses the banner again");
+});
+
+test("dismissed rows stay hidden while a new unread count or mention reappears", () => {
+  assert.ok(
+    banner.includes(".filter((item) => !this.dismissed.has(unreadKey(item)))"),
+    "unread rows must be filtered on refresh",
+  );
+  assert.ok(banner.includes("!this.dismissed.has(mentionKey(id))"), "mentions must be filtered");
+  assert.ok(
+    banner.includes("`unread:${item.kind}:${item.id}:${item.unread}`"),
+    "a new unread count creates a fresh key",
+  );
+  assert.ok(banner.includes("`mention:${id}`"), "a new mention id creates a fresh key");
+});
+
+test("mention count follows the shared viewed state so jumping clears it", () => {
+  assert.ok(
+    banner.includes(
+      'import { mentionStorageKey, parseViewedMentions } from "./mention_banner_state"',
+    ),
+    "pending banner reuses the in-chat viewed state",
+  );
+  assert.ok(
+    banner.includes("localStorage.getItem(mentionStorageKey())"),
+    "viewed mention ids must be read from storage",
+  );
+  assert.ok(banner.includes("!viewed.has(id)"), "viewed mentions must not count as pending");
+  assert.ok(
+    banner.includes("action.click();\n        void this.refresh();"),
+    "the row must refresh after jumping to the mention",
+  );
+});

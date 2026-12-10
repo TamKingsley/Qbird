@@ -7,6 +7,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { t } from "./i18n";
 import { acceptIntoChosenFolder } from "./file_accept_path";
+import { mentionStorageKey, parseViewedMentions } from "./mention_banner_state";
 
 export type PendingOffer = {
   message_id: string;
@@ -21,6 +22,11 @@ type Conversation = { id: string; kind: string; last_body: string; unread: numbe
 
 type UnreadRow = { id: string; kind: string; body: string; unread: number };
 
+// Dismissal keys: a new unread count or a new mention id makes the row pending again.
+const unreadKey = (item: { id: string; kind: string; unread: number }): string =>
+  `unread:${item.kind}:${item.id}:${item.unread}`;
+const mentionKey = (id: string): string => `mention:${id}`;
+
 export class PendingBanner {
   private host: HTMLElement | null = null;
   private body: HTMLElement | null = null;
@@ -28,7 +34,7 @@ export class PendingBanner {
   private toggle: HTMLElement | null = null;
   private offers: PendingOffer[] = [];
   private unread: UnreadRow[] = [];
-  private mentions = 0;
+  private mentionIds: string[] = [];
   private expanded = false;
   private dismissed = new Set<string>();
   private disposed = false;
@@ -101,6 +107,7 @@ export class PendingBanner {
       const conversations = await invoke<Conversation[]>("v1_list_conversations");
       this.unread = conversations
         .filter((item) => item.unread > 0 && item.kind !== "self")
+        .filter((item) => !this.dismissed.has(unreadKey(item)))
         .map((item) => ({
           id: item.id,
           kind: item.kind,
@@ -110,12 +117,23 @@ export class PendingBanner {
     } catch {
       this.unread = [];
     }
-    this.mentions = document.querySelectorAll(".mention-badge:not([hidden])").length;
+    const viewed = this.viewedMentions();
+    this.mentionIds = [...document.querySelectorAll<HTMLElement>(".mention-badge:not([hidden])")]
+      .map((badge) => badge.closest<HTMLElement>(".message-row")?.dataset.id)
+      .filter((id): id is string => !!id && !viewed.has(id) && !this.dismissed.has(mentionKey(id)));
     this.paint();
   }
 
+  private viewedMentions(): Set<string> {
+    try {
+      return parseViewedMentions(localStorage.getItem(mentionStorageKey()));
+    } catch {
+      return new Set<string>();
+    }
+  }
+
   private get total(): number {
-    return this.offers.length + this.unread.length + (this.mentions ? 1 : 0);
+    return this.offers.length + this.unread.length + (this.mentionIds.length ? 1 : 0);
   }
 
   private anchor(): void {
@@ -135,6 +153,9 @@ export class PendingBanner {
 
   private dismiss(): void {
     for (const offer of this.offers) this.dismissed.add(offer.message_id);
+    for (const item of this.unread) this.dismissed.add(unreadKey(item));
+    for (const id of this.mentionIds) this.dismissed.add(mentionKey(id));
+    this.expanded = false;
     this.host!.hidden = true;
   }
 
@@ -145,7 +166,7 @@ export class PendingBanner {
     if (!total) return;
     this.anchor();
     const parts = [`${total} ${t("项待处理")}`];
-    if (this.mentions) parts.push(`${t("提及")} 1`);
+    if (this.mentionIds.length) parts.push(`${t("提及")} 1`);
     if (this.offers.length) parts.push(`${t("待接收文件")} ${this.offers.length}`);
     if (this.unread.length) parts.push(`${t("未读消息")} ${this.unread.length}`);
     this.summary.textContent = parts.join(" · ");
@@ -168,14 +189,17 @@ export class PendingBanner {
   private paintBody(): void {
     if (!this.body) return;
     this.body.replaceChildren();
-    if (this.mentions) {
+    if (this.mentionIds.length) {
       this.body.append(this.group(t("提及")));
       const row = document.createElement("button");
       row.type = "button";
       row.className = "pending-item";
       row.textContent = t("当前会话里有人提到了你");
       row.addEventListener("click", () => {
-        document.querySelector<HTMLElement>('[data-action="group-mention-next"]')?.click();
+        const action = document.querySelector<HTMLElement>('[data-action="group-mention-next"]');
+        if (!action) return;
+        action.click();
+        void this.refresh();
       });
       this.body.append(row);
     }
