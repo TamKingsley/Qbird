@@ -240,7 +240,35 @@ pub fn run() {
                 }
             }
         })
+        // Serves the pending capture to the overlay as an image response keyed
+        // by capture id. The pixels never cross the IPC bridge as base64, which
+        // used to add hundreds of milliseconds to every capture.
+        .register_uri_scheme_protocol("qbird-shot", |ctx, request| {
+            use std::borrow::Cow;
+            use tauri::Manager;
+            let empty: Cow<'static, [u8]> = Cow::Borrowed(&[]);
+            let served = ctx.app_handle().try_state::<app_state::AppState>().and_then(|state| {
+                let id = request.uri().path().trim_start_matches('/').parse::<u64>().ok()?;
+                state.served_capture(id)
+            });
+            match served {
+                Some((mime, body)) => tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", mime)
+                    .header("Cache-Control", "no-store")
+                    // The overlay draws the shot onto a canvas and exports it; the
+                    // protocol host differs from the page origin, so without CORS
+                    // the canvas is tainted and every confirm fails silently.
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(Cow::Owned(body))
+                    .unwrap_or_else(|_| tauri::http::Response::builder().status(500).body(empty).unwrap()),
+                None => tauri::http::Response::builder().status(404).body(empty).unwrap(),
+            }
+        })
         .setup(|app| {
+            // Warm the capture overlay shortly after startup so the first
+            // screenshot does not pay the WebView2 window-creation cost.
+            app_state::prewarm_capture_window(app.handle());
             let default_dir = app.path().app_data_dir()?;
             let resolved = match std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
                 Some(exe_dir) => resolve_data_dir(&exe_dir, default_dir.clone())?,
@@ -324,7 +352,6 @@ pub fn run() {
             app_state::v1_group_file_offer_requests,
             app_state::v1_pending_file_offers,
             app_state::v1_resolve_file_offer,
-            app_state::v1_capture_screen,
             titlebar::v1_set_titlebar_dark,
             app_state::v1_begin_capture,
             app_state::v1_capture_current,

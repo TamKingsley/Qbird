@@ -189,66 +189,51 @@ canvas.annotation-layer {
 /* --- Toolbar ------------------------------------------------------------ */
 
 .toolbar {
-  /* Positioned in JS (left/top) so it can be dragged and remembered; see
-     placeToolbar in capture.ts. */
+  /* Anchored to the selection by anchorToolbar in capture.ts and hidden until
+     a selection exists (WeChat-style: draw the region first, tools follow). */
   position: fixed;
   z-index: 20;
   left: 0;
   top: 0;
-  display: flex;
+  display: none;
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
   max-width: calc(100vw - 24px);
-  padding: 7px 10px 7px 7px;
+  padding: 6px 8px;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: var(--surface);
   box-shadow: 0 12px 30px rgba(63, 53, 47, 0.18);
 }
-
-.toolbar-grip {
-  flex: none;
-  width: 10px;
-  height: 18px;
-  border-radius: 3px;
-  cursor: grab;
-  touch-action: none;
-  background-image: repeating-linear-gradient(
-    0deg,
-    var(--text-3) 0 1.5px,
-    transparent 1.5px 6px
-  );
-}
-.toolbar-grip:hover {
-  background-color: var(--surface-hover);
-}
-.toolbar-grip:active {
-  cursor: grabbing;
+.toolbar.visible {
+  display: flex;
 }
 
 .toolbar .tool-group {
   display: flex;
-  gap: 2px;
-  padding-right: 6px;
+  gap: 4px;
+  padding-right: 8px;
   border-right: 1px solid var(--line);
 }
 .toolbar .tool-group:last-of-type {
   border-right: none;
+  padding-right: 0;
 }
 
 .toolbar button {
-  border: 1px solid var(--line-input);
+  border: none;
   border-radius: var(--r-sm);
-  padding: 6px 12px;
-  background: var(--surface-warm);
-  color: var(--text);
+  padding: 6px;
+  background: transparent;
+  color: var(--text-2);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   cursor: pointer;
 }
 .toolbar button:hover:not(:disabled) {
   background: var(--surface-hover);
+  color: var(--text);
 }
 .toolbar button:disabled {
   opacity: 0.35;
@@ -257,8 +242,8 @@ canvas.annotation-layer {
 
 /* Icon-only tool buttons stay square so the row reads as one group. */
 .toolbar button.tool {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   display: grid;
   place-items: center;
@@ -289,8 +274,16 @@ canvas.annotation-layer {
   border-color: var(--accent);
   color: var(--on-accent);
 }
-.toolbar button.primary:hover {
+.toolbar button.primary:hover:not(:disabled) {
   background: var(--accent-soft);
+  color: var(--on-accent);
+}
+.toolbar button.danger {
+  color: #d64541;
+}
+.toolbar button.danger:hover:not(:disabled) {
+  background: rgba(214, 69, 65, 0.12);
+  color: #c33c38;
 }
 
 .toolbar .properties {
@@ -311,6 +304,9 @@ canvas.annotation-layer {
 .toolbar .prop-toggle {
   padding: 4px 8px;
   font-size: var(--fs-mini);
+  background: var(--surface-warm);
+  border: 1px solid var(--line-input);
+  color: var(--text);
 }
 .toolbar .prop-toggle.on {
   background: var(--accent);
@@ -412,7 +408,11 @@ input.text-tool-input {
   z-index: 25;
   border: 1px solid var(--accent);
   border-radius: var(--r-sm);
-  background: rgba(32, 26, 21, 0.88);
+  /* Light WeChat-style editing bubble; the old near-black box read as a stray
+     black rectangle over the screenshot. Typed text keeps the chosen
+     annotation colour via the element's inline style. */
+  background: #ffffff;
+  box-shadow: 0 6px 20px rgba(31, 27, 23, 0.22);
   padding: 2px 6px;
   outline: none;
   min-width: 120px;

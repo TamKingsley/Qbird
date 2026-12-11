@@ -2600,18 +2600,38 @@ async function runNetworkRepair(mode: "restart" | "rediscover" | "all"): Promise
   }
 }
 
-async function takeScreenshot(): Promise<void> {
+async function takeScreenshot(hideOverride?: boolean): Promise<void> {
   if (!isTauri()) return;
   if (!direct.peer && !groupChat.groupId) {
     groupChat.notify(t("请先打开一个单聊或群聊再截图。"));
     return;
   }
   try {
-    const hideMain = await readCaptureHideMain();
+    // The split-button menu picks the mode explicitly; the plain button follows
+    // the persisted setting.
+    const hideMain = hideOverride ?? (await readCaptureHideMain());
     await invoke("v1_begin_capture", { hideMain });
   } catch (error) {
     groupChat.notify(displayError(error));
   }
+}
+
+/// The screenshot split-button dropdown is plain overlay UI: it toggles in
+/// place instead of going through render(), and any click elsewhere closes it.
+function closeScreenshotMenus(): void {
+  for (const menu of document.querySelectorAll<HTMLElement>(".split-menu")) menu.hidden = true;
+  for (const caret of document.querySelectorAll<HTMLButtonElement>('[data-action="toggle-screenshot-menu"]')) {
+    caret.setAttribute("aria-expanded", "false");
+  }
+}
+
+function toggleScreenshotMenu(caret: HTMLElement): void {
+  const menu = caret.closest(".tool-btn-split")?.querySelector<HTMLElement>(".split-menu");
+  if (!menu) return;
+  const open = menu.hidden;
+  closeScreenshotMenus();
+  menu.hidden = !open;
+  caret.setAttribute("aria-expanded", open ? "true" : "false");
 }
 
 /// Images pasted from the clipboard (for example a third-party screenshot tool)
@@ -6202,6 +6222,9 @@ function showVersionInfo(): void {
 app.addEventListener("click", (event) => {
   const target = event.target;
   if (!(target instanceof Element)) return;
+  // The screenshot split-button dropdown is overlay UI: any click outside it
+  // dismisses it, before the click's own action runs.
+  if (!target.closest(".tool-btn-split")) closeScreenshotMenus();
   if (isVersionTarget(target) && versionTaps.tap(Date.now())) showVersionInfo();
   const action = target.closest<HTMLButtonElement>("button[data-action]");
   if (action?.dataset.action === "open-group" && action.dataset.group) {
@@ -6259,6 +6282,17 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'group-send') { void groupChat.send(); return; }
   if (action?.dataset.action === 'group-image') { void groupChat.pick('image'); return; }
   if (action?.dataset.action === 'direct-screenshot' || action?.dataset.action === 'group-screenshot') { void takeScreenshot(); return; }
+  if (action?.dataset.action === 'toggle-screenshot-menu') { toggleScreenshotMenu(action); return; }
+  if (action?.dataset.action === 'screenshot-hide') { closeScreenshotMenus(); void takeScreenshot(true); return; }
+  if (action?.dataset.action === 'screenshot-show') { closeScreenshotMenus(); void takeScreenshot(false); return; }
+  if (action?.dataset.action === 'screenshot-settings') {
+    closeScreenshotMenus();
+    page = "settings";
+    settingsTab = "general";
+    menuOpen = false;
+    render();
+    return;
+  }
   if (action?.dataset.action === 'group-file') { void groupChat.pick('file'); return; }
   if (action?.dataset.action === 'group-open-file' && action.dataset.id) { void groupChat.openFileById(action.dataset.id); return; }
   if (action?.dataset.action === 'group-reveal-file' && action.dataset.id) {

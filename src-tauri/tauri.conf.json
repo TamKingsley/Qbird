@@ -12,7 +12,7 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; connect-src ipc: http://ipc.localhost https://api.github.com; frame-src 'self' blob: https: http: qbird-plugin:; object-src 'self' blob:; media-src 'self' blob:"
+      "csp": "default-src 'self'; img-src 'self' data: blob: http://qbird-shot.localhost qbird-shot:; style-src 'self'; connect-src ipc: http://ipc.localhost https://api.github.com; frame-src 'self' blob: https: http: qbird-plugin:; object-src 'self' blob:; media-src 'self' blob:"
     }
   },
   "bundle": {

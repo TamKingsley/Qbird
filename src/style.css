@@ -3662,6 +3662,66 @@ body.ws-dragging {
 .chat-compose {
   position: relative;
 }
+/* Screenshot split button: one pill combining the main action with a small
+   caret that opens the hide/show/settings menu (WeChat-style, like the
+   reference where the scissors and caret share a single button). The menu is
+   overlay UI toggled in place. */
+.tool-btn-split {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+  transition: background 0.15s;
+}
+.tool-btn-split:hover {
+  background: var(--surface-sunken);
+}
+.tool-btn-split .tool-btn {
+  width: 30px;
+}
+.tool-btn-split .tool-btn:hover:not(:disabled) {
+  background: transparent;
+}
+.tool-btn-split .split-caret {
+  width: 14px;
+  padding: 0 2px;
+  border-left: 1px solid var(--line);
+  border-radius: 0 8px 8px 0;
+}
+.tool-btn-split .split-caret .tool-icon {
+  width: 11px;
+  height: 11px;
+}
+.split-menu {
+  position: absolute;
+  z-index: 30;
+  bottom: calc(100% + 8px);
+  left: 0;
+  min-width: 148px;
+  padding: 6px;
+  background: var(--surface-warm);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 35px var(--shadow);
+}
+.split-menu button {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.split-menu button:hover {
+  background: var(--surface-hover);
+}
+
 .compose-toolbar {
   display: flex;
   align-items: center;

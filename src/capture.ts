@@ -4,7 +4,8 @@
 // exact physical size. A region can be drawn, moved and resized; annotations are
 // rendered on a canvas above the shot and baked into the export. The result is
 // handed back to the chat as a staged attachment (never sent directly).
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { initTheme } from "./theme";
 
@@ -46,8 +47,10 @@ import { setLang, t, type Lang } from "./i18n";
 import { toolIcon } from "./ui_icons";
 import "./capture.css";
 
-type Capture = {
-  data_url: string;
+/// Metadata of one captured desktop. The pixels are served over the
+/// `qbird-shot` protocol keyed by `id` — never as a base64 string through IPC.
+type ShotMeta = {
+  id: number;
   width: number;
   height: number;
   origin_x: number;
@@ -81,6 +84,11 @@ function applyStrings(): void {
 const image = document.createElement("img");
 image.className = "shot";
 image.alt = "Screen capture";
+// The shot comes from the qbird-shot protocol origin (another host than the
+// page). Without a CORS opt-in the canvas is tainted and toBlob() throws, which
+// silently turned every confirm into a cancel. The protocol answers with
+// Access-Control-Allow-Origin so this is enough.
+image.crossOrigin = "anonymous";
 root.append(image);
 
 const annotation = document.createElement("canvas");
@@ -122,7 +130,7 @@ applyStrings();
 const sizeLabel = selection.querySelector<HTMLElement>(".size");
 const hoverTitle = windowHover.querySelector<HTMLElement>(".window-title");
 
-let shot: Capture | null = null;
+let shot: ShotMeta | null = null;
 let rect: Rect = { x: 0, y: 0, w: 0, h: 0 };
 let mode: Mode = "idle";
 let dragStart = { x: 0, y: 0 };
@@ -132,7 +140,7 @@ let windows: WindowRect[] = [];
 let hoverWin: Rect | null = null;
 let hoverWinTitle = "";
 
-const editor = createEditorState();
+let editor = createEditorState();
 const ops: EditOp[] = [];
 let draft: EditOp | null = null;
 /// True between pointerdown and pointerup while an annotation tool is active.
@@ -142,80 +150,41 @@ let toolDown = false;
 
 // --- Toolbar placement ---------------------------------------------------
 //
-// The toolbar is positioned with left/top (not a fixed flex row) so it can be
-// dragged clear of the region being selected. The position is remembered per
-// machine and re-clamped on restore, because viewport size changes with DPI
-// scale and monitor layout.
-const TOOLBAR_POS_KEY = "qbird.capture.toolbar";
+// WeChat-style: the toolbar only exists while a selection does. It anchors
+// below the selection (flipping above when the screen edge is near) so it never
+// covers the region being captured, and follows the selection live as it is
+// moved or resized.
+const TOOLBAR_GAP = 10;
 const TOOLBAR_MARGIN = 12;
-let toolbarDrag: { x: number; y: number; left: number; top: number } | null = null;
 
-function placeToolbar(left: number, top: number): void {
-  const maxLeft = Math.max(
+function anchorToolbar(): void {
+  if (!toolbar.classList.contains("visible")) return;
+  const width = toolbar.offsetWidth;
+  const height = toolbar.offsetHeight;
+  const left = clamp(
+    rect.x + rect.w / 2 - width / 2,
     TOOLBAR_MARGIN,
-    window.innerWidth - toolbar.offsetWidth - TOOLBAR_MARGIN,
+    Math.max(TOOLBAR_MARGIN, window.innerWidth - width - TOOLBAR_MARGIN),
   );
-  const maxTop = Math.max(
+  let top = rect.y + rect.h + TOOLBAR_GAP;
+  if (top + height > window.innerHeight - TOOLBAR_MARGIN) {
+    top = rect.y - height - TOOLBAR_GAP;
+  }
+  top = clamp(
+    top,
     TOOLBAR_MARGIN,
-    window.innerHeight - toolbar.offsetHeight - TOOLBAR_MARGIN,
+    Math.max(TOOLBAR_MARGIN, window.innerHeight - height - TOOLBAR_MARGIN),
   );
-  toolbar.style.left = `${clamp(left, TOOLBAR_MARGIN, maxLeft)}px`;
-  toolbar.style.top = `${clamp(top, TOOLBAR_MARGIN, maxTop)}px`;
+  toolbar.style.left = `${left}px`;
+  toolbar.style.top = `${top}px`;
 }
 
-function restoreToolbarPosition(): void {
-  try {
-    const raw = localStorage.getItem(TOOLBAR_POS_KEY);
-    const pos = raw ? (JSON.parse(raw) as { left: number; top: number }) : null;
-    if (pos && Number.isFinite(pos.left) && Number.isFinite(pos.top)) {
-      placeToolbar(pos.left, pos.top);
-      return;
-    }
-  } catch {
-    /* fall through to the default position */
-  }
-  placeToolbar(
-    (window.innerWidth - toolbar.offsetWidth) / 2,
-    window.innerHeight - toolbar.offsetHeight - 28,
-  );
-}
-
-function saveToolbarPosition(): void {
-  try {
-    localStorage.setItem(
-      TOOLBAR_POS_KEY,
-      JSON.stringify({ left: toolbar.offsetLeft, top: toolbar.offsetTop }),
-    );
-  } catch {
-    /* the toolbar position is a convenience, never a requirement */
-  }
-}
-
-function onGripDown(event: PointerEvent): void {
-  if (event.button !== 0) return;
-  event.preventDefault();
-  event.stopPropagation();
-  toolbarDrag = {
-    x: event.clientX,
-    y: event.clientY,
-    left: toolbar.offsetLeft,
-    top: toolbar.offsetTop,
-  };
-  (event.target as Element).setPointerCapture?.(event.pointerId);
-}
-
-function onGripMove(event: PointerEvent): void {
-  if (!toolbarDrag) return;
-  placeToolbar(
-    toolbarDrag.left + event.clientX - toolbarDrag.x,
-    toolbarDrag.top + event.clientY - toolbarDrag.y,
-  );
-}
-
-function onGripUp(): void {
-  if (!toolbarDrag) return;
-  toolbarDrag = null;
-  saveToolbarPosition();
+/// Visibility follows the selection: hidden before the first region is drawn
+/// and again once the selection is cleared.
+function syncToolbar(): void {
+  const hasSelection = rect.w >= 1 && rect.h >= 1;
+  toolbar.classList.toggle("visible", hasSelection);
+  if (hasSelection) anchorToolbar();
 }
 
 // --- Geometry ------------------------------------------------------------
@@ -401,22 +370,23 @@ function renderToolbar(): void {
     );
   }).join("");
   toolbar.innerHTML =
-    `<span class="toolbar-grip" role="button" aria-label="${t("capture.dragToolbar")}" title="${t("capture.dragToolbar")}"></span>` +
     `<div class="tool-group">${toolButtons}</div>` +
     '<div class="tool-group">' +
     `<button type="button" class="tool" data-act="undo" title="${t("capture.undo")} (Ctrl+Z)" aria-label="${t("capture.undo")}"${editor.history.canUndo ? "" : " disabled"}>${toolIcon("undo")}</button>` +
     `<button type="button" class="tool" data-act="redo" title="${t("capture.redo")} (Ctrl+Shift+Z)" aria-label="${t("capture.redo")}"${editor.history.canRedo ? "" : " disabled"}>${toolIcon("redo")}</button>` +
     "</div>" +
     '<div class="properties" data-properties></div>' +
-    `<button type="button" data-act="cancel" title="${t("capture.cancel")} (Esc)">${t("capture.cancel")}</button>` +
-    `<button type="button" data-act="save" title="${t("capture.saveAs")} (Ctrl+S)">${t("capture.saveAs")}</button>` +
-    `<button type="button" class="primary" data-act="confirm" title="${t("capture.confirmHint")} (Enter)">${t("capture.confirm")}</button>`;
+    '<div class="tool-group actions">' +
+    `<button type="button" class="tool" data-act="save" title="${t("capture.saveAs")} (Ctrl+S)" aria-label="${t("capture.saveAs")}">${toolIcon("download")}</button>` +
+    `<button type="button" class="tool danger" data-act="cancel" title="${t("capture.cancel")} (Esc)" aria-label="${t("capture.cancel")}">${toolIcon("close")}</button>` +
+    `<button type="button" class="tool primary" data-act="confirm" title="${t("capture.confirmHint")} (Enter)" aria-label="${t("capture.confirm")}">${toolIcon("check")}</button>` +
+    "</div>";
 
   const props = toolbar.querySelector<HTMLElement>("[data-properties]");
   if (props) activeTool()?.properties?.(props);
 
-  // Re-render changes the toolbar size, so re-clamp it into the viewport.
-  placeToolbar(toolbar.offsetLeft, toolbar.offsetTop);
+  // Re-render changes the toolbar size, so re-anchor it to the selection.
+  anchorToolbar();
 }
 
 function setTool(id: ToolId): void {
@@ -481,6 +451,8 @@ function paint(): void {
   selection.style.height = `${rect.h}px`;
   if (sizeLabel && shot) sizeLabel.textContent = physicalSize(rect, currentScale());
   paintHover();
+  // The toolbar follows the selection live while it is being moved or resized.
+  anchorToolbar();
 }
 
 /// Tracks which application window sits under the cursor. Called on idle pointer
@@ -549,7 +521,6 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
-  if (toolbarDrag) return;
   if (editor.tool !== "select") {
     // Hovering must never paint: only a held button continues a stroke.
     if (!toolDown) return;
@@ -608,6 +579,7 @@ function onPointerUp(event: PointerEvent): void {
     }
     paint();
   }
+  syncToolbar();
   mode = "idle";
   handleDir = "";
 }
@@ -785,11 +757,9 @@ function autoMosaic(block: number): void {
 
 document.addEventListener("pointerdown", onPointerDown);
 document.addEventListener("pointermove", onPointerMove);
-document.addEventListener("pointermove", onGripMove);
 document.addEventListener("pointerup", onPointerUp);
 document.addEventListener("pointercancel", onPointerUp);
-document.addEventListener("pointerup", onGripUp);
-window.addEventListener("resize", () => placeToolbar(toolbar.offsetLeft, toolbar.offsetTop));
+window.addEventListener("resize", anchorToolbar);
 
 document.addEventListener("dblclick", (event) => {
   if (editor.tool !== "select" || mode !== "idle") return;
@@ -810,10 +780,6 @@ toolbar.addEventListener("click", (event) => {
   else if (act === "save") void saveAs();
   else if (act === "undo") undo();
   else if (act === "redo") redo();
-});
-
-toolbar.addEventListener("pointerdown", (event) => {
-  if ((event.target as HTMLElement).closest(".toolbar-grip")) onGripDown(event);
 });
 
 toolbar.addEventListener("mosaic-auto", (event) => {
@@ -932,15 +898,88 @@ async function revealWindow(): Promise<void> {
 /// The overlay window is created in parallel with the desktop grab so the webview
 /// boot overlaps the capture instead of following it. That means this page can be
 /// ready before the shot exists: poll briefly rather than declaring it expired.
-async function waitForShot(): Promise<Capture | null> {
+/// Only metadata travels over IPC; `loadedId` keeps a reused overlay from
+/// re-applying a shot it has already displayed.
+let loadedId = 0;
+
+async function waitForShot(): Promise<ShotMeta | null> {
   for (let attempt = 0; attempt < 40; attempt += 1) {
     try {
-      return await invoke<Capture>("v1_capture_current");
+      const meta = await invoke<ShotMeta>("v1_capture_current");
+      if (meta.id > loadedId) return meta;
     } catch {
-      await new Promise((resolve) => window.setTimeout(resolve, 50));
+      /* the grab has not produced a shot yet */
     }
+    await new Promise((resolve) => window.setTimeout(resolve, 50));
   }
   return null;
+}
+
+function shotUrl(id: number): string {
+  // The protocol handler ignores everything but the id and answers with the
+  // pending shot bytes; the id keeps successive captures cache-distinct.
+  return convertFileSrc(String(id), "qbird-shot");
+}
+
+/// Wipes the previous capture's editor state so the reused window starts every
+/// capture the way a freshly opened one would.
+function resetEditorState(): void {
+  editor = createEditorState();
+  ops.length = 0;
+  draft = null;
+  toolDown = false;
+  mode = "idle";
+  handleDir = "";
+  rect = { x: 0, y: 0, w: 0, h: 0 };
+  baseRect = { ...rect };
+  hoverWin = null;
+  hoverWinTitle = "";
+  erasePoints = [];
+  finishing = false;
+  saving = false;
+  if (isPickingColour()) cancelColourPick();
+  resetSequence();
+  selection.classList.remove("annotating");
+  windowHover.classList.remove("visible");
+  paint();
+  updateScrim();
+  syncToolbar();
+}
+
+/// Loads a fresh shot into the (possibly reused) overlay: reset the editor,
+/// decode the image, then reveal the window so no black or stale frame is ever
+/// visible. A decode failure is reported like an expired capture.
+async function applyShot(meta: ShotMeta): Promise<void> {
+  if (meta.id <= loadedId) return;
+  loadedId = meta.id;
+  resetEditorState();
+  shot = meta;
+  image.src = shotUrl(meta.id);
+  try {
+    await image.decode();
+  } catch {
+    // Fail fast: end the session so the main window comes straight back. An
+    // overlay left on screen would just hide the problem.
+    void invoke("v1_end_capture", { path: null }).catch(() => undefined);
+    return;
+  }
+  annotation.width = meta.width;
+  annotation.height = meta.height;
+  renderAnnotations();
+  renderToolbar();
+  syncToolbar();
+  if (loading.isConnected) loading.remove();
+  await revealWindow();
+  // Window list powers hover-to-highlight; refreshed per capture and a failure
+  // just disables that mode, leaving free-hand selection working.
+  windows = await invoke<WindowRect[]>("v1_capture_windows").catch(() => []);
+}
+
+/// Applies are serialized: a new capture event must never interleave with the
+/// decode of the previous one on the reused window.
+let applyChain: Promise<void> = Promise.resolve();
+function queueApplyShot(meta: ShotMeta): void {
+  applyChain = applyChain.then(() => applyShot(meta)).catch(() => undefined);
 }
 
 async function start(): Promise<void> {
@@ -951,32 +990,18 @@ async function start(): Promise<void> {
   if (saved === "zh-CN" || saved === "zh-TW" || saved === "en") setLang(saved as Lang);
   applyStrings();
   renderToolbar();
+  // Reuse path: the window is hidden with an old shot still on its page, and
+  // this event is what swaps in the fresh one. Registered before the poll so a
+  // capture cannot slip through between the two.
+  await listen<ShotMeta>("qbird://capture-ready", (event) => {
+    queueApplyShot(event.payload);
+  });
+  // A missing shot is not an error: this page also runs inside the prewarmed
+  // hidden window and stays idle until a capture arrives. The old self-destruct
+  // flashed "expired" at startup and could cancel a capture that began while it
+  // was counting down. Real failures are cleaned up by the Rust side.
   const captured = await waitForShot();
-  if (!captured) {
-    loading.textContent = t("capture.expired");
-    await revealWindow();
-    window.setTimeout(() => {
-      void invoke("v1_end_capture", { path: null }).catch(() => undefined);
-    }, 1200);
-    return;
-  }
-  shot = captured;
-  image.src = shot.data_url;
-  await image.decode().catch(() => undefined);
-  annotation.width = shot.width;
-  annotation.height = shot.height;
-  resetSequence();
-  renderAnnotations();
-  renderToolbar();
-  restoreToolbarPosition();
-  loading.remove();
-  await revealWindow();
-  // Layout only exists once the window is visible, so re-clamp the remembered
-  // toolbar position now that offsetWidth / innerWidth are real numbers.
-  restoreToolbarPosition();
-  // Window list powers hover-to-highlight; a failure just disables that mode and
-  // leaves free-hand selection working.
-  windows = await invoke<WindowRect[]>("v1_capture_windows").catch(() => []);
+  if (captured) await applyShot(captured);
 }
 
 renderToolbar();
