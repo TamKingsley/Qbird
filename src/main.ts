@@ -28,6 +28,7 @@ import { recallItems, showContextMenu, type ContextItem } from './context_menu';
 import { t, trError, getLang, setLang, syncLangToBackend, LANG_LABEL, type Lang } from './i18n';
 import { loadUntilFound } from './search_navigation';
 import { moreMenuHtml } from './more_menu';
+import { openNotesWindow, setNotesExperimentEnabled } from './notes_bridge';
 import { isComposerInput } from './emoji_panel';
 import { PendingBanner } from './pending_banner';
 import { initTheme, getPalette, getAppearance, setPalette, setAppearance } from './theme';
@@ -119,8 +120,8 @@ let avatarUrl: string | null = null;
 let avatarNotice = "";
 let avatarBusy = false;
 type ComposerSettings = { send_shortcut: string; rows: number };
-type ExperimentSettings = { group_file_quote: boolean };
-let experiments: ExperimentSettings = { group_file_quote: false };
+type ExperimentSettings = { group_file_quote: boolean; notes: boolean };
+let experiments: ExperimentSettings = { group_file_quote: false, notes: true };
 let experimentNotice = "";
 let composer: ComposerSettings = { send_shortcut: "enter", rows: 3 };
 let composerNotice = "";
@@ -530,6 +531,7 @@ const icons = {
   contacts:
     '<circle cx="9" cy="8" r="3"/><path d="M3.5 18c0-3 2.2-5 5.5-5s5.5 2 5.5 5M16 5.5a3 3 0 0 1 0 5.8M16.5 13.5c2.2.3 4 1.9 4 4.5"/>',
   discover: '<circle cx="12" cy="12" r="8.5"/><path d="m15.5 8.5-2.1 4.9-4.9 2.1 2.1-4.9z"/>',
+  note: '<path d="M5.6 4.4h9.2l3.6 3.6v11.6H5.6z"/><path d="M14.8 4.4v3.6h3.6"/><path d="M8.4 11h7.2M8.4 14.4h5.4"/>',
   lock: '<rect x="5.5" y="10" width="13" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2.5"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   settings:
@@ -2843,6 +2845,7 @@ async function refreshExperiments(): Promise<void> {
   if (!isTauri()) return;
   try {
     experiments = await invoke<ExperimentSettings>("v1_experiment_settings");
+    setNotesExperimentEnabled(experiments.notes);
   } catch {
     experimentNotice = t("status.expReadErr");
   }
@@ -2855,7 +2858,9 @@ async function saveExperiments(): Promise<void> {
   try {
     experiments = await invoke<ExperimentSettings>("v1_set_experiment_settings", {
       groupFileQuote: enabled,
+      notes: true,
     });
+    setNotesExperimentEnabled(experiments.notes);
     experimentNotice = enabled ? t("status.quoteOn") : t("status.quoteOff");
   } catch (error) {
     experimentNotice = displayError(error);
@@ -4888,7 +4893,11 @@ async function handleIncomingNotice(payload: {
   }
 }
 
-async function openFromNotice(payload: { kind: "direct" | "group" | "invite"; id: string }): Promise<void> {
+async function openFromNotice(payload: { kind: "direct" | "group" | "invite" | "note"; id: string }): Promise<void> {
+  if (payload.kind === "note") {
+    await openNotesWindow(payload.id);
+    return;
+  }
   if (payload.kind === "invite") {
     page = "contacts";
     render();
@@ -5386,6 +5395,7 @@ function render(): void {
           <button data-page="messages" class="${page === "messages" ? "active" : ""}" aria-label="${t("nav.messages")}" title="${t("nav.messages")}">${icon("messages")}</button>
           <button data-page="contacts" class="${page === "contacts" ? "active" : ""}" aria-label="${t("nav.contacts")}" title="${t("nav.contacts")}">${icon("contacts")}</button>
           <button data-page="discover" class="${page === "discover" ? "active" : ""}" aria-label="${t("nav.discover")}" title="${t("nav.discover")}">${icon("discover")}</button>
+          <button data-action="open-notes" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>
         </nav>
         <span class="rail-brand">Qbird</span>
         <button class="rail-bottom" data-action="lock-now" aria-label="${t("nav.lock")}" title="${t("nav.lock")}">${icon("lock")}</button>
@@ -6541,6 +6551,12 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action?.dataset.action === 'save-experiment') { void saveExperiments(); return; }
+  if (action?.dataset.action === 'open-notes') {
+    menuOpen = false;
+    render();
+    void openNotesWindow().catch((error) => workspace.notify(displayError(error)));
+    return;
+  }
   if (action?.dataset.action === 'save-file-accept') { void saveFileAccept(); return; }
   if (action?.dataset.action === 'forget-file-sources') { void forgetFileSources(); return; }
   if (action?.dataset.action === "refresh-workspace-stickers") {
@@ -6909,7 +6925,7 @@ if (isTauri()) {
       void refreshForwardCards().finally(() => void handleIncomingNotice(event.payload));
     },
   ).catch(() => undefined);
-  void listen<{ kind: "direct" | "group" | "invite"; id: string }>("qbird://open-chat", (event) => {
+  void listen<{ kind: "direct" | "group" | "invite" | "note"; id: string }>("qbird://open-chat", (event) => {
     void openFromNotice(event.payload);
   }).catch(() => undefined);
   // Window shakes: the backend already applied the receive switch and cooldown.
@@ -6958,6 +6974,16 @@ if (isTauri()) {
   void refreshPrivacyState();
   void refreshContactRequests();
   void refreshDissolvedGroups();
+  // Notes window "查看上下文": open the conversation and highlight the message.
+  void listen<{ kind: string; id: string; messageId: string; name: string }>(
+    "qbird://goto-message",
+    (event) => {
+      const { kind, id, messageId, name } = event.payload;
+      void openSearchHit(kind, id, messageId, name).catch(() =>
+        workspace.notify(t("跳转失败，原消息可能已不在本机记录")),
+      );
+    },
+  ).catch(() => undefined);
   // The close button is intercepted in Rust; this prompt asks what to do.
   void listen("qbird://close-requested", () => {
     showClosePrompt(() => {

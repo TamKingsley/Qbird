@@ -3,6 +3,9 @@ pub mod app_state;
 pub mod avatar;
 pub mod base64;
 pub mod network_info;
+pub mod note_store;
+mod notes;
+mod notes_reminder;
 pub mod notice;
 mod titlebar;
 mod tray_lang;
@@ -290,6 +293,21 @@ pub fn run() {
                 }
             };
             app.manage(state);
+            // Notes/todos are experimental and isolated: a broken notes.db
+            // disables the feature instead of taking the chat app down.
+            match note_store::NoteStore::open_or_isolate(&dir) {
+                Ok(store) => {
+                    let shared = std::sync::Arc::new(std::sync::Mutex::new(store));
+                    notes_reminder::spawn(app.handle().clone(), std::sync::Arc::clone(&shared));
+                    let state = notes::NoteState(Some(shared));
+                    notes::restore_sticky_windows(&app.handle(), &state);
+                    app.manage(state);
+                }
+                Err(error) => {
+                    crate::log_error!("便签存储不可用: {error}");
+                    app.manage(notes::NoteState(None));
+                }
+            }
 
             // Create the main window only after AppState is managed: the config-created
             // windows used to race with the frontend's first invoke (state() before
@@ -361,6 +379,24 @@ pub fn run() {
             app_state::v1_save_capture_as,
             app_state::v1_experiment_settings,
             app_state::v1_set_experiment_settings,
+            notes::v1_notes_list,
+            notes::v1_notes_get,
+            notes::v1_notes_create,
+            notes::v1_notes_update,
+            notes::v1_notes_delete,
+            notes::v1_notes_set_done,
+            notes::v1_notes_save_image,
+            notes::v1_notes_attach_from_path,
+            notes::v1_notes_delete_image,
+            notes::v1_notes_image,
+            notes::v1_notes_snooze,
+            notes::v1_notes_flush,
+            notes::v1_notes_open_window,
+            notes::v1_notes_open_sticky,
+            notes::v1_notes_set_always_on_top,
+            notes::v1_notes_close_sticky,
+            notes::v1_notes_save_geometry,
+            notes::v1_notes_goto_message,
             app_state::v1_scan_blacklist,
             app_state::v1_set_scan_blacklist,
             app_state::v1_scan_range,

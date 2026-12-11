@@ -7,7 +7,7 @@ import { initTheme } from "./theme";
 void initTheme();
 
 type Notice = {
-  kind: "direct" | "group" | "invite";
+  kind: "direct" | "group" | "invite" | "note";
   id: string;
   preview: string;
   ts: number;
@@ -37,7 +37,13 @@ const keyOf = (payload: { kind: string; id: string }): string => `${payload.kind
 function fallbackName(entry: Notice): string {
   return (
     entry.name ||
-    (entry.kind === "group" ? t("群消息") : entry.kind === "invite" ? t("群聊邀请") : t("新的消息"))
+    (entry.kind === "group"
+      ? t("群消息")
+      : entry.kind === "invite"
+        ? t("群聊邀请")
+        : entry.kind === "note"
+          ? t("便签提醒")
+          : t("新的消息"))
   );
 }
 

@@ -13,6 +13,9 @@ export default defineConfig({
         records: resolve(__dirname, "records.html"),
         capture: resolve(__dirname, "capture.html"),
         notify: resolve(__dirname, "notify.html"),
+        // Experimental notes/todos: center window + desktop sticky windows.
+        notes: resolve(__dirname, "notes.html"),
+        sticky: resolve(__dirname, "sticky.html"),
       },
     },
   },

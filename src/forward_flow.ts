@@ -8,6 +8,7 @@
 /// a stale or forged path cannot be forwarded.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { t, trError } from "./i18n";
+import { notesExperimentEnabled, type NoteForwardPayload } from "./notes_bridge";
 import { partsCopyText, type ForwardPart } from "./forward_parts";
 
 export type ForwardItem = {
@@ -43,6 +44,8 @@ export type ForwardHooks = {
     items: ForwardItem[],
     target: ForwardTarget,
   ) => Promise<{ missingFiles: number } | void>;
+  /** Experimental: save the selection as a local note/todo. Absent = no entry. */
+  sendToNotes?: (payload: NoteForwardPayload) => Promise<{ missingFiles?: number } | void>;
   /** Re-render the message list so selection circles appear or disappear. */
   repaint: () => void;
   notify: ForwardNotify;
@@ -212,6 +215,17 @@ export class ForwardFlow {
     search.placeholder = t("搜索");
     left.append(search);
 
+    // Experimental notes target: a fixed row above the conversation lists so
+    // "forward to note" needs no second dialog.
+    let notesRow: HTMLButtonElement | null = null;
+    if (this.hooks.sendToNotes && notesExperimentEnabled()) {
+      notesRow = document.createElement("button");
+      notesRow.type = "button";
+      notesRow.className = "forward-notes-row";
+      notesRow.textContent = t("转到便签/待办");
+      left.append(notesRow);
+    }
+
     const recentLabel = document.createElement("div");
     recentLabel.className = "forward-picker-label";
     recentLabel.textContent = t("最近转发");
@@ -238,6 +252,37 @@ export class ForwardFlow {
     caption.type = "text";
     caption.maxLength = 200;
     caption.placeholder = t("给朋友留言");
+    // Notes-only form: title + note/todo toggle, hidden until the notes row is
+    // selected. The caption doubles as the note's optional comment.
+    const notesForm = document.createElement("div");
+    notesForm.className = "forward-notes-form";
+    notesForm.hidden = true;
+    const notesTitle = document.createElement("input");
+    notesTitle.className = "forward-caption";
+    notesTitle.type = "text";
+    notesTitle.maxLength = 60;
+    notesTitle.placeholder = t("便签标题（留空自动生成）");
+    const notesKind = document.createElement("div");
+    notesKind.className = "forward-notes-kind";
+    let notesKindValue: "note" | "todo" = "note";
+    for (const [value, label] of [
+      ["note", t("便签")],
+      ["todo", t("待办")],
+    ] as const) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `forward-notes-kind-chip${value === notesKindValue ? " selected" : ""}`;
+      chip.dataset.kind = value;
+      chip.textContent = label;
+      chip.addEventListener("click", () => {
+        notesKindValue = value;
+        for (const node of notesKind.querySelectorAll<HTMLElement>(".forward-notes-kind-chip")) {
+          node.classList.toggle("selected", node.dataset.kind === value);
+        }
+      });
+      notesKind.append(chip);
+    }
+    notesForm.append(notesTitle, notesKind);
     const status = document.createElement("p");
     status.className = "forward-picker-status";
     status.setAttribute("role", "status");
@@ -254,7 +299,7 @@ export class ForwardFlow {
     cancel.textContent = t("取消");
     cancel.addEventListener("click", () => this.closePicker());
     actions.append(send, cancel);
-    right.append(heading, preview, caption, status, actions);
+    right.append(heading, preview, notesForm, caption, status, actions);
 
     panel.append(left, right);
     overlay.append(panel);
@@ -270,10 +315,32 @@ export class ForwardFlow {
     let target: ForwardTarget | null = null;
     let rows: { id: string; kind: "direct" | "group"; name: string; unread: number }[] = [];
 
+    let notesMode = false;
+    const selectNotes = (): void => {
+      notesMode = true;
+      target = null;
+      heading.textContent = t("存为便签/待办");
+      send.textContent = t("保存");
+      send.disabled = false;
+      notesForm.hidden = false;
+      caption.placeholder = t("给便签留言（可选）");
+      notesRow?.classList.add("selected");
+      for (const node of panel.querySelectorAll<HTMLElement>(
+        ".forward-row, .forward-recent-item",
+      )) {
+        node.classList.remove("selected");
+      }
+    };
+
     const select = (next: { id: string; kind: "direct" | "group"; name: string }): void => {
       target = next;
+      notesMode = false;
       heading.textContent = `${t("发送给")} ${next.name}`;
+      send.textContent = t("发送");
       send.disabled = false;
+      notesForm.hidden = true;
+      caption.placeholder = t("给朋友留言");
+      notesRow?.classList.remove("selected");
       for (const node of list.querySelectorAll<HTMLElement>(".forward-row")) {
         node.classList.toggle("selected", node.dataset.target === `${next.kind}:${next.id}`);
       }
@@ -281,6 +348,8 @@ export class ForwardFlow {
         node.classList.toggle("selected", node.dataset.target === `${next.kind}:${next.id}`);
       }
     };
+
+    notesRow?.addEventListener("click", () => selectNotes());
 
     const paintRecent = (): void => {
       recentRow.replaceChildren();
@@ -344,9 +413,21 @@ export class ForwardFlow {
     search.addEventListener("input", () => paintRows(search.value.trim()));
 
     send.addEventListener("click", () => {
+      const note = caption.value.trim();
+      if (notesMode && this.hooks.sendToNotes) {
+        void this.deliverNotes(
+          items,
+          merged,
+          note,
+          notesTitle.value.trim(),
+          notesKindValue,
+          status,
+          send,
+        );
+        return;
+      }
       if (!target) return;
       const chosen = target;
-      const note = caption.value.trim();
       void this.deliver(items, chosen, note, merged, status, send);
     });
 
@@ -407,6 +488,36 @@ export class ForwardFlow {
       more.className = "forward-preview-line";
       more.textContent = `…`;
       host.append(more);
+    }
+  }
+
+  private async deliverNotes(
+    items: ForwardItem[],
+    merged: boolean,
+    comment: string,
+    title: string,
+    kind: "note" | "todo",
+    status: HTMLElement,
+    button: HTMLButtonElement,
+  ): Promise<void> {
+    const send = this.hooks.sendToNotes;
+    if (!send) return;
+    button.disabled = true;
+    this.sending = true;
+    try {
+      status.textContent = t("正在保存");
+      const result = await send({ items, merged, comment, title, kind });
+      this.cancel();
+      this.hooks.notify(kind === "todo" ? t("已存为待办") : t("已存为便签"));
+      if (result?.missingFiles)
+        this.hooks.notify(
+          t("有 {n} 个图片已不在原位置，未能随消息保存", { n: result.missingFiles }),
+        );
+    } catch (error) {
+      status.textContent = trError(error, t("保存失败"));
+      button.disabled = false;
+    } finally {
+      this.sending = false;
     }
   }
 

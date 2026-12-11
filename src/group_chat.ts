@@ -7,6 +7,7 @@ import { recallItems, showContextMenu, type ContextItem } from './context_menu';
 import { ForwardFlow, type ForwardItem, type ForwardTarget } from './forward_flow';
 import { isImagePart, partsCopyText, partsFromBatch, partsFromManifest, partsMessageIds, partsText, type ForwardPart } from './forward_parts';
 import { isForwardCard, openForwardDetail, sendMergedForward } from './merged_forward';
+import { createNoteFromForward } from './notes_bridge';
 import { workspace, type LoadedTab } from './workspace';
 import { linkifiedText } from './linkify';
 import { t, trError } from './i18n';
@@ -178,6 +179,12 @@ export class GroupChat {
       },
       merged: (items, target) =>
         sendMergedForward(items, target, { kind: 'group', id: this.groupId }),
+      sendToNotes: (payload) =>
+        createNoteFromForward(payload, {
+          kind: 'group',
+          id: this.groupId,
+          name: this.name,
+        }),
       repaint: () => this.paint('preserve'),
       notify: (message) => this.notify(message),
       refresh: async () => { await this.load(false, true); },

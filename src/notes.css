@@ -1,0 +1,711 @@
+/* Notes/todos center window. Warm paper theme tokens come from theme.css
+   (loaded via style.css); everything here is scoped to .notes-*. */
+.notes-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.notes-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.notes-toolbar h1 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.notes-search {
+  flex: 0 1 240px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+}
+
+.notes-search:focus {
+  border-color: var(--accent);
+}
+
+.notes-filters {
+  display: flex;
+  gap: 6px;
+}
+
+.notes-filter,
+.notes-kind-chip,
+.notes-new,
+.notes-delete,
+.notes-source-jump {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.notes-filter.selected,
+.notes-kind-chip.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--accent);
+}
+
+.notes-new {
+  margin-left: auto;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.notes-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.notes-list {
+  width: 300px;
+  flex: none;
+  overflow-y: auto;
+  padding: 10px;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.notes-card {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.notes-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.notes-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.notes-card.done .notes-card-title,
+.notes-card.done .notes-card-snippet {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+.notes-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notes-card-title {
+  flex: 1;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notes-kind-badge,
+.notes-kind-switch {
+  font-size: 12px;
+}
+
+/* Type badge: a bare line icon with no chip background or outline, so it
+   blends into the card instead of drawing a second "label" edge. */
+.notes-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+}
+
+.notes-kind-badge .tool-icon,
+.notes-kind-chip .tool-icon {
+  width: 15px;
+  height: 15px;
+  vertical-align: middle;
+}
+
+.notes-kind-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.notes-check {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border: 1.5px solid var(--accent);
+  border-radius: 50%;
+  font-size: 11px;
+  line-height: 15px;
+  text-align: center;
+  color: var(--accent);
+}
+
+.notes-check.on {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.notes-card-snippet {
+  margin: 6px 0;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--text) 62%, transparent);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.notes-card-time {
+  font-size: 11px;
+  color: color-mix(in srgb, var(--text) 45%, transparent);
+}
+
+.notes-detail {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.notes-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.notes-kind-switch {
+  display: flex;
+  gap: 6px;
+}
+
+.notes-done-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.notes-delete {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+}
+
+.notes-title-input,
+.notes-body-input {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 10px 12px;
+  outline: none;
+  font: inherit;
+  box-sizing: border-box;
+}
+
+.notes-title-input {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.notes-body-input {
+  min-height: 180px;
+  resize: vertical;
+  line-height: 1.7;
+}
+
+.notes-title-input:focus,
+.notes-body-input:focus {
+  border-color: var(--accent);
+}
+
+.notes-images-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.notes-images-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.notes-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.notes-image-cell {
+  position: relative;
+}
+
+.notes-image-cell img {
+  width: 110px;
+  height: 110px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: zoom-in;
+  background: var(--surface);
+}
+
+.notes-image-drop {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.notes-source {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.notes-source-label {
+  font-size: 12px;
+  color: color-mix(in srgb, var(--text) 60%, transparent);
+}
+
+.notes-source-ref {
+  border: none;
+  background: none;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+
+.notes-source-ref:hover {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.notes-source-jump {
+  align-self: flex-start;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.notes-meta {
+  font-size: 11px;
+  color: color-mix(in srgb, var(--text) 45%, transparent);
+}
+
+.notes-footer {
+  padding: 6px 18px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: color-mix(in srgb, var(--text) 60%, transparent);
+  min-height: 20px;
+}
+
+.notes-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: color-mix(in srgb, var(--text) 55%, transparent);
+  line-height: 1.8;
+}
+
+/* Docked sticky: only a thin tab remains on screen because the WINDOW is moved
+   off-screen. Never fade the content here — when dock state and window position
+   briefly disagree (startup/hover), an opacity rule makes the whole note look
+   blurry. Keeping it opaque is always correct: off-screen content is unseen,
+   on-screen content is crisp. */
+.sticky-shell.docked .sticky-body {
+  pointer-events: none;
+}
+
+/* Reminder row + pin toggle inside the detail pane. */
+.notes-remind {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.notes-remind input,
+.notes-remind select {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.notes-remind-state {
+  color: color-mix(in srgb, var(--text) 60%, transparent);
+}
+
+.notes-pin {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.notes-pin:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Desktop sticky window (sticky.html): frameless, always-on-top note card. */
+.sticky-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  /* Follow the shared theme tokens like every other window: the note card is
+     a surface, not a fixed paper colour that stays light in dark mode. */
+  background: var(--surface-warm);
+  color: var(--text);
+  border: none;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 8px 28px var(--shadow);
+}
+
+/* Kind icon in the sticky title bar: same line icon as the notes center. */
+.sticky-kind-icon {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+  color: var(--accent);
+  vertical-align: middle;
+}
+
+.sticky-kind-icon .tool-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.sticky-shell.done .sticky-text {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+.sticky-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-warm));
+  border-bottom: 1px solid var(--line);
+  cursor: move;
+  user-select: none;
+}
+
+.sticky-bar-title {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sticky-bar-btn {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.sticky-bar-btn:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.sticky-bar-btn.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.sticky-bar-btn .tool-icon {
+  width: 14px;
+  height: 14px;
+  vertical-align: middle;
+}
+
+.sticky-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sticky-text {
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.sticky-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sticky-images img {
+  width: 88px;
+  height: 88px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  cursor: zoom-in;
+}
+
+.sticky-source {
+  align-self: flex-start;
+  padding: 6px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* --- Markdown editing + rendered preview -------------------------------- */
+.notes-body-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notes-body-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.notes-body-tab {
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px 8px 0 0;
+  border-bottom-color: transparent;
+  background: transparent;
+  color: color-mix(in srgb, var(--text) 65%, transparent);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.notes-body-tab.selected {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  font-weight: 600;
+}
+
+.notes-body-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--text) 45%, transparent);
+}
+
+.notes-body-preview {
+  min-height: 180px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+/* Shared rendered-markdown typography (notes center preview + sticky note). */
+.md-body {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.md-body > :first-child {
+  margin-top: 0;
+}
+.md-body > :last-child {
+  margin-bottom: 0;
+}
+
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+  margin: 0.6em 0 0.35em;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.md-body h1 {
+  font-size: 1.5em;
+}
+.md-body h2 {
+  font-size: 1.3em;
+}
+.md-body h3 {
+  font-size: 1.15em;
+}
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+  font-size: 1em;
+}
+
+.md-body p {
+  margin: 0 0 0.6em;
+}
+.md-body strong {
+  font-weight: 700;
+}
+.md-body em {
+  font-style: italic;
+}
+.md-body del {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.md-body a {
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.md-body ul,
+.md-body ol {
+  margin: 0.4em 0 0.6em;
+  padding-left: 1.5em;
+}
+.md-body ul {
+  list-style: disc;
+}
+.md-body ol {
+  list-style: decimal;
+}
+.md-body li {
+  margin: 0.15em 0;
+}
+
+/* GFM task lists: drop the bullet and draw a checkbox with theme tokens. */
+.md-body ul.md-task-list {
+  list-style: none;
+  padding-left: 0.4em;
+}
+.md-body li.md-task {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  list-style: none;
+}
+.md-body .md-task-box {
+  flex: none;
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin-top: 0.2em;
+  border: 1.5px solid color-mix(in srgb, var(--text) 55%, transparent);
+  border-radius: 3px;
+  line-height: 11px;
+  text-align: center;
+  font-size: 10px;
+  color: transparent;
+}
+.md-body .md-task-box.checked {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+
+.md-body blockquote {
+  margin: 0.5em 0;
+  padding: 4px 10px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 0 6px 6px 0;
+  color: color-mix(in srgb, var(--text) 80%, transparent);
+}
+
+.md-body code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.md-body pre {
+  margin: 0.5em 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 6%, var(--surface));
+  overflow-x: auto;
+}
+.md-body pre code {
+  padding: 0;
+  background: none;
+  white-space: pre;
+}
+
+.md-body hr {
+  margin: 0.8em 0;
+  border: none;
+  border-top: 1px solid var(--line);
+}

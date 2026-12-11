@@ -17,6 +17,7 @@ import {
   type ForwardPart,
 } from "./forward_parts";
 import { isForwardCard, openForwardDetail, sendMergedForward } from "./merged_forward";
+import { createNoteFromForward } from "./notes_bridge";
 import { t, trError } from "./i18n";
 import { formatStamp } from "./chat_prefs";
 import { loadUntilFound } from "./search_navigation";
@@ -155,6 +156,12 @@ export class DirectChat {
       },
       merged: (items, target) =>
         sendMergedForward(items, target, { kind: "direct", id: this.peer }),
+      sendToNotes: (payload) =>
+        createNoteFromForward(payload, {
+          kind: "direct",
+          id: this.peer,
+          name: this.displayName(),
+        }),
       repaint: () => this.paint("preserve"),
       notify: (message) => workspace.notify(message),
       refresh: async () => {

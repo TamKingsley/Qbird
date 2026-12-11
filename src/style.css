@@ -5503,6 +5503,13 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
 .forward-picker-actions .outline{margin:0;padding:8px 22px}
 .forward-send{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 .forward-send:hover:not(:disabled){background:var(--accent-soft)}
+/* Experimental "forward to notes" target */
+.forward-notes-row{display:flex;align-items:center;gap:8px;width:100%;margin:10px 0 2px;padding:9px 10px;border:1px dashed var(--accent);border-radius:var(--r-sm);background:var(--surface-warm);color:var(--accent);font-size:13px;cursor:pointer;text-align:left}
+.forward-notes-row.selected{background:var(--accent);color:var(--on-accent);border-style:solid}
+.forward-notes-form{display:flex;flex-direction:column;gap:8px}
+.forward-notes-kind{display:flex;gap:8px}
+.forward-notes-kind-chip{padding:5px 14px;border:1px solid var(--line-input);border-radius:999px;background:var(--surface);color:var(--text-2);font-size:12px;cursor:pointer}
+.forward-notes-kind-chip.selected{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
 /* ── Merged-forward chat-log card ─────────────────────────────────────────── */
 .forward-card{display:flex;flex-direction:column;gap:4px;max-width:260px;padding:10px 12px;border:1px solid var(--accent);border-radius:10px;background:var(--surface-warm);cursor:pointer;text-align:left}
 .forward-card-title{font-size:13px;font-weight:500;color:var(--text-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
