@@ -14,6 +14,17 @@ const PATHS: Record<string, string> = {
     '<rect x="4.4" y="4.4" width="15.2" height="13.2" rx="2"/><path d="M8.4 8.6 6.6 10l1.8 1.4M6.6 13.4l1.8 1.4"/><path d="M15.6 8.6 17.4 10l-1.8 1.4M17.4 13.4l-1.8 1.4"/><path d="M10.4 13.6h3.2"/>',
   sticker:
     '<path d="M12 3.8a8.2 8.2 0 1 0 8.2 8.2H12z"/><path d="M13.6 3.9a7 7 0 0 1 6.5 6.4h-6.5z"/>',
+  note: '<path d="M5.6 4.4h9.2l3.6 3.6v11.6H5.6z"/><path d="M14.8 4.4v3.6h3.6"/><path d="M8.4 11h7.2M8.4 14.4h5.4"/>',
+  // Todo: checklist card — a rounded sheet with a checked row and a plain row.
+  todo: '<rect x="4.4" y="4.4" width="15.2" height="15.2" rx="2.4"/><path d="m7.6 11.4 2.1 2.1 3.9-4.1"/><path d="M7.8 16.6h8.4"/>',
+  // --- Sticky window bar --------------------------------------------------
+  dock: '<rect x="4.2" y="5" width="15.6" height="14" rx="2"/><path d="M15.6 5v14"/>',
+  undock:
+    '<path d="M14 4.4h5.6V10"/><path d="M19.6 4.4 13.6 10.4"/><path d="M10 19.6H4.4V14"/><path d="M4.4 19.6l6-6"/>',
+  // Always-on-top toggle. `pin` = currently on top (filled head), `pinOff` = off.
+  pin: '<path d="M9 4.2h6l-.7 5.2 3.1 3H6.6l3.1-3z"/><path d="M12 12.4v7.2"/>',
+  pinOff:
+    '<path d="M9 4.2h6l-.7 5.2 3.1 3H6.6l3.1-3z"/><path d="M12 12.4v7.2"/><path d="M4.4 4.4 19.6 19.6"/>',
   // --- Screenshot overlay -------------------------------------------------
   // Same 24-grid, 1.6 stroke, round joins as the composer icons so the capture
   // toolbar reads as part of Qbird instead of a second visual language.

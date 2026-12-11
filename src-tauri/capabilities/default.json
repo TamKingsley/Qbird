@@ -2,6 +2,12 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
   "description": "Qbird main window base permissions",
-  "windows": ["main", "notice", "records*", "capture"],
-  "permissions": ["core:default", "dialog:default", "core:window:allow-set-theme"]
+  "windows": ["main", "notice", "records*", "capture", "notes", "sticky*"],
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "core:window:allow-set-theme",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-position"
+  ]
 }

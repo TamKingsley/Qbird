@@ -6,6 +6,7 @@ export interface MoreMenuEntry {
 
 // Visible More menu entries. Identity-level user backup/restore stay hidden
 // until those flows are implemented, so they must not appear here.
+// Notes live in the sidebar rail, not here.
 export const MORE_MENU_ENTRIES: readonly MoreMenuEntry[] = [
   { labelKey: "menu.settings", page: "settings" },
   { labelKey: "menu.chatBackup", page: "settings", settingsTab: "privacy" },

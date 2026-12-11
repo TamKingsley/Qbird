@@ -2008,12 +2008,20 @@ pub fn v1_end_capture(app: tauri::AppHandle, path: Option<String>) -> Result<(),
 #[derive(serde::Serialize)]
 pub struct ExperimentSettings {
     pub group_file_quote: bool,
+    pub notes: bool,
 }
 
 fn read_experiments(store: &crate::storage::Store) -> Result<ExperimentSettings, String> {
-    let enabled = store.get_setting("experiment_group_file_quote").map_err(|_| "无法读取实验设置".to_owned())?
-        .map(|value| value == "1").unwrap_or(false);
-    Ok(ExperimentSettings { group_file_quote: enabled })
+    let flag = |key: &str, default: bool| -> Result<bool, String> {
+        Ok(store.get_setting(key).map_err(|_| "无法读取实验设置".to_owned())?
+            .map(|value| value == "1").unwrap_or(default))
+    };
+    Ok(ExperimentSettings {
+        group_file_quote: flag("experiment_group_file_quote", false)?,
+        // Notes ship enabled in the RC; the setting stays in the DB for a
+        // future opt-out without cluttering the settings page.
+        notes: flag("experiment_notes", true)?,
+    })
 }
 
 #[tauri::command]
@@ -2023,11 +2031,17 @@ pub fn v1_experiment_settings(state: tauri::State<'_, AppState>) -> Result<Exper
 }
 
 #[tauri::command]
-pub fn v1_set_experiment_settings(state: tauri::State<'_, AppState>, group_file_quote: bool)
+pub fn v1_set_experiment_settings(state: tauri::State<'_, AppState>, group_file_quote: bool, notes: Option<bool>)
     -> Result<ExperimentSettings, String> {
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
     store.set_setting("experiment_group_file_quote", Some(if group_file_quote { "1" } else { "0" }))
         .map_err(|_| "无法保存实验设置".to_owned())?;
+    // `None` keeps the previous value so an older frontend cannot silently
+    // switch the notes experiment off.
+    if let Some(notes) = notes {
+        store.set_setting("experiment_notes", Some(if notes { "1" } else { "0" }))
+            .map_err(|_| "无法保存实验设置".to_owned())?;
+    }
     read_experiments(&store)
 }
 

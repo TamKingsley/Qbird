@@ -8,6 +8,11 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+### Added / 新增
+
+- Experimental notes & todos (off by default): forward chat messages into local notes/todos with source references and image attachments, edit them in a standalone center with jump-back to the original chat, pin them as always-on-top desktop stickies, and set one-shot or repeating reminders that also catch up missed ones on startup. Notes use a separate `notes.db` with WAL, crash-safe image writes, daily snapshots and corrupt-file isolation, so the experiment can be removed without touching chat data.
+- 实验功能「便签/待办」（默认关闭）：把聊天消息连来源引用和图片转发成本地便签/待办，在独立便签中心编辑并可跳回原聊天记录；支持钉在桌面、贴图一次性/重复提醒，错过的提醒在下次启动补提示。便签使用独立 `notes.db`（WAL、图片原子写、每日快照、坏库隔离），可整体移除而不影响聊天数据。
+
 ## [0.2.0] - 2026-12-09
 
 A milestone release: a plugin system, voice messages, window shake, in-app update checks and a rebuilt chat workspace.
