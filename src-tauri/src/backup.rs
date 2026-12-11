@@ -276,7 +276,6 @@ pub fn restore(password: &str, path: &Path, store: &mut Store, overwrite: bool) 
     file.write_all(&snapshot).map_err(|_| invalid("无法写入临时恢复文件"))?;
     drop(file);
     let result = store.restore_from(&temp, overwrite, unix_now());
-    let _ = fs::remove_file(&temp);
     let result = result.map_err(|error| match error {
         rusqlite::Error::InvalidQuery => invalid("备份内容与本地数据不兼容").to_owned(),
         other => format!("恢复失败：{other}"),
@@ -289,6 +288,13 @@ pub fn restore(password: &str, path: &Path, store: &mut Store, overwrite: bool) 
         }),
         (result, _) => result,
     };
+    // A restored snapshot is untrusted input: detach send sources the backup did
+    // not carry so the retry worker can never stream local files to a peer.
+    let result = result.and_then(|report| neutralize_external_sources(store, &temp).map(|detached| {
+        if detached > 0 { crate::log_info!("备份恢复分离外部发送源 {detached} 条"); }
+        report
+    }));
+    let _ = fs::remove_file(&temp);
     result
 }
 
@@ -345,15 +351,27 @@ pub(crate) fn write_files_overwriting(root: &std::path::Path, files: &[AttachEnt
     write_files_impl(root, files, true)
 }
 
+/// True when `path` is a plain relative path made only of normal name
+/// components: no drive letters or NTFS alternate data streams, no UNC or
+/// root-relative roots, no parent traversal, no NUL bytes, no overlong text.
+/// Windows resolves `\evil` and `\\server\share\x` outside the joined root,
+/// so anything but normal components must be refused before `root.join()`.
+fn is_safe_relative(path: &str) -> bool {
+    if path.is_empty() || path.len() > 1024 || path.contains('\0') || path.contains(':') { return false; }
+    // Parse after normalizing separators so `..\evil` is caught on every
+    // platform: backslashes are plain filename characters on Unix.
+    std::path::Path::new(&path.replace('\\', "/"))
+        .components().all(|component| matches!(component, std::path::Component::Normal(_)))
+}
+
 fn write_files_impl(root: &std::path::Path, files: &[AttachEntry], overwrite: bool) -> Result<u64, String> {
     let mut restored = 0u64;
     for entry in files {
-        // Path safety: reject absolute paths, parent traversal and drive letters.
+        // Path safety: every entry must be a plain relative path (see
+        // `is_safe_relative`), which also refuses drive letters, UNC and
+        // root-relative roots, parent traversal and alternate data streams.
         let rel = std::path::Path::new(&entry.path);
-        if entry.path.starts_with('/') || entry.path.contains(':') { return Err("备份附件路径无效".into()); }
-        if rel.components().any(|component| matches!(component, std::path::Component::ParentDir)) {
-            return Err("备份附件路径无效".into());
-        }
+        if !is_safe_relative(&entry.path) { return Err("备份附件路径无效".into()); }
         let target = root.join(rel);
         if target.exists() && !overwrite { continue; }
         if let Some(parent) = target.parent() {
@@ -382,7 +400,14 @@ fn remap_attachment_paths(store: &Store) -> Result<u64, String> {
             let (id, path) = row;
             let lower = path.to_lowercase();
             if let Some(position) = lower.find(marker) {
-                let suffix = &path[position + marker.len()..];
+                let end = position + marker.len();
+                // The lowercase form can differ in byte length from the original
+                // (Unicode case mappings), so only slice when the bounds line up.
+                // The suffix must also stay a plain relative path: `..\evil` or
+                // `C:\evil` would otherwise resolve outside the attachments dir.
+                if end > path.len() || !path.is_char_boundary(end) { continue; }
+                let suffix = &path[end..];
+                if !is_safe_relative(suffix) { continue; }
                 let new_path = root.join(suffix.replace('/', "\\")).to_string_lossy().to_string();
                 if new_path != path { updates.push((id, new_path)); }
             }
@@ -395,6 +420,50 @@ fn remap_attachment_paths(store: &Store) -> Result<u64, String> {
             .map_err(|_| invalid("无法更新附件路径"))?;
     }
     Ok(count)
+}
+
+/// Detaches restored send sources the container did not carry. A crafted
+/// snapshot can point `source_path` at any local file and the retry worker
+/// would stream that file to the recorded peer, so a restored source is kept
+/// only when it resolves strictly inside the local attachments dir (the files
+/// the container actually carried); every other uncompleted source is removed
+/// and its transfer paused (the retry worker skips paused transfers) until the
+/// user re-selects a file. `snapshot` is the
+/// raw database that was merged in, so pre-existing local rows stay untouched.
+pub(crate) fn neutralize_external_sources(store: &Store, snapshot: &Path) -> Result<u64, String> {
+    let attachments = store.attachments_dir().to_string_lossy().replace('/', "\\").to_lowercase();
+    let escaped = snapshot.to_string_lossy().replace('\'', "''");
+    let connection = store.raw_connection();
+    connection.execute_batch(&format!("ATTACH DATABASE '{escaped}' AS src")).map_err(|_| invalid("无法读取恢复内容"))?;
+    let result = (|| -> Result<u64, String> {
+        let mut untrusted: Vec<String> = Vec::new();
+        {
+            let mut statement = connection.prepare(
+                "SELECT message_id, source_path FROM src.file_transfers
+                 WHERE source_path IS NOT NULL AND status <> 'completed'")
+                .map_err(|_| invalid("无法读取附件路径"))?;
+            let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .map_err(|_| invalid("无法读取附件路径"))?;
+            for row in rows.flatten() {
+                let (id, source) = row;
+                let lower = source.replace('/', "\\").to_lowercase();
+                let carried = lower.strip_prefix(&attachments)
+                    .and_then(|rest| rest.strip_prefix('\\'))
+                    .is_some_and(is_safe_relative);
+                if !carried { untrusted.push(id); }
+            }
+        }
+        for id in &untrusted {
+            // `paused` is the state `next_pending_delivery` skips by design, and
+            // the only valid one that stops delivery: `direct_messages.status`
+            // cannot become 'failed' (its CHECK allows pending/delivered/received).
+            connection.execute("UPDATE main.file_transfers SET source_path = NULL, status = 'paused', error = '恢复后需重新选择文件' WHERE message_id = ?1", [&id])
+                .map_err(|_| invalid("无法更新附件路径"))?;
+        }
+        Ok(untrusted.len() as u64)
+    })();
+    let _ = connection.execute_batch("DETACH DATABASE src");
+    result
 }
 
 fn parse_bundle(password: &str, data: &[u8]) -> Result<(BackupInfo, Vec<u8>, Vec<AttachEntry>), String> {
@@ -515,5 +584,78 @@ mod tests {
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(&conflict_path);
         let _ = fs::remove_file(&snapshot);
+    }
+}
+
+#[cfg(test)]
+mod restore_safety_tests {
+    use super::*;
+    use crate::storage::Store;
+
+    fn open_store(label: &str) -> (Store, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("qbird-neutralize-{label}-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("qbird.db")).unwrap();
+        (store, dir)
+    }
+
+    #[test]
+    fn write_files_rejects_escaping_paths_and_keeps_plain_relative() {
+        let (_store, dir) = open_store("writefiles");
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let payload = crate::base64::encode(b"x");
+        for path in [
+            "\\evil.txt", "\\\\server\\share\\evil.txt", "C:\\evil.txt", "C:evil.txt",
+            "../evil.txt", "sub/../../evil.txt", "a\\..\\evil.txt", "./evil.txt", "", "a\u{0}b",
+        ] {
+            let files = vec![AttachEntry { path: path.to_owned(), data_b64: payload.clone() }];
+            assert!(write_files(&root, &files).is_err(), "must reject {path:?}");
+        }
+        let files = vec![AttachEntry { path: "sub/ok.txt".to_owned(), data_b64: crate::base64::encode(b"hi") }];
+        assert_eq!(write_files(&root, &files).unwrap(), 1);
+        assert_eq!(std::fs::read(root.join("sub").join("ok.txt")).unwrap(), b"hi");
+    }
+
+    #[test]
+    fn restore_detaches_send_sources_the_backup_did_not_carry() {
+        let (source, _source_dir) = open_store("src");
+        let (mut restored, restored_dir) = open_store("dst");
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        source.add_candidate(&peer, "Bob").unwrap();
+        source.confirm_candidate(&peer).unwrap();
+        // A file outside the attachments dir: the classic exfiltration source.
+        let external = restored_dir.join("secret.bin");
+        std::fs::write(&external, b"secret bytes").unwrap();
+        // A carried file inside the restored attachments dir must keep working.
+        let carried = restored.attachments_dir().join("kept.bin");
+        // A traversal disguised as an attachments path must be detached too.
+        let traversal = restored.attachments_dir().join("..").join("identity.bin");
+        let id_external = source.queue_direct_file(&me, &peer, "report.pdf", 12, &"0".repeat(64), &external, 10).unwrap().id;
+        let id_carried = source.queue_direct_file(&me, &peer, "kept.png", 4, &"1".repeat(64), &carried, 11).unwrap().id;
+        let id_traversal = source.queue_direct_file(&me, &peer, "key.bin", 4, &"2".repeat(64), &traversal, 12).unwrap().id;
+        let backup_file = restored_dir.join("backup.qbird");
+        create("password123", &source, &backup_file, true).unwrap();
+        restore("password123", &backup_file, &mut restored, false).unwrap();
+        let row = |id: &str| -> (Option<String>, String) {
+            restored.raw_connection().query_row("SELECT source_path, status FROM file_transfers WHERE message_id = ?1", [id],
+                |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        };
+        assert_eq!(row(&id_external), (None, "paused".into()), "external source must be detached");
+        assert_eq!(row(&id_traversal), (None, "paused".into()), "traversal source must be detached");
+        assert!(row(&id_carried).0.is_some(), "carried source must be kept");
+        // Only the carried message is still eligible for the retry worker.
+        let picked: Vec<String> = {
+            let mut statement = restored.raw_connection().prepare(
+                "SELECT m.id FROM direct_messages m WHERE m.status = 'pending'
+                 AND NOT EXISTS(SELECT 1 FROM file_transfers f WHERE f.message_id = m.id AND f.status = 'paused')").unwrap();
+            let rows = statement.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.flatten().collect()
+        };
+        assert_eq!(picked, vec![id_carried.clone()]);
+        // The external file itself is never touched.
+        assert_eq!(std::fs::read(&external).unwrap(), b"secret bytes");
     }
 }

@@ -798,7 +798,11 @@ fn send_group_file(identity: &Identity, store: &Mutex<Store>, member: &str, addr
                     return Err(invalid("waiting for peer confirmation").into());
                 }
                 let text = reject_reason_text(&reason);
-                if let Ok(store) = store.lock() { let _ = store.fail_group_file_transfer(&message_id, text, unix_now()); }
+                // Only this member refused: its delivery stops while the other
+                // members still receive the file. The shared transfer goes
+                // terminal once the last pending member refuses, so the retry
+                // queue stops instead of re-offering the file forever.
+                if let Ok(store) = store.lock() { let _ = store.fail_group_delivery(member, &message_id, text, unix_now()); }
                 return Err(invalid("group file rejected").into());
             }
             Payload::FileAccept { id, offset } if id == message_id && offset <= size => offset,

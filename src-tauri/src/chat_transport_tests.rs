@@ -638,3 +638,70 @@ fn preview_fallback_drops_thumbnails_but_keeps_the_card() {
     assert_eq!(stripped[1].file_name, image.file_name);
     assert_eq!(stripped[1].body, image.body);
 }
+
+// ---- Permanent-failure regressions -----------------------------------------
+
+#[test]
+fn vanished_source_fails_permanently_without_overwriting_reason() {
+    let alice = side("vanished-source");
+    let me = alice.identity.fingerprint();
+    let peer = "b".repeat(64);
+    alice.store.lock().unwrap().add_candidate(&peer, "Bob").unwrap();
+    alice.store.lock().unwrap().confirm_candidate(&peer).unwrap();
+    let path = file_fixture("vanished-source", b"ordinary document");
+    let id = alice.store.lock().unwrap().queue_direct_file(&me, &peer, "report.pdf",
+        fs::metadata(&path).unwrap().len(), &crate::files::sha256_file(&path).unwrap(), &path, 10).unwrap().id;
+    crate::files::remove_quietly(&path);
+    // The source check runs before any connection, so the peer address is never used.
+    let address: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    assert!(send_one(&alice.identity, &alice.store, &peer, address, &id).is_err());
+    let store = alice.store.lock().unwrap();
+    let transfer = store.file_transfer(&id).unwrap().unwrap();
+    // Regression: this used to roll back silently and the retry queue re-sent
+    // the message forever with a misleading "连接中断" reason.
+    assert_eq!(transfer.status, "failed");
+    assert_eq!(transfer.error.as_deref(), Some("文件已移动或大小已变化"));
+    assert!(store.pending_direct_by_id(&peer, &id).unwrap().is_none());
+    assert!(store.next_pending_delivery(None).unwrap().is_none());
+}
+
+#[test]
+fn declined_file_is_not_resent_and_keeps_the_reason() {
+    let alice = side("declined-alice");
+    let bob = side("declined-bob");
+    trust(&alice, &bob);
+    trust(&bob, &alice);
+    // The harness auto-accepts files; this scenario needs the shipping default
+    // so the first offer is deferred and can then be declined.
+    bob.store.lock().unwrap().set_file_accept_mode(crate::storage::FileAcceptMode::Remember).unwrap();
+    let (alice_id, bob_id) = (alice.identity.fingerprint(), bob.identity.fingerprint());
+    let path = file_fixture("declined-file", b"ordinary document");
+    let hash = crate::files::sha256_file(&path).unwrap();
+    let id = alice.store.lock().unwrap().queue_direct_file(&alice_id, &bob_id, "report.pdf",
+        fs::metadata(&path).unwrap().len(), &hash, &path, 10).unwrap().id;
+
+    // First offer needs confirmation: the receiver defers and records it.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (identity, store) = (Arc::clone(&bob.identity), Arc::clone(&bob.store));
+    let worker = thread::spawn(move || accept_one(&identity, &store, listener.accept().unwrap().0).is_err());
+    assert!(send_one(&alice.identity, &alice.store, &bob_id, address, &id).is_err());
+    assert!(worker.join().unwrap());
+    assert!(bob.store.lock().unwrap().resolve_file_offer(&id, false, None).unwrap());
+
+    // The next offer is refused; the failure must persist with the real reason
+    // instead of being overwritten by the transient-retry label.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (identity, store) = (Arc::clone(&bob.identity), Arc::clone(&bob.store));
+    let worker = thread::spawn(move || accept_one(&identity, &store, listener.accept().unwrap().0).is_err());
+    assert!(send_one(&alice.identity, &alice.store, &bob_id, address, &id).is_err());
+    assert!(worker.join().unwrap());
+    let store = alice.store.lock().unwrap();
+    let transfer = store.file_transfer(&id).unwrap().unwrap();
+    assert_eq!(transfer.status, "failed");
+    assert_eq!(transfer.error.as_deref(), Some("对方拒绝接收文件"));
+    assert!(store.pending_direct_by_id(&bob_id, &id).unwrap().is_none());
+    assert!(store.next_pending_delivery(None).unwrap().is_none());
+    crate::files::remove_quietly(&path);
+}

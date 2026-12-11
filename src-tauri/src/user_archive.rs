@@ -182,6 +182,10 @@ pub fn import(
             .map_err(|error| format!("写入身份失败：{error}"))?;
         let restored_files = backup::write_files(&store.attachments_dir(), &parsed.files)?;
         let restored_extras = backup::write_files_overwriting(store.data_dir(), &parsed.extras)?;
+        // The archive is untrusted input: pending sends must not stream local
+        // files the container did not carry (see backup::neutralize_external_sources).
+        let detached = backup::neutralize_external_sources(store, &temp)?;
+        if detached > 0 { crate::log_info!("用户归档导入分离外部发送源 {detached} 条"); }
         Ok(ImportReport { manifest: parsed.manifest, snapshot_path: report.snapshot_path, restored_files, restored_extras })
     })();
     let _ = fs::remove_file(&temp);
