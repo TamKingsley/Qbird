@@ -256,6 +256,10 @@ pub fn run() {
                     .status(200)
                     .header("Content-Type", mime)
                     .header("Cache-Control", "no-store")
+                    // The overlay draws the shot onto a canvas and exports it; the
+                    // protocol host differs from the page origin, so without CORS
+                    // the canvas is tainted and every confirm fails silently.
+                    .header("Access-Control-Allow-Origin", "*")
                     .body(Cow::Owned(body))
                     .unwrap_or_else(|_| tauri::http::Response::builder().status(500).body(empty).unwrap()),
                 None => tauri::http::Response::builder().status(404).body(empty).unwrap(),

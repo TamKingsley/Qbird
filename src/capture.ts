@@ -84,6 +84,11 @@ function applyStrings(): void {
 const image = document.createElement("img");
 image.className = "shot";
 image.alt = "Screen capture";
+// The shot comes from the qbird-shot protocol origin (another host than the
+// page). Without a CORS opt-in the canvas is tainted and toBlob() throws, which
+// silently turned every confirm into a cancel. The protocol answers with
+// Access-Control-Allow-Origin so this is enough.
+image.crossOrigin = "anonymous";
 root.append(image);
 
 const annotation = document.createElement("canvas");
@@ -953,11 +958,9 @@ async function applyShot(meta: ShotMeta): Promise<void> {
   try {
     await image.decode();
   } catch {
-    loading.textContent = t("capture.expired");
-    await revealWindow();
-    window.setTimeout(() => {
-      void invoke("v1_end_capture", { path: null }).catch(() => undefined);
-    }, 1200);
+    // Fail fast: end the session so the main window comes straight back. An
+    // overlay left on screen would just hide the problem.
+    void invoke("v1_end_capture", { path: null }).catch(() => undefined);
     return;
   }
   annotation.width = meta.width;
@@ -993,16 +996,12 @@ async function start(): Promise<void> {
   await listen<ShotMeta>("qbird://capture-ready", (event) => {
     queueApplyShot(event.payload);
   });
+  // A missing shot is not an error: this page also runs inside the prewarmed
+  // hidden window and stays idle until a capture arrives. The old self-destruct
+  // flashed "expired" at startup and could cancel a capture that began while it
+  // was counting down. Real failures are cleaned up by the Rust side.
   const captured = await waitForShot();
-  if (!captured) {
-    loading.textContent = t("capture.expired");
-    await revealWindow();
-    window.setTimeout(() => {
-      void invoke("v1_end_capture", { path: null }).catch(() => undefined);
-    }, 1200);
-    return;
-  }
-  await applyShot(captured);
+  if (captured) await applyShot(captured);
 }
 
 renderToolbar();
