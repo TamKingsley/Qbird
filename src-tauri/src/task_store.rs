@@ -1345,6 +1345,75 @@ impl TaskStore {
             }
         }
     }
+
+    /// Produce a human-readable Markdown archive of one task: final state,
+    /// members, comments and the full event timeline. This is the "export the
+    /// whole process" deliverable (FR10) and is rendered from the append-only
+    /// event log, so no history is lost on completion.
+    pub fn export_report(&self, task_id: &str) -> Result<String, String> {
+        let task = self
+            .get(task_id)?
+            .ok_or_else(|| "任务不存在".to_owned())?;
+        let mut out = String::new();
+        out.push_str(&format!("# {}\n\n", task.title));
+        out.push_str(&format!("- 状态分组：{}\n", task.group));
+        out.push_str(&format!("- 发起人：{}\n", task.owner_fingerprint));
+        if let Some(due) = task.due_at {
+            out.push_str(&format!(
+                "- 期限：{}\n",
+                chrono::DateTime::from_timestamp(due, 0)
+                    .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
+                    .unwrap_or_else(|| due.to_string())
+            ));
+        }
+        out.push_str(&format!(
+            "- 创建：{}\n\n",
+            chrono::DateTime::from_timestamp(task.created_at, 0)
+                .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
+                .unwrap_or_else(|| task.created_at.to_string())
+        ));
+        out.push_str("## 正文\n\n");
+        out.push_str(&task.body);
+        out.push_str("\n\n## 成员\n\n");
+        for member in self.members(task_id)? {
+            out.push_str(&format!("- {}（{}）\n", member.fingerprint, member.role));
+        }
+        let comments = self.comments_for(task_id, &task.owner_fingerprint)?;
+        out.push_str("\n## 评论\n\n");
+        if comments.is_empty() {
+            out.push_str("（无评论）\n");
+        } else {
+            for comment in comments {
+                out.push_str(&format!(
+                    "- **{}**：{}（{}）\n",
+                    comment.author_fingerprint,
+                    comment.body,
+                    chrono::DateTime::from_timestamp(comment.created_at, 0)
+                        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+                        .unwrap_or_default()
+                ));
+            }
+        }
+        out.push_str("\n## 活动日志\n\n");
+        for event in self.events(task_id)? {
+            let when = chrono::DateTime::from_timestamp(event.created_at, 0)
+                .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "- {} · {} · {} → {}{}\n",
+                when,
+                event.op,
+                event.before,
+                event.after,
+                if event.reason.is_empty() {
+                    String::new()
+                } else {
+                    format!("（原因：{}）", event.reason)
+                }
+            ));
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -1748,6 +1817,33 @@ mod tests {
         let bad = r#"{"schemaVersion":999,"tasks":[]}"#;
         assert!(store.import_json(bad).is_err());
         assert!(store.import_json("not json").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_contains_full_timeline() {
+        let dir = temp_dir("report");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let t = store.create(&NewTask {
+            title: "归档报告任务".into(), owner_fingerprint: "fp-a".into(), ..Default::default()
+        }).unwrap();
+        store.add_comment(&NewComment {
+            task_id: t.id.clone(), author_fingerprint: "fp-b".into(),
+            body: "报告里的评论".into(), scope: Some("task".into()), ..Default::default()
+        }).unwrap();
+        store.append_event(&NewEvent {
+            task_id: t.id.clone(), actor_fingerprint: "fp-a".into(), op: "advance".into(),
+            payload: "{}".into(), reason: Some("评审通过".into()),
+            before: Some("todo".into()), after: Some("review".into()), signature: None,
+        }).unwrap();
+        // Need the member for comments_for to show it under the initiator view.
+        store.add_member(&t.id, "fp-b", TaskRole::Executor).unwrap();
+        let report = store.export_report(&t.id).unwrap();
+        assert!(report.contains("# 归档报告任务"));
+        assert!(report.contains("报告里的评论"));
+        assert!(report.contains("advance"));
+        assert!(report.contains("评审通过"));
+        assert!(report.contains("## 活动日志"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

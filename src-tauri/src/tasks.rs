@@ -492,3 +492,19 @@ pub fn v1_tasks_import_from(
         .map_err(|e| format!("读取任务包失败: {e}"))?;
     store(&state)?.import_json(&json)
 }
+
+// ---- Archive report (FR10) ------------------------------------------------
+
+#[tauri::command]
+pub fn v1_tasks_export_report(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    path: String,
+) -> Result<(), String> {
+    use std::io::Write as _;
+    let report = store(&state)?.export_report(&id)?;
+    let mut file = std::fs::File::create(&path).map_err(|e| format!("创建报告失败: {e}"))?;
+    file.write_all(report.as_bytes())
+        .map_err(|e| format!("写入报告失败: {e}"))?;
+    Ok(())
+}

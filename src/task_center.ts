@@ -200,6 +200,7 @@ function renderDetail(task: Task): string {
         ${canFinish && task.group !== "done" && task.group !== "terminated" ? `<button class="task-btn" data-act="advance" data-to="done" data-op="done">${esc(t("task.action.done"))}</button>` : ""}
         ${canFinish && !TERMINAL.has(task.group) ? `<button class="task-btn danger" data-act="advance" data-to="terminated" data-op="terminate">${esc(t("task.action.terminate"))}</button>` : ""}
         ${role === "initiator" && locked ? `<button class="task-btn" data-act="advance" data-to="todo" data-op="restart">${esc(t("task.action.restart"))}</button>` : ""}
+        ${locked ? `<button class="task-btn" data-act="archive-export">${esc(t("task.archive.export"))}</button>` : ""}
       </div>
     </div>
     ${locked ? `<div class="task-lock">${esc(t("task.locked"))}</div>` : ""}
@@ -261,6 +262,9 @@ function wire(): void {
   app.querySelector<HTMLElement>('[data-act="new"]')?.addEventListener("click", openCreate);
   app.querySelector<HTMLElement>('[data-act="export"]')?.addEventListener("click", exportTasks);
   app.querySelector<HTMLElement>('[data-act="import"]')?.addEventListener("click", importTasks);
+  app
+    .querySelector<HTMLElement>('[data-act="archive-export"]')
+    ?.addEventListener("click", exportReport);
   app.querySelector<HTMLElement>('[data-act="back"]')?.addEventListener("click", () => {
     selectedId = null;
     render();
@@ -491,6 +495,17 @@ async function exportTasks(): Promise<void> {
   });
   if (!path) return;
   await invoke("v1_tasks_export_to", { path });
+}
+
+async function exportReport(): Promise<void> {
+  if (!selectedId || !isTauri()) return;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const path = await save({
+    defaultPath: "task-report.md",
+    filters: [{ name: "Markdown", extensions: ["md"] }],
+  });
+  if (!path) return;
+  await invoke("v1_tasks_export_report", { id: selectedId, path });
 }
 
 async function importTasks(): Promise<void> {
