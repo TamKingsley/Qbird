@@ -422,3 +422,32 @@
   background: var(--surface);
   color: var(--text);
 }
+
+.task-links-sec {
+  margin-top: 24px;
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.task-link-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.task-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--surface-warm);
+  font-size: 13px;
+}
+.task-link-title {
+  flex: 1;
+  cursor: pointer;
+  color: var(--accent);
+}
+.task-link-title:hover {
+  text-decoration: underline;
+}

@@ -237,6 +237,18 @@ pub struct NewSubtask {
     pub assignee_fingerprint: String,
 }
 
+/// A directional edge between two tasks. Only two kinds: "supplement" (B
+/// follows up on a finished A) and "related". One stored row, shown both ways.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskLink {
+    pub id: String,
+    pub task_id: String,
+    pub related_task_id: String,
+    pub kind: String,
+    pub created_at: i64,
+}
+
 pub struct TaskStore {
     conn: Connection,
     data_dir: PathBuf,
@@ -1118,6 +1130,80 @@ impl TaskStore {
             .map_err(|e| e.to_string())?;
         Ok((done, total))
     }
+
+    // ---- Task links (FR13) -----------------------------------------------
+
+    pub fn add_link(&mut self, task_id: &str, related_task_id: &str, kind: &str) -> Result<TaskLink, String> {
+        if task_id == related_task_id {
+            return Err("任务不能关联自己".to_owned());
+        }
+        if self.get(task_id)?.is_none() || self.get(related_task_id)?.is_none() {
+            return Err("关联的任务不存在".to_owned());
+        }
+        let kind = if kind == "related" { "related" } else { "supplement" };
+        let id = new_id();
+        let now = now_secs();
+        // Store one direction only; `links_for` shows both ways.
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO task_links (id, task_id, related_task_id, kind, created_at)
+                 VALUES (?1,?2,?3,?4,?5)",
+                params![id, task_id, related_task_id, kind, now],
+            )
+            .map_err(|e| format!("关联任务失败: {e}"))?;
+        self.conn
+            .query_row(
+                "SELECT id, task_id, related_task_id, kind, created_at FROM task_links
+                 WHERE task_id=?1 AND related_task_id=?2",
+                params![task_id, related_task_id],
+                |row| {
+                    Ok(TaskLink {
+                        id: row.get(0)?,
+                        task_id: row.get(1)?,
+                        related_task_id: row.get(2)?,
+                        kind: row.get(3)?,
+                        created_at: row.get(4)?,
+                    })
+                },
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// All links involving a task, in either direction. `direction` tells the
+    /// UI whether this task is the source or the target.
+    pub fn links_for(&self, task_id: &str) -> Result<Vec<(TaskLink, String, String)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT l.id, l.task_id, l.related_task_id, l.kind, l.created_at, t.title
+                 FROM task_links l
+                 JOIN tasks t ON t.id = CASE WHEN l.task_id=?1 THEN l.related_task_id ELSE l.task_id END
+                 WHERE l.task_id=?1 OR l.related_task_id=?1
+                 ORDER BY l.created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![task_id], |row| {
+                let link = TaskLink {
+                    id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    related_task_id: row.get(2)?,
+                    kind: row.get(3)?,
+                    created_at: row.get(4)?,
+                };
+                let direction = if link.task_id == task_id { "out" } else { "in" };
+                Ok((link, direction.to_owned(), row.get::<_, String>(5)?))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn remove_link(&mut self, id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM task_links WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1444,5 +1530,33 @@ mod tests {
         assert_eq!(overdue_days(Some(due), due + 10), 1); // just past, min 1 day
         assert_eq!(overdue_days(Some(due), due + 2 * 86_400), 2);
         assert_eq!(overdue_days(Some(due), due + 3 * 86_400 + 100), 3);
+    }
+
+    #[test]
+    fn links_are_bidirectional_and_reject_self() {
+        let dir = temp_dir("links");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let a = store.create(&NewTask {
+            title: "A 已完成".into(), owner_fingerprint: "fp-a".into(), ..Default::default()
+        }).unwrap();
+        let b = store.create(&NewTask {
+            title: "B 补充".into(), owner_fingerprint: "fp-a".into(), ..Default::default()
+        }).unwrap();
+        assert!(store.add_link(&a.id, &a.id, "supplement").is_err()); // self
+        store.add_link(&b.id, &a.id, "supplement").unwrap();
+        // From B: one outgoing link to A.
+        let from_b = store.links_for(&b.id).unwrap();
+        assert_eq!(from_b.len(), 1);
+        assert_eq!(from_b[0].1, "out");
+        assert_eq!(from_b[0].2, "A 已完成");
+        // From A: same single edge, seen as incoming.
+        let from_a = store.links_for(&a.id).unwrap();
+        assert_eq!(from_a.len(), 1);
+        assert_eq!(from_a[0].1, "in");
+        assert_eq!(from_a[0].2, "B 补充");
+        // Adding again is idempotent (one row).
+        store.add_link(&b.id, &a.id, "supplement").unwrap();
+        assert_eq!(store.links_for(&b.id).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

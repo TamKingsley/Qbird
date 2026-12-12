@@ -420,3 +420,37 @@ pub fn v1_tasks_subtask_progress(
 ) -> Result<(i64, i64), String> {
     store(&state)?.subtask_progress(&task_id)
 }
+
+// ---- Task links (FR13) ----------------------------------------------------
+
+#[tauri::command]
+pub fn v1_tasks_link_add(
+    state: tauri::State<'_, TaskState>,
+    task_id: String,
+    related_task_id: String,
+    kind: String,
+) -> Result<crate::task_store::TaskLink, String> {
+    let mut s = store(&state)?;
+    let link = s.add_link(&task_id, &related_task_id, &kind)?;
+    let _ = s.append_event(&NewEvent {
+        task_id, actor_fingerprint: String::new(), op: "link_add".into(),
+        payload: related_task_id, reason: None, before: None, after: None, signature: None,
+    });
+    Ok(link)
+}
+
+#[tauri::command]
+pub fn v1_tasks_links(
+    state: tauri::State<'_, TaskState>,
+    task_id: String,
+) -> Result<Vec<(crate::task_store::TaskLink, String, String)>, String> {
+    store(&state)?.links_for(&task_id)
+}
+
+#[tauri::command]
+pub fn v1_tasks_link_remove(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+) -> Result<(), String> {
+    store(&state)?.remove_link(&id)
+}

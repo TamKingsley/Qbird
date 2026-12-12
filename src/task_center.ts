@@ -61,6 +61,14 @@ type Subtask = {
 };
 let subtasksCache: Subtask[] = [];
 let progress: [number, number] = [0, 0];
+type TaskLink = {
+  id: string;
+  taskId: string;
+  relatedTaskId: string;
+  kind: string;
+  createdAt: number;
+};
+let linksCache: Array<[TaskLink, string, string]> = [];
 
 function esc(value: string): string {
   return value.replace(
@@ -199,6 +207,11 @@ function renderDetail(task: Task): string {
     </section>`
         : ""
     }
+    <section class="task-links-sec">
+      <h3 class="task-section-title">${esc(t("task.links"))}</h3>
+      <div id="linkList" class="task-link-list"></div>
+      ${locked ? "" : `<button class="task-btn ghost" data-act="link-add">${esc(t("task.link.add"))}</button>`}
+    </section>
     <section class="task-comments">
       <h3 class="task-section-title">${esc(t("task.comments"))}</h3>
       <div id="commentList" class="task-comment-list"></div>
@@ -243,11 +256,56 @@ function wire(): void {
     .querySelector<HTMLElement>('[data-act="comment-send"]')
     ?.addEventListener("click", sendComment);
   app.querySelector<HTMLElement>('[data-act="subtask-add"]')?.addEventListener("click", addSubtask);
+  app.querySelector<HTMLElement>('[data-act="link-add"]')?.addEventListener("click", addLink);
   if (selectedId) {
     void loadMembers(selectedId);
     void loadComments(selectedId);
     void loadSubtasks(selectedId);
+    void loadLinks(selectedId);
   }
+}
+
+async function loadLinks(taskId: string): Promise<void> {
+  if (!isTauri()) return;
+  linksCache = await invoke("v1_tasks_links", { taskId });
+  const box = document.getElementById("linkList");
+  if (!box) return;
+  if (linksCache.length === 0) {
+    box.innerHTML = `<div class="task-muted">${esc(t("task.link.none"))}</div>`;
+    return;
+  }
+  box.innerHTML = linksCache
+    .map(([link, dir, title]) => {
+      const kindKey = link.kind === "related" ? "task.link.related" : "task.link.supplement";
+      return `<div class="task-link-row">
+        <span class="task-pill">${esc(t(kindKey))}</span>
+        <span class="task-link-title" data-open-link="${esc(link.relatedTaskId || link.taskId)}">${esc(title)}</span>
+        <span class="task-muted">${dir === "out" ? "→" : "←"}</span>
+      </div>`;
+    })
+    .join("");
+  box.querySelectorAll<HTMLElement>("[data-open-link]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const id = el.dataset.openLink!;
+      selectedId = id;
+      render();
+    });
+  });
+}
+
+async function addLink(): Promise<void> {
+  if (!selectedId) return;
+  const title = window.prompt(t("task.link.add"));
+  if (!title?.trim()) return;
+  const created = await invoke<{ id: string }>("v1_tasks_create", {
+    input: { title: title.trim(), ownerFingerprint: myFingerprint || "local" },
+  });
+  await invoke("v1_tasks_link_add", {
+    taskId: selectedId,
+    relatedTaskId: created.id,
+    kind: "supplement",
+  });
+  await loadLinks(selectedId);
 }
 
 async function loadSubtasks(taskId: string): Promise<void> {

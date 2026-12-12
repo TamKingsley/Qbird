@@ -719,6 +719,11 @@ const dict: Record<string, Entry> = {
   'task.dueRemind.none': { zh: '不提醒', tw: '不提醒', en: 'None' },
   'task.dueRemind.1d': { zh: '提前 1 天', tw: '提前 1 天', en: '1 day before' },
   'task.dueRemind.2h': { zh: '提前 2 小时', tw: '提前 2 小時', en: '2 hours before' },
+  'task.links': { zh: '关联任务', tw: '關聯任務', en: 'Related tasks' },
+  'task.link.supplement': { zh: '补充', tw: '補充', en: 'Follow-up' },
+  'task.link.related': { zh: '相关', tw: '相關', en: 'Related' },
+  'task.link.add': { zh: '＋ 新建补充任务并关联', tw: '＋ 新建補充任務並關聯', en: '+ New follow-up & link' },
+  'task.link.none': { zh: '暂无关联任务', tw: '暫無關聯任務', en: 'No related tasks' },
   // sticker picker: sending, per-sticker actions and group management
   '发送此表情': { zh: '发送此表情', tw: '傳送此表情', en: 'Send this sticker' },
   '移动到分组…': { zh: '移动到分组…', tw: '移動到分組…', en: 'Move to group…' },
