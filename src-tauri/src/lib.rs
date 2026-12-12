@@ -372,6 +372,7 @@ pub fn run() {
             app_state::v1_resolve_file_offer,
             titlebar::v1_set_titlebar_dark,
             app_state::v1_begin_capture,
+            app_state::v1_capture_trace,
             app_state::v1_capture_current,
             app_state::v1_capture_windows,
             app_state::v1_end_capture,

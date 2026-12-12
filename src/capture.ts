@@ -890,6 +890,7 @@ async function revealWindow(): Promise<void> {
     const win = getCurrentWindow();
     await win.show();
     await win.setFocus();
+    void invoke("v1_capture_trace", { stage: "shown" });
   } catch {
     // Showing is best effort; the backend also reveals the window after a delay.
   }
@@ -906,7 +907,10 @@ async function waitForShot(): Promise<ShotMeta | null> {
   for (let attempt = 0; attempt < 40; attempt += 1) {
     try {
       const meta = await invoke<ShotMeta>("v1_capture_current");
-      if (meta.id > loadedId) return meta;
+      if (meta.id > loadedId) {
+        void invoke("v1_capture_trace", { stage: "shot-found-by-poll" });
+        return meta;
+      }
     } catch {
       /* the grab has not produced a shot yet */
     }
@@ -969,6 +973,7 @@ async function applyShot(meta: ShotMeta): Promise<void> {
   renderToolbar();
   syncToolbar();
   if (loading.isConnected) loading.remove();
+  void invoke("v1_capture_trace", { stage: "shot-decoded" });
   await revealWindow();
   // Window list powers hover-to-highlight; refreshed per capture and a failure
   // just disables that mode, leaving free-hand selection working.
@@ -994,6 +999,7 @@ async function start(): Promise<void> {
   // this event is what swaps in the fresh one. Registered before the poll so a
   // capture cannot slip through between the two.
   await listen<ShotMeta>("qbird://capture-ready", (event) => {
+    void invoke("v1_capture_trace", { stage: "ready-event" });
     queueApplyShot(event.payload);
   });
   // A missing shot is not an error: this page also runs inside the prewarmed
