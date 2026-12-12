@@ -25,6 +25,16 @@ pub fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// Returns the number of days overdue for a due timestamp, or 0 if not overdue.
+/// A due date is considered overdue only after it has fully passed (23:59 local
+/// was folded into the timestamp at creation). `now` is injected for testing.
+pub fn overdue_days(due_at: Option<i64>, now: i64) -> i64 {
+    match due_at {
+        Some(due) if now > due => ((now - due) / 86_400).max(1),
+        _ => 0,
+    }
+}
+
 fn new_id() -> String {
     use ring::rand::{SecureRandom, SystemRandom};
     let mut bytes = [0u8; 16];
@@ -1424,5 +1434,15 @@ mod tests {
         assert!(store.get_subtask(&s1.id).unwrap().unwrap().done);
         assert!(!store.get_subtask(&s2.id).unwrap().unwrap().done);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overdue_days_computation() {
+        let due = 1_800_000_000;
+        assert_eq!(overdue_days(None, due + 100_000), 0); // no due date
+        assert_eq!(overdue_days(Some(due), due - 10), 0); // before due
+        assert_eq!(overdue_days(Some(due), due + 10), 1); // just past, min 1 day
+        assert_eq!(overdue_days(Some(due), due + 2 * 86_400), 2);
+        assert_eq!(overdue_days(Some(due), due + 3 * 86_400 + 100), 3);
     }
 }

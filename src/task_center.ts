@@ -73,6 +73,12 @@ function groupLabel(group: string): string {
   return t(`task.group.${group}`);
 }
 
+function overdueDays(dueAt: number | null): number {
+  if (dueAt == null) return 0;
+  const delta = Math.floor(Date.now() / 1000) - dueAt;
+  return delta > 0 ? Math.max(1, Math.floor(delta / 86400)) : 0;
+}
+
 async function loadIdentity(): Promise<void> {
   if (!isTauri()) return;
   try {
@@ -175,7 +181,7 @@ function renderDetail(task: Task): string {
     ${locked ? `<div class="task-lock">${esc(t("task.locked"))}</div>` : ""}
     <div class="task-detail-grid">
       <div class="task-detail-main">
-        <div class="task-detail-group">${esc(groupLabel(task.group))} · ${esc(role ? t(`task.role.${role}`) : "")}</div>
+        <div class="task-detail-group">${esc(groupLabel(task.group))} · ${esc(role ? t(`task.role.${role}`) : "")}${task.dueAt ? `<span class="task-pill ${overdueDays(task.dueAt) > 0 && !TERMINAL.has(task.group) ? "overdue" : ""}">${esc(t("task.field.due"))} ${new Date(task.dueAt * 1000).toLocaleDateString()}${overdueDays(task.dueAt) > 0 && !TERMINAL.has(task.group) ? ` · ${esc(t("task.overdue", { n: overdueDays(task.dueAt) }))}` : ""}</span>` : ""}</div>
         <h2 class="task-detail-title">${esc(task.title)}</h2>
         <div class="task-detail-body">${esc(task.body)}</div>
       </div>
@@ -385,6 +391,12 @@ function openCreate(): void {
     <textarea id="newBody" rows="4"></textarea>
     <label class="task-label" for="newDue">${esc(t("task.field.due"))}</label>
     <input id="newDue" type="date" />
+    <label class="task-label" for="newDueRemind">${esc(t("task.dueRemind"))}</label>
+    <select id="newDueRemind">
+      <option value="none">${esc(t("task.dueRemind.none"))}</option>
+      <option value="86400">${esc(t("task.dueRemind.1d"))}</option>
+      <option value="7200">${esc(t("task.dueRemind.2h"))}</option>
+    </select>
     <div class="task-dialog-actions">
       <button class="task-btn" id="createCancel">${esc(t("task.action.cancel"))}</button>
       <button class="task-btn primary" id="createGo">${esc(t("task.action.create"))}</button>
@@ -399,12 +411,19 @@ function openCreate(): void {
     if (!title) return;
     const body = overlay.querySelector<HTMLTextAreaElement>("#newBody")!.value;
     const due = overlay.querySelector<HTMLInputElement>("#newDue")!.value;
+    const dueAt = due ? Math.floor(new Date(`${due}T23:59:00`).getTime() / 1000) : null;
+    const remindOffset = overlay.querySelector<HTMLSelectElement>("#newDueRemind")!.value;
+    const dueReminders =
+      dueAt && remindOffset !== "none"
+        ? [{ offsetSec: -Number(remindOffset), remindTo: [], channel: "card" }]
+        : [];
     await invoke("v1_tasks_create", {
       input: {
         title,
         body,
         ownerFingerprint: myFingerprint || "local",
-        dueAt: due ? Math.floor(new Date(`${due}T23:59:00`).getTime() / 1000) : null,
+        dueAt,
+        dueReminders,
       },
     });
     overlay.remove();

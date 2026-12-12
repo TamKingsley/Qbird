@@ -405,3 +405,20 @@
   font-size: 11px;
   color: var(--text-3);
 }
+
+.task-pill.overdue {
+  color: #c0392b;
+  background: #fbeae7;
+}
+
+.task-dialog select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  background: var(--surface);
+  color: var(--text);
+}

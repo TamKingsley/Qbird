@@ -714,6 +714,11 @@ const dict: Record<string, Entry> = {
   'task.subtasks': { zh: '子任务', tw: '子任務', en: 'Subtasks' },
   'task.subtask.add': { zh: '＋ 添加子任务', tw: '＋ 新增子任務', en: '+ Add subtask' },
   'task.subtask.progress': { zh: '进度', tw: '進度', en: 'Progress' },
+  'task.overdue': { zh: '已逾期 {n} 天', tw: '已逾期 {n} 天', en: '{n} days overdue' },
+  'task.dueRemind': { zh: '到期前提醒', tw: '到期前提醒', en: 'Before-due reminder' },
+  'task.dueRemind.none': { zh: '不提醒', tw: '不提醒', en: 'None' },
+  'task.dueRemind.1d': { zh: '提前 1 天', tw: '提前 1 天', en: '1 day before' },
+  'task.dueRemind.2h': { zh: '提前 2 小时', tw: '提前 2 小時', en: '2 hours before' },
   // sticker picker: sending, per-sticker actions and group management
   '发送此表情': { zh: '发送此表情', tw: '傳送此表情', en: 'Send this sticker' },
   '移动到分组…': { zh: '移动到分组…', tw: '移動到分組…', en: 'Move to group…' },
