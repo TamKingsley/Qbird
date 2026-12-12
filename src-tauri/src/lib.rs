@@ -5,6 +5,7 @@ pub mod base64;
 pub mod network_info;
 pub mod note_store;
 pub mod task_store;
+pub mod task_sync;
 mod notes;
 mod tasks;
 mod notes_reminder;
@@ -425,6 +426,7 @@ pub fn run() {
             tasks::v1_tasks_add_member,
             tasks::v1_tasks_remove_member,
             tasks::v1_tasks_events,
+            tasks::v1_tasks_receive_event,
             app_state::v1_scan_blacklist,
             app_state::v1_set_scan_blacklist,
             app_state::v1_scan_range,

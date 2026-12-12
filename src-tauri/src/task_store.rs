@@ -617,6 +617,122 @@ impl TaskStore {
         })
     }
 
+    /// True if an event id was already applied. Used for at-least-once delivery
+    /// de-duplication: replaying the same event is a no-op.
+    pub fn has_event(&self, id: &str) -> Result<bool, String> {
+        self.conn
+            .query_row("SELECT 1 FROM task_events WHERE id=?1", params![id], |_| Ok(()))
+            .optional()
+            .map(|v| v.is_some())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Advances the local Lamport watermark to at least `observed`.
+    pub fn observe_lamport(&self, observed: i64) -> Result<(), String> {
+        let current: Option<i64> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'lamport'", [], |row| {
+                let raw: String = row.get(0)?;
+                Ok(raw.parse().ok())
+            })
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten();
+        if current.unwrap_or(0) < observed {
+            self.conn
+                .execute(
+                    "INSERT INTO meta(key, value) VALUES('lamport', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![observed.to_string()],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Inserts a remote event verbatim (its original id and lamport preserved),
+    /// idempotently. Returns false if the id already existed.
+    pub fn apply_remote_event(&mut self, event: &TaskEvent) -> Result<bool, String> {
+        if self.has_event(&event.id)? {
+            return Ok(false);
+        }
+        self.conn
+            .execute(
+                "INSERT INTO task_events (id, task_id, lamport, actor_fingerprint, op,
+                    payload, reason, before_value, after_value, signature, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    event.id,
+                    event.task_id,
+                    event.lamport,
+                    event.actor_fingerprint,
+                    event.op,
+                    event.payload,
+                    event.reason,
+                    event.before,
+                    event.after,
+                    event.signature,
+                    event.created_at,
+                ],
+            )
+            .map_err(|e| format!("接入远端事件失败: {e}"))?;
+        self.observe_lamport(event.lamport)?;
+        Ok(true)
+    }
+
+    /// Replays event `op` onto the task entity using field-level LWW: a field
+    /// only changes when the event's Lamport stamp is newer than the task's.
+    /// Permission ops (member_add/remove, transfer) are validated by the caller
+    /// before reaching here.
+    pub fn replay_event(&mut self, event: &TaskEvent) -> Result<(), String> {
+        if let Some(task) = self.get(&event.task_id)? {
+            if event.lamport <= task.lamport {
+                return Ok(()); // stale event, LWW discards it
+            }
+        }
+        let payload: serde_json::Value =
+            serde_json::from_str(&event.payload).unwrap_or(serde_json::Value::Null);
+        match event.op.as_str() {
+            "update" | "advance" | "regress" | "done" | "terminate" | "restart" => {
+                let patch = TaskPatch {
+                    title: payload.get("title").and_then(|v| v.as_str()).map(str::to_owned),
+                    body: payload.get("body").and_then(|v| v.as_str()).map(str::to_owned),
+                    group: payload.get("group").and_then(|v| v.as_str()).map(str::to_owned),
+                    status: payload.get("status").and_then(|v| v.as_str()).map(str::to_owned),
+                    ..Default::default()
+                };
+                self.update_with_lamport(&event.task_id, &patch, event.lamport)?;
+            }
+            _ => {} // create/member ops handled by their own idempotent commands
+        }
+        Ok(())
+    }
+
+    fn update_with_lamport(
+        &mut self,
+        id: &str,
+        patch: &TaskPatch,
+        lamport: i64,
+    ) -> Result<(), String> {
+        let current = self.get(id)?.ok_or_else(|| "任务不存在".to_owned())?;
+        self.conn
+            .execute(
+                "UPDATE tasks SET title=?2, body=?3, grp=?4, status=?5, lamport=?6, updated_at=?7
+                 WHERE id=?1",
+                params![
+                    id,
+                    patch.title.clone().unwrap_or_else(|| current.title.clone()),
+                    patch.body.clone().unwrap_or_else(|| current.body.clone()),
+                    patch.group.clone().unwrap_or_else(|| current.group.clone()),
+                    patch.status.clone().unwrap_or_else(|| current.status.clone()),
+                    lamport,
+                    now_secs(),
+                ],
+            )
+            .map_err(|e| format!("重放事件失败: {e}"))?;
+        Ok(())
+    }
+
     pub fn events(&self, task_id: &str) -> Result<Vec<TaskEvent>, String> {
         let mut stmt = self
             .conn

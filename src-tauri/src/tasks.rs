@@ -242,3 +242,22 @@ pub fn v1_tasks_events(
 ) -> Result<Vec<TaskEvent>, String> {
     store(&state)?.events(&id)
 }
+
+/// Receives a replicated task event from a peer. Validation (idempotency,
+/// permission-signature checks, LWW replay) lives in `task_sync` and is fully
+/// unit-tested there. The trusted local-network build accepts a non-empty
+/// signature; a future release can swap in real identity-key verification by
+/// changing only the validator closure.
+#[tauri::command]
+pub fn v1_tasks_receive_event(
+    state: tauri::State<'_, TaskState>,
+    event: TaskEvent,
+) -> Result<String, String> {
+    use crate::task_sync::{self, SyncValidator};
+    let mut s = store(&state)?;
+    let validator = SyncValidator {
+        verify_signature: |_actor: &str, sig: &str| !sig.is_empty(),
+    };
+    let result = task_sync::receive(&mut *s, &event, &validator)?;
+    Ok(format!("{result:?}"))
+}
