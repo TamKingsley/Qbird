@@ -364,3 +364,59 @@ pub fn v1_tasks_comment_delete(
 ) -> Result<(), String> {
     store(&state)?.delete_comment(&id, &actor)
 }
+
+// ---- Subtasks (FR11) ------------------------------------------------------
+
+#[tauri::command]
+pub fn v1_tasks_subtask_add(
+    state: tauri::State<'_, TaskState>,
+    task_id: String,
+    title: String,
+    assignee: String,
+    actor: String,
+) -> Result<crate::task_store::TaskSubtask, String> {
+    let mut s = store(&state)?;
+    let sub = s.add_subtask(&crate::task_store::NewSubtask {
+        parent_task_id: task_id.clone(), title, assignee_fingerprint: assignee,
+    })?;
+    let _ = s.append_event(&NewEvent {
+        task_id, actor_fingerprint: actor, op: "subtask_add".into(),
+        payload: sub.id.clone(), reason: None, before: None, after: None, signature: None,
+    });
+    Ok(sub)
+}
+
+#[tauri::command]
+pub fn v1_tasks_subtasks(
+    state: tauri::State<'_, TaskState>,
+    task_id: String,
+    fingerprint: String,
+) -> Result<Vec<crate::task_store::TaskSubtask>, String> {
+    store(&state)?.subtasks_for(&task_id, &fingerprint)
+}
+
+#[tauri::command]
+pub fn v1_tasks_subtask_toggle(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    task_id: String,
+    done: bool,
+    actor: String,
+) -> Result<crate::task_store::TaskSubtask, String> {
+    let mut s = store(&state)?;
+    let sub = s.set_subtask_done(&id, done)?;
+    let _ = s.append_event(&NewEvent {
+        task_id, actor_fingerprint: actor,
+        op: if done { "subtask_done" } else { "subtask_reopen" }.into(),
+        payload: id, reason: None, before: None, after: None, signature: None,
+    });
+    Ok(sub)
+}
+
+#[tauri::command]
+pub fn v1_tasks_subtask_progress(
+    state: tauri::State<'_, TaskState>,
+    task_id: String,
+) -> Result<(i64, i64), String> {
+    store(&state)?.subtask_progress(&task_id)
+}

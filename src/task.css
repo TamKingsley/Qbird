@@ -371,3 +371,37 @@
   padding: 5px 8px;
   margin-bottom: 7px;
 }
+
+/* Subtasks (FR11) */
+.task-subtasks {
+  margin-top: 24px;
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.task-subtask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.task-subtask {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--surface-warm);
+  cursor: pointer;
+  font-size: 13px;
+}
+.task-subtask.done .task-subtask-title {
+  text-decoration: line-through;
+  color: var(--text-3);
+}
+.task-subtask-title {
+  flex: 1;
+}
+.task-subtask-assignee {
+  font-size: 11px;
+  color: var(--text-3);
+}

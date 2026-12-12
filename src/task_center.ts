@@ -50,6 +50,17 @@ let membersCache = new Map<string, Member[]>();
 let pendingChange: { id: string; to: string; op: string } | null = null;
 let commentsCache: Comment[] = [];
 let replyToId: string | null = null;
+type Subtask = {
+  id: string;
+  parentTaskId: string;
+  title: string;
+  assigneeFingerprint: string;
+  done: boolean;
+  doneAt: number | null;
+  sortOrder: number;
+};
+let subtasksCache: Subtask[] = [];
+let progress: [number, number] = [0, 0];
 
 function esc(value: string): string {
   return value.replace(
@@ -173,6 +184,15 @@ function renderDetail(task: Task): string {
         <div class="task-members" id="memberList"></div>
       </aside>
     </div>
+    ${
+      progress[1] > 0 || role === "initiator" || role === "manager"
+        ? `<section class="task-subtasks">
+      <h3 class="task-section-title">${esc(t("task.subtasks"))} <span class="task-pill">${esc(t("task.subtask.progress"))} ${progress[0]}/${progress[1]}</span></h3>
+      <div id="subtaskList" class="task-subtask-list"></div>
+      ${locked ? "" : `<button class="task-btn ghost" data-act="subtask-add">${esc(t("task.subtask.add"))}</button>`}
+    </section>`
+        : ""
+    }
     <section class="task-comments">
       <h3 class="task-section-title">${esc(t("task.comments"))}</h3>
       <div id="commentList" class="task-comment-list"></div>
@@ -216,10 +236,60 @@ function wire(): void {
   app
     .querySelector<HTMLElement>('[data-act="comment-send"]')
     ?.addEventListener("click", sendComment);
+  app.querySelector<HTMLElement>('[data-act="subtask-add"]')?.addEventListener("click", addSubtask);
   if (selectedId) {
     void loadMembers(selectedId);
     void loadComments(selectedId);
+    void loadSubtasks(selectedId);
   }
+}
+
+async function loadSubtasks(taskId: string): Promise<void> {
+  if (!isTauri()) return;
+  [subtasksCache, progress] = await Promise.all([
+    invoke<Subtask[]>("v1_tasks_subtasks", { taskId, fingerprint: myFingerprint || "local" }),
+    invoke<[number, number]>("v1_tasks_subtask_progress", { taskId }),
+  ]);
+  renderSubtasks();
+}
+
+function renderSubtasks(): void {
+  const box = document.getElementById("subtaskList");
+  if (!box) return;
+  box.innerHTML = subtasksCache
+    .map(
+      (s) => `<label class="task-subtask ${s.done ? "done" : ""}">
+      <input type="checkbox" data-subtoggle="${esc(s.id)}" ${s.done ? "checked" : ""} />
+      <span class="task-subtask-title">${esc(s.title)}</span>
+      <span class="task-subtask-assignee">${esc(s.assigneeFingerprint.slice(0, 8))}</span>
+    </label>`,
+    )
+    .join("");
+  box.querySelectorAll<HTMLInputElement>("[data-subtoggle]").forEach((el) => {
+    el.addEventListener("change", async () => {
+      if (!selectedId) return;
+      await invoke("v1_tasks_subtask_toggle", {
+        id: el.dataset.subtoggle,
+        taskId: selectedId,
+        done: el.checked,
+        actor: myFingerprint || "local",
+      });
+      await loadSubtasks(selectedId);
+    });
+  });
+}
+
+async function addSubtask(): Promise<void> {
+  if (!selectedId) return;
+  const title = window.prompt(t("task.subtask.add"));
+  if (!title?.trim()) return;
+  await invoke("v1_tasks_subtask_add", {
+    taskId: selectedId,
+    title: title.trim(),
+    assignee: myFingerprint || "local",
+    actor: myFingerprint || "local",
+  });
+  await loadSubtasks(selectedId);
 }
 
 async function loadComments(taskId: string): Promise<void> {

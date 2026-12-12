@@ -206,6 +206,27 @@ pub struct NewComment {
     pub source_refs: Vec<SourceRef>,
 }
 
+/// A one-layer subtask (parent -> subtask, no nesting). Only a done checkbox,
+/// not the full four-stage state machine, to keep the P2P payload light.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSubtask {
+    pub id: String,
+    pub parent_task_id: String,
+    pub title: String,
+    pub assignee_fingerprint: String,
+    pub done: bool,
+    pub done_at: Option<i64>,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewSubtask {
+    pub parent_task_id: String,
+    pub title: String,
+    pub assignee_fingerprint: String,
+}
+
 pub struct TaskStore {
     conn: Connection,
     data_dir: PathBuf,
@@ -971,6 +992,122 @@ impl TaskStore {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+
+    // ---- Subtasks (FR11) -------------------------------------------------
+
+    pub fn add_subtask(&mut self, input: &NewSubtask) -> Result<TaskSubtask, String> {
+        if input.title.trim().is_empty() {
+            return Err("子任务标题不能为空".to_owned());
+        }
+        let id = new_id();
+        let order: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM task_subtasks WHERE parent_task_id=?1",
+                params![input.parent_task_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        self.conn
+            .execute(
+                "INSERT INTO task_subtasks (id, parent_task_id, title, assignee_fingerprint, sort_order)
+                 VALUES (?1,?2,?3,?4,?5)",
+                params![id, input.parent_task_id, input.title.trim(), input.assignee_fingerprint, order],
+            )
+            .map_err(|e| format!("添加子任务失败: {e}"))?;
+        self.get_subtask(&id)?
+            .ok_or_else(|| "子任务写入后读取失败".to_owned())
+    }
+
+    fn get_subtask(&self, id: &str) -> Result<Option<TaskSubtask>, String> {
+        self.conn
+            .query_row(
+                "SELECT id, parent_task_id, title, assignee_fingerprint, done, done_at, sort_order
+                 FROM task_subtasks WHERE id=?1",
+                params![id],
+                |row| {
+                    Ok(TaskSubtask {
+                        id: row.get(0)?,
+                        parent_task_id: row.get(1)?,
+                        title: row.get(2)?,
+                        assignee_fingerprint: row.get(3)?,
+                        done: row.get::<_, i64>(4)? != 0,
+                        done_at: row.get(5)?,
+                        sort_order: row.get(6)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Subtasks visible to a fingerprint: all for leaders, only assigned ones
+    /// for executors (per-assignee isolation from FR11).
+    pub fn subtasks_for(&self, parent_task_id: &str, fingerprint: &str) -> Result<Vec<TaskSubtask>, String> {
+        let role = self.role_of(parent_task_id, fingerprint)?;
+        let is_leader = matches!(role.as_deref(), Some("initiator") | Some("manager"));
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, parent_task_id, title, assignee_fingerprint, done, done_at, sort_order
+                 FROM task_subtasks WHERE parent_task_id=?1 ORDER BY sort_order ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![parent_task_id], |row| {
+                Ok(TaskSubtask {
+                    id: row.get(0)?,
+                    parent_task_id: row.get(1)?,
+                    title: row.get(2)?,
+                    assignee_fingerprint: row.get(3)?,
+                    done: row.get::<_, i64>(4)? != 0,
+                    done_at: row.get(5)?,
+                    sort_order: row.get(6)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut result = Vec::new();
+        for row in rows {
+            let sub = row.map_err(|e| e.to_string())?;
+            if is_leader || sub.assignee_fingerprint == fingerprint {
+                result.push(sub);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Toggles a subtask's done state. Returns the new state.
+    pub fn set_subtask_done(&mut self, id: &str, done: bool) -> Result<TaskSubtask, String> {
+        let done_at = if done { Some(now_secs()) } else { None };
+        self.conn
+            .execute(
+                "UPDATE task_subtasks SET done=?2, done_at=?3 WHERE id=?1",
+                params![id, if done { 1 } else { 0 }, done_at],
+            )
+            .map_err(|e| e.to_string())?;
+        self.get_subtask(id)?.ok_or_else(|| "子任务不存在".to_owned())
+    }
+
+    pub fn remove_subtask(&mut self, id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM task_subtasks WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Aggregate progress (done, total) across all subtasks — visible to every
+    /// member even though individual subtasks are isolated.
+    pub fn subtask_progress(&self, parent_task_id: &str) -> Result<(i64, i64), String> {
+        let (done, total): (i64, i64) = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(SUM(done),0), COUNT(*) FROM task_subtasks WHERE parent_task_id=?1",
+                params![parent_task_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok((done, total))
+    }
 }
 
 #[cfg(test)]
@@ -1255,6 +1392,37 @@ mod tests {
         assert!(store.delete_comment(&own.id, "fp-mgr").is_ok());
         // Initiator can delete anyone's.
         assert!(store.delete_comment(&comment.id, "fp-init").is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subtask_isolation_and_progress() {
+        let dir = temp_dir("subtasks");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store.create(&NewTask {
+            title: "分三项".into(), owner_fingerprint: "fp-init".into(), ..Default::default()
+        }).unwrap();
+        store.add_member(&task.id, "fp-a", TaskRole::Executor).unwrap();
+        store.add_member(&task.id, "fp-b", TaskRole::Executor).unwrap();
+        let s1 = store.add_subtask(&NewSubtask {
+            parent_task_id: task.id.clone(), title: "甲的活".into(), assignee_fingerprint: "fp-a".into(),
+        }).unwrap();
+        let s2 = store.add_subtask(&NewSubtask {
+            parent_task_id: task.id.clone(), title: "乙的活".into(), assignee_fingerprint: "fp-b".into(),
+        }).unwrap();
+        store.add_subtask(&NewSubtask {
+            parent_task_id: task.id.clone(), title: "丙的活".into(), assignee_fingerprint: "fp-c".into(),
+        }).unwrap();
+        // Executor sees only their own subtask.
+        assert_eq!(store.subtasks_for(&task.id, "fp-a").unwrap().len(), 1);
+        assert_eq!(store.subtasks_for(&task.id, "fp-a").unwrap()[0].title, "甲的活");
+        // Leader sees all three.
+        assert_eq!(store.subtasks_for(&task.id, "fp-init").unwrap().len(), 3);
+        // Complete one: progress 1/3, visible to everyone via aggregate.
+        store.set_subtask_done(&s1.id, true).unwrap();
+        assert_eq!(store.subtask_progress(&task.id).unwrap(), (1, 3));
+        assert!(store.get_subtask(&s1.id).unwrap().unwrap().done);
+        assert!(!store.get_subtask(&s2.id).unwrap().unwrap().done);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -711,6 +711,9 @@ const dict: Record<string, Entry> = {
   'task.comment.reply': { zh: '回复', tw: '回覆', en: 'Reply' },
   'task.comment.scope.task': { zh: '全员可见', tw: '全員可見', en: 'Visible to all' },
   'task.comment.empty': { zh: '还没有评论', tw: '還沒有評論', en: 'No comments yet' },
+  'task.subtasks': { zh: '子任务', tw: '子任務', en: 'Subtasks' },
+  'task.subtask.add': { zh: '＋ 添加子任务', tw: '＋ 新增子任務', en: '+ Add subtask' },
+  'task.subtask.progress': { zh: '进度', tw: '進度', en: 'Progress' },
   // sticker picker: sending, per-sticker actions and group management
   '发送此表情': { zh: '发送此表情', tw: '傳送此表情', en: 'Send this sticker' },
   '移动到分组…': { zh: '移动到分组…', tw: '移動到分組…', en: 'Move to group…' },
