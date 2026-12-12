@@ -1,0 +1,848 @@
+//! Standalone storage for the experimental collaborative task feature.
+//!
+//! Deliberately isolated from both the chat `Store` and `notes.db`: its own
+//! `tasks.db`, no shared migrations. Dropping this module, `tasks.rs`, the
+//! frontend entry points and the two thin seams in the main app removes the
+//! whole feature without touching chat history or notes. Crash safety comes
+//! from WAL + `synchronous=FULL` writes.
+//!
+//! All six tables are created up front (idempotently) so later features only
+//! add query methods and never re-run a destructive migration.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Bump whenever the schema changes. Kept in `meta` as `schema_version`.
+pub const SCHEMA_VERSION: i64 = 1;
+
+pub fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn new_id() -> String {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bytes = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .expect("system random source is available");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A reference to a chat message, embedded in task/comment bodies.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRef {
+    pub message_id: String,
+    pub sender: String,
+    pub ts: i64,
+    pub preview: String,
+}
+
+/// Role codes are stable storage values; display names live in i18n.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskRole {
+    Initiator,
+    Manager,
+    Executor,
+}
+
+impl TaskRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskRole::Initiator => "initiator",
+            TaskRole::Manager => "manager",
+            TaskRole::Executor => "executor",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "initiator" => Some(TaskRole::Initiator),
+            "manager" => Some(TaskRole::Manager),
+            "executor" => Some(TaskRole::Executor),
+            _ => None,
+        }
+    }
+
+    /// Higher index means more permission. A user holding several roles is
+    /// stored once with the highest one (roles are additive, max wins).
+    pub fn rank(self) -> u8 {
+        match self {
+            TaskRole::Executor => 1,
+            TaskRole::Manager => 2,
+            TaskRole::Initiator => 3,
+        }
+    }
+}
+
+/// A before-due relative reminder. `offset_sec` is negative before due time.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DueReminder {
+    pub offset_sec: i64,
+    pub remind_to: Vec<String>,
+    pub channel: String,
+}
+
+/// The task entity. `scope` of comments is stored on the comment, not here.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    /// Stage column id: todo | in_progress | review | done | terminated.
+    pub group: String,
+    pub owner_fingerprint: String,
+    pub status: String,
+    pub due_at: Option<i64>,
+    pub due_reminders: Vec<DueReminder>,
+    pub remind_at: Option<i64>,
+    pub source_refs: Vec<SourceRef>,
+    /// Lamport stamp of the last write to this entity.
+    pub lamport: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewTask {
+    pub title: String,
+    pub body: Option<String>,
+    pub group: Option<String>,
+    pub owner_fingerprint: String,
+    pub due_at: Option<i64>,
+    pub due_reminders: Vec<DueReminder>,
+    pub remind_at: Option<i64>,
+    pub source_refs: Vec<SourceRef>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TaskPatch {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub group: Option<String>,
+    pub status: Option<String>,
+    pub due_at: Option<i64>,
+    pub clear_due_at: bool,
+    pub due_reminders: Option<Vec<DueReminder>>,
+    pub remind_at: Option<i64>,
+    pub clear_remind_at: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskMember {
+    pub task_id: String,
+    pub fingerprint: String,
+    pub role: String,
+}
+
+/// An append-only sync/audit event. `signature` is required for permission
+/// changes (member add/remove, ownership transfer); empty for plain fields.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskEvent {
+    pub id: String,
+    pub task_id: String,
+    pub lamport: i64,
+    pub actor_fingerprint: String,
+    pub op: String,
+    pub payload: String,
+    pub reason: String,
+    pub before: String,
+    pub after: String,
+    pub signature: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewEvent {
+    pub task_id: String,
+    pub actor_fingerprint: String,
+    pub op: String,
+    pub payload: String,
+    pub reason: Option<String>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub signature: Option<String>,
+}
+
+pub struct TaskStore {
+    conn: Connection,
+    data_dir: PathBuf,
+}
+
+impl TaskStore {
+    /// Opens the task store, quarantining a corrupt tasks.db and rebuilding so
+    /// a bad file disables only this feature, never the chat app.
+    pub fn open_or_isolate(data_dir: &Path) -> Result<Self, String> {
+        let db = data_dir.join("tasks.db");
+        match Self::open(data_dir) {
+            Ok(store) => {
+                if store.quick_check().unwrap_or(false) {
+                    Ok(store)
+                } else {
+                    drop(store);
+                    let backup = data_dir.join(format!(
+                        "tasks.corrupt-{}.db",
+                        now_secs()
+                    ));
+                    let _ = fs::rename(&db, &backup);
+                    let store = Self::open(data_dir)?;
+                    crate::log_error!("tasks.db 未通过完整性检查，已隔离并重建: {}", db.display());
+                    Ok(store)
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn open(data_dir: &Path) -> Result<Self, String> {
+        fs::create_dir_all(data_dir).map_err(|_| "无法创建数据目录".to_owned())?;
+        let conn =
+            Connection::open(data_dir.join("tasks.db")).map_err(|e| format!("任务数据库打开失败: {e}"))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=FULL;
+             PRAGMA busy_timeout=5000;
+             PRAGMA foreign_keys=ON;",
+        )
+        .map_err(|e| format!("任务数据库配置失败: {e}"))?;
+        let mut store = Self {
+            conn,
+            data_dir: data_dir.to_path_buf(),
+        };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    fn quick_check(&self) -> Result<bool, String> {
+        let result: String = self
+            .conn
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        Ok(result == "ok")
+    }
+
+    fn migrate(&mut self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',
+                    grp TEXT NOT NULL DEFAULT 'todo',
+                    owner_fingerprint TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    due_at INTEGER,
+                    due_reminders TEXT NOT NULL DEFAULT '[]',
+                    remind_at INTEGER,
+                    source_refs TEXT NOT NULL DEFAULT '[]',
+                    lamport INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner_fingerprint);
+                CREATE TABLE IF NOT EXISTS task_members (
+                    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    fingerprint TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    PRIMARY KEY (task_id, fingerprint)
+                );
+                CREATE INDEX IF NOT EXISTS idx_members_fp ON task_members(fingerprint);
+                CREATE TABLE IF NOT EXISTS task_comments (
+                    id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    author_fingerprint TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'task',
+                    parent_id TEXT,
+                    reply_sender TEXT,
+                    reply_preview TEXT,
+                    source_refs TEXT NOT NULL DEFAULT '[]',
+                    edited_at INTEGER,
+                    lamport INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_comments_task ON task_comments(task_id, scope);
+                CREATE TABLE IF NOT EXISTS task_subtasks (
+                    id TEXT PRIMARY KEY,
+                    parent_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    assignee_fingerprint TEXT NOT NULL,
+                    done INTEGER NOT NULL DEFAULT 0,
+                    done_at INTEGER,
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_subtasks_parent ON task_subtasks(parent_task_id);
+                CREATE TABLE IF NOT EXISTS task_events (
+                    id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    lamport INTEGER NOT NULL,
+                    actor_fingerprint TEXT NOT NULL,
+                    op TEXT NOT NULL,
+                    payload TEXT NOT NULL DEFAULT '',
+                    reason TEXT NOT NULL DEFAULT '',
+                    before_value TEXT NOT NULL DEFAULT '',
+                    after_value TEXT NOT NULL DEFAULT '',
+                    signature TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_events_task ON task_events(task_id, lamport);
+                CREATE TABLE IF NOT EXISTS task_links (
+                    id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    related_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    kind TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    UNIQUE (task_id, related_task_id)
+                );
+                CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+            )
+            .map_err(|e| format!("任务建表失败: {e}"))?;
+        // Idempotent version bump: later code may add columns guarded by
+        // PRAGMA table_info; this stores the current schema level only.
+        self.conn
+            .execute(
+                "INSERT INTO meta(key, value) VALUES('schema_version', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![SCHEMA_VERSION.to_string()],
+            )
+            .map_err(|e| format!("任务版本记录失败: {e}"))?;
+        Ok(())
+    }
+
+    /// Monotonic Lamport clock shared by all entities in this store.
+    fn next_lamport(&self) -> Result<i64, String> {
+        let current: Option<i64> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'lamport'", [], |row| {
+                let raw: String = row.get(0)?;
+                Ok(raw.parse().ok())
+            })
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten();
+        let next = current.unwrap_or(0) + 1;
+        self.conn
+            .execute(
+                "INSERT INTO meta(key, value) VALUES('lamport', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![next.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(next)
+    }
+
+    fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
+        let due_reminders: String = row.get(7)?;
+        let source_refs: String = row.get(9)?;
+        Ok(Task {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            body: row.get(2)?,
+            group: row.get(3)?,
+            owner_fingerprint: row.get(4)?,
+            status: row.get(5)?,
+            due_at: row.get(6)?,
+            due_reminders: serde_json::from_str(&due_reminders).unwrap_or_default(),
+            remind_at: row.get(8)?,
+            source_refs: serde_json::from_str(&source_refs).unwrap_or_default(),
+            lamport: row.get(10)?,
+            created_at: row.get(11)?,
+            updated_at: row.get(12)?,
+        })
+    }
+
+    const TASK_COLS: &'static str =
+        "id, title, body, grp, owner_fingerprint, status, due_at, due_reminders,
+         remind_at, source_refs, lamport, created_at, updated_at";
+
+    pub fn create(&mut self, input: &NewTask) -> Result<Task, String> {
+        if input.title.trim().is_empty() {
+            return Err("任务标题不能为空".to_owned());
+        }
+        let id = new_id();
+        let now = now_secs();
+        let lamport = self.next_lamport()?;
+        let due_reminders = serde_json::to_string(&input.due_reminders).map_err(|e| e.to_string())?;
+        let source_refs = serde_json::to_string(&input.source_refs).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO tasks (id, title, body, grp, owner_fingerprint, status,
+                    due_at, due_reminders, remind_at, source_refs, lamport, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                params![
+                    id,
+                    input.title.trim(),
+                    input.body.clone().unwrap_or_default(),
+                    input.group.clone().unwrap_or_else(|| "todo".to_owned()),
+                    input.owner_fingerprint,
+                    input.due_at,
+                    due_reminders,
+                    input.remind_at,
+                    source_refs,
+                    lamport,
+                    now,
+                ],
+            )
+            .map_err(|e| format!("创建任务失败: {e}"))?;
+        // The creator is always the initiator (highest role).
+        self.set_member_raw(&id, &input.owner_fingerprint, TaskRole::Initiator)?;
+        self.get(&id)?.ok_or_else(|| "任务创建后读取失败".to_owned())
+    }
+
+    pub fn get(&self, id: &str) -> Result<Option<Task>, String> {
+        self.conn
+            .query_row(
+                &format!("SELECT {} FROM tasks WHERE id = ?1", Self::TASK_COLS),
+                params![id],
+                Self::row_to_task,
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn list(&self) -> Result<Vec<Task>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {} FROM tasks ORDER BY updated_at DESC",
+                Self::TASK_COLS
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], Self::row_to_task)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Tasks visible to a fingerprint: those where the person is a member.
+    pub fn list_for(&self, fingerprint: &str) -> Result<Vec<Task>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT t.{} FROM tasks t
+                 JOIN task_members m ON m.task_id = t.id
+                 WHERE m.fingerprint = ?1
+                 ORDER BY t.updated_at DESC",
+                Self::TASK_COLS
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![fingerprint], |row| {
+                // Prefixed columns need positional access with the same order.
+                Self::row_to_task(row)
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn update(&mut self, id: &str, patch: &TaskPatch) -> Result<Task, String> {
+        let current = self.get(id)?.ok_or_else(|| "任务不存在".to_owned())?;
+        let lamport = self.next_lamport()?;
+        let title = patch.title.as_ref().map(|s| s.trim()).unwrap_or(&current.title);
+        if title.is_empty() {
+            return Err("任务标题不能为空".to_owned());
+        }
+        let due_at = if patch.clear_due_at {
+            None
+        } else {
+            patch.due_at.or(current.due_at)
+        };
+        let remind_at = if patch.clear_remind_at {
+            None
+        } else {
+            patch.remind_at.or(current.remind_at)
+        };
+        let due_reminders = patch
+            .due_reminders
+            .clone()
+            .unwrap_or_else(|| current.due_reminders.clone());
+        let due_reminders = serde_json::to_string(&due_reminders).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE tasks SET title=?2, body=?3, grp=?4, status=?5, due_at=?6,
+                    due_reminders=?7, remind_at=?8, lamport=?9, updated_at=?10
+                 WHERE id=?1",
+                params![
+                    id,
+                    title,
+                    patch.body.clone().unwrap_or_else(|| current.body.clone()),
+                    patch.group.clone().unwrap_or_else(|| current.group.clone()),
+                    patch.status.clone().unwrap_or_else(|| current.status.clone()),
+                    due_at,
+                    due_reminders,
+                    remind_at,
+                    lamport,
+                    now_secs(),
+                ],
+            )
+            .map_err(|e| format!("更新任务失败: {e}"))?;
+        self.get(id)?.ok_or_else(|| "任务更新后读取失败".to_owned())
+    }
+
+    pub fn delete(&mut self, id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM tasks WHERE id = ?1", params![id])
+            .map_err(|e| format!("删除任务失败: {e}"))?;
+        Ok(())
+    }
+
+    fn set_member_raw(
+        &mut self,
+        task_id: &str,
+        fingerprint: &str,
+        role: TaskRole,
+    ) -> Result<(), String> {
+        let existing = self.role_of(task_id, fingerprint)?;
+        let final_role = match existing {
+            Some(r) if TaskRole::parse(&r).map(|p| p.rank()).unwrap_or(0) > role.rank() => r,
+            _ => role.as_str().to_owned(),
+        };
+        self.conn
+            .execute(
+                "INSERT INTO task_members(task_id, fingerprint, role) VALUES(?1, ?2, ?3)
+                 ON CONFLICT(task_id, fingerprint) DO UPDATE SET role = excluded.role",
+                params![task_id, fingerprint, final_role],
+            )
+            .map_err(|e| format!("设置成员失败: {e}"))?;
+        Ok(())
+    }
+
+    /// Adds a member but never downgrades an existing higher role (roles are
+    /// additive, max wins). Returns the effective role.
+    pub fn add_member(
+        &mut self,
+        task_id: &str,
+        fingerprint: &str,
+        role: TaskRole,
+    ) -> Result<String, String> {
+        self.set_member_raw(task_id, fingerprint, role)?;
+        Ok(self
+            .role_of(task_id, fingerprint)?
+            .unwrap_or_else(|| role.as_str().to_owned()))
+    }
+
+    pub fn remove_member(&mut self, task_id: &str, fingerprint: &str) -> Result<(), String> {
+        // The initiator cannot be removed: ownership must be transferred first.
+        if self.role_of(task_id, fingerprint)?.as_deref() == Some("initiator") {
+            return Err("发起人不能被移除，请先转移归属".to_owned());
+        }
+        self.conn
+            .execute(
+                "DELETE FROM task_members WHERE task_id=?1 AND fingerprint=?2",
+                params![task_id, fingerprint],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn role_of(&self, task_id: &str, fingerprint: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT role FROM task_members WHERE task_id=?1 AND fingerprint=?2",
+                params![task_id, fingerprint],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn members(&self, task_id: &str) -> Result<Vec<TaskMember>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT task_id, fingerprint, role FROM task_members WHERE task_id=?1 ORDER BY role, fingerprint")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![task_id], |row| {
+                Ok(TaskMember {
+                    task_id: row.get(0)?,
+                    fingerprint: row.get(1)?,
+                    role: row.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn append_event(&mut self, input: &NewEvent) -> Result<TaskEvent, String> {
+        let id = new_id();
+        let lamport = self.next_lamport()?;
+        let now = now_secs();
+        self.conn
+            .execute(
+                "INSERT INTO task_events (id, task_id, lamport, actor_fingerprint, op,
+                    payload, reason, before_value, after_value, signature, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id,
+                    input.task_id,
+                    lamport,
+                    input.actor_fingerprint,
+                    input.op,
+                    input.payload,
+                    input.reason.clone().unwrap_or_default(),
+                    input.before.clone().unwrap_or_default(),
+                    input.after.clone().unwrap_or_default(),
+                    input.signature.clone().unwrap_or_default(),
+                    now,
+                ],
+            )
+            .map_err(|e| format!("写入事件失败: {e}"))?;
+        Ok(TaskEvent {
+            id,
+            task_id: input.task_id.clone(),
+            lamport,
+            actor_fingerprint: input.actor_fingerprint.clone(),
+            op: input.op.clone(),
+            payload: input.payload.clone(),
+            reason: input.reason.clone().unwrap_or_default(),
+            before: input.before.clone().unwrap_or_default(),
+            after: input.after.clone().unwrap_or_default(),
+            signature: input.signature.clone().unwrap_or_default(),
+            created_at: now,
+        })
+    }
+
+    pub fn events(&self, task_id: &str) -> Result<Vec<TaskEvent>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, task_id, lamport, actor_fingerprint, op, payload, reason,
+                    before_value, after_value, signature, created_at
+                 FROM task_events WHERE task_id=?1 ORDER BY lamport ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![task_id], |row| {
+                Ok(TaskEvent {
+                    id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    lamport: row.get(2)?,
+                    actor_fingerprint: row.get(3)?,
+                    op: row.get(4)?,
+                    payload: row.get(5)?,
+                    reason: row.get(6)?,
+                    before: row.get(7)?,
+                    after: row.get(8)?,
+                    signature: row.get(9)?,
+                    created_at: row.get(10)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "qbird-tasks-test-{tag}-{}-{}",
+            std::process::id(),
+            now_secs()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn create_get_update_delete_roundtrip() {
+        let dir = temp_dir("crud");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store
+            .create(&NewTask {
+                title: "  完成登录页原型  ".into(),
+                body: Some("评审通过后开发".into()),
+                owner_fingerprint: "fp-initiator".into(),
+                due_at: Some(1_800_000_000),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(task.title, "完成登录页原型");
+        assert_eq!(task.group, "todo");
+        assert_eq!(task.due_at, Some(1_800_000_000));
+        assert!(task.lamport > 0);
+        // Creator is the initiator.
+        assert_eq!(
+            store.role_of(&task.id, "fp-initiator").unwrap().as_deref(),
+            Some("initiator")
+        );
+
+        let updated = store
+            .update(
+                &task.id,
+                &TaskPatch {
+                    group: Some("in_progress".into()),
+                    status: Some("active".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.group, "in_progress");
+        assert!(updated.lamport > task.lamport);
+
+        store.delete(&task.id).unwrap();
+        assert!(store.get(&task.id).unwrap().is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn roles_are_additive_and_max_wins() {
+        let dir = temp_dir("roles");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store
+            .create(&NewTask {
+                title: "分派任务".into(),
+                owner_fingerprint: "fp-a".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        // Add as executor, then promote to manager: max role wins.
+        assert_eq!(
+            store.add_member(&task.id, "fp-b", TaskRole::Executor).unwrap(),
+            "executor"
+        );
+        assert_eq!(
+            store.add_member(&task.id, "fp-b", TaskRole::Manager).unwrap(),
+            "manager"
+        );
+        // Trying to downgrade back to executor must not lower the role.
+        assert_eq!(
+            store.add_member(&task.id, "fp-b", TaskRole::Executor).unwrap(),
+            "manager"
+        );
+        assert_eq!(store.members(&task.id).unwrap().len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn initiator_cannot_be_removed() {
+        let dir = temp_dir("remove-owner");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store
+            .create(&NewTask {
+                title: "归属保护".into(),
+                owner_fingerprint: "fp-a".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(store.remove_member(&task.id, "fp-a").is_err());
+        store
+            .add_member(&task.id, "fp-b", TaskRole::Executor)
+            .unwrap();
+        assert!(store.remove_member(&task.id, "fp-b").is_ok());
+        assert!(store.role_of(&task.id, "fp-b").unwrap().is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_for_filters_by_membership() {
+        let dir = temp_dir("visibility");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let t1 = store
+            .create(&NewTask {
+                title: "甲的任务".into(),
+                owner_fingerprint: "fp-a".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .create(&NewTask {
+                title: "乙的任务".into(),
+                owner_fingerprint: "fp-b".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .add_member(&t1.id, "fp-c", TaskRole::Executor)
+            .unwrap();
+        let a_tasks = store.list_for("fp-a").unwrap();
+        assert_eq!(a_tasks.len(), 1);
+        assert_eq!(a_tasks[0].title, "甲的任务");
+        let c_tasks = store.list_for("fp-c").unwrap();
+        assert_eq!(c_tasks.len(), 1);
+        let d_tasks = store.list_for("fp-d").unwrap();
+        assert!(d_tasks.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn events_are_append_only_and_monotonic() {
+        let dir = temp_dir("events");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store
+            .create(&NewTask {
+                title: "留痕".into(),
+                owner_fingerprint: "fp-a".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let e1 = store
+            .append_event(&NewEvent {
+                task_id: task.id.clone(),
+                actor_fingerprint: "fp-a".into(),
+                op: "advance".into(),
+                payload: "{}".into(),
+                reason: Some("评审通过".into()),
+                before: Some("todo".into()),
+                after: Some("in_progress".into()),
+                signature: None,
+            })
+            .unwrap();
+        let e2 = store
+            .append_event(&NewEvent {
+                task_id: task.id.clone(),
+                actor_fingerprint: "fp-a".into(),
+                op: "member_add".into(),
+                payload: "{}".into(),
+                reason: None,
+                before: None,
+                after: None,
+                signature: Some("signed-by-initiator".into()),
+            })
+            .unwrap();
+        assert!(e2.lamport > e1.lamport);
+        let events = store.events(&task.id).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].op, "advance");
+        assert_eq!(events[0].reason, "评审通过");
+        assert_eq!(events[1].signature, "signed-by-initiator");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_version_is_persisted_and_reopen_is_safe() {
+        let dir = temp_dir("reopen");
+        {
+            let store = TaskStore::open(&dir).unwrap();
+            let version: String = store
+                .conn
+                .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION.to_string());
+        }
+        // Reopen must not fail on CREATE TABLE IF NOT EXISTS.
+        let store = TaskStore::open(&dir).unwrap();
+        assert!(store.list().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

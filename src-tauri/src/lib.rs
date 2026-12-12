@@ -4,7 +4,9 @@ pub mod avatar;
 pub mod base64;
 pub mod network_info;
 pub mod note_store;
+pub mod task_store;
 mod notes;
+mod tasks;
 mod notes_reminder;
 pub mod notice;
 mod titlebar;
@@ -309,6 +311,20 @@ pub fn run() {
                 }
             }
 
+            // Tasks are experimental and isolated like notes: a broken tasks.db
+            // disables only this feature instead of taking the chat app down.
+            match task_store::TaskStore::open_or_isolate(&dir) {
+                Ok(store) => {
+                    app.manage(tasks::TaskState(Some(std::sync::Arc::new(
+                        std::sync::Mutex::new(store),
+                    ))));
+                }
+                Err(error) => {
+                    crate::log_error!("任务存储不可用: {error}");
+                    app.manage(tasks::TaskState(None));
+                }
+            }
+
             // Create the main window only after AppState is managed: the config-created
             // windows used to race with the frontend's first invoke (state() before
             // manage() panics), which is the release-build flash crash on slower disks.
@@ -398,6 +414,17 @@ pub fn run() {
             notes::v1_notes_close_sticky,
             notes::v1_notes_save_geometry,
             notes::v1_notes_goto_message,
+            tasks::v1_tasks_list,
+            tasks::v1_tasks_mine,
+            tasks::v1_tasks_get,
+            tasks::v1_tasks_create,
+            tasks::v1_tasks_update,
+            tasks::v1_tasks_delete,
+            tasks::v1_tasks_members,
+            tasks::v1_tasks_role,
+            tasks::v1_tasks_add_member,
+            tasks::v1_tasks_remove_member,
+            tasks::v1_tasks_events,
             app_state::v1_scan_blacklist,
             app_state::v1_set_scan_blacklist,
             app_state::v1_scan_range,

@@ -1,0 +1,244 @@
+//! Tauri command layer for the experimental collaborative task feature.
+//!
+//! Mirrors `notes.rs`: talks only to `task_store::TaskStore`, never to the chat
+//! `Store` or `notes.db`. A corrupt tasks.db disables only this feature.
+
+use crate::task_store::{
+    NewEvent, NewTask, Task, TaskEvent, TaskMember, TaskRole, TaskStore,
+};
+use serde::Deserialize;
+use std::sync::{Arc, Mutex};
+
+/// Managed state. `None` means tasks.db could not be opened.
+pub struct TaskState(pub Option<Arc<Mutex<TaskStore>>>);
+
+fn store<'a>(
+    state: &'a tauri::State<'_, TaskState>,
+) -> Result<std::sync::MutexGuard<'a, TaskStore>, String> {
+    let inner = state.0.as_ref().ok_or_else(|| "任务存储不可用".to_owned())?;
+    inner.lock().map_err(|_| "任务存储不可用".to_owned())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTaskInput {
+    pub title: String,
+    pub body: Option<String>,
+    pub group: Option<String>,
+    pub owner_fingerprint: String,
+    pub due_at: Option<i64>,
+    pub due_reminders: Option<Vec<crate::task_store::DueReminder>>,
+    pub remind_at: Option<i64>,
+    pub source_refs: Option<Vec<crate::task_store::SourceRef>>,
+    pub members: Option<Vec<MemberInput>>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberInput {
+    pub fingerprint: String,
+    pub role: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTaskInput {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub group: Option<String>,
+    pub status: Option<String>,
+    pub due_at: Option<i64>,
+    pub clear_due_at: Option<bool>,
+    pub remind_at: Option<i64>,
+    pub clear_remind_at: Option<bool>,
+    pub reason: Option<String>,
+}
+
+#[tauri::command]
+pub fn v1_tasks_list(state: tauri::State<'_, TaskState>) -> Result<Vec<Task>, String> {
+    store(&state)?.list()
+}
+
+#[tauri::command]
+pub fn v1_tasks_mine(
+    state: tauri::State<'_, TaskState>,
+    fingerprint: String,
+) -> Result<Vec<Task>, String> {
+    store(&state)?.list_for(&fingerprint)
+}
+
+#[tauri::command]
+pub fn v1_tasks_get(state: tauri::State<'_, TaskState>, id: String) -> Result<Option<Task>, String> {
+    store(&state)?.get(&id)
+}
+
+#[tauri::command]
+pub fn v1_tasks_create(
+    state: tauri::State<'_, TaskState>,
+    input: CreateTaskInput,
+) -> Result<Task, String> {
+    let mut s = store(&state)?;
+    let task = s.create(&NewTask {
+        title: input.title,
+        body: input.body,
+        group: input.group,
+        owner_fingerprint: input.owner_fingerprint.clone(),
+        due_at: input.due_at,
+        due_reminders: input.due_reminders.unwrap_or_default(),
+        remind_at: input.remind_at,
+        source_refs: input.source_refs.unwrap_or_default(),
+    })?;
+    // Add selected members (creator is already the initiator via `create`).
+    if let Some(members) = input.members {
+        for member in members {
+            if member.fingerprint == input.owner_fingerprint {
+                continue;
+            }
+            let role = TaskRole::parse(&member.role).unwrap_or(TaskRole::Executor);
+            s.add_member(&task.id, &member.fingerprint, role)?;
+        }
+    }
+    let _ = s.append_event(&NewEvent {
+        task_id: task.id.clone(),
+        actor_fingerprint: input.owner_fingerprint,
+        op: "create".into(),
+        payload: "{}".into(),
+        reason: input.reason,
+        before: None,
+        after: Some(task.title.clone()),
+        signature: None,
+    });
+    Ok(task)
+}
+
+#[tauri::command]
+pub fn v1_tasks_update(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    actor: String,
+    input: UpdateTaskInput,
+) -> Result<Task, String> {
+    let mut s = store(&state)?;
+    let before = s.get(&id)?;
+    let reason = input.reason.clone();
+    let task = s.update(
+        &id,
+        &crate::task_store::TaskPatch {
+            title: input.title,
+            body: input.body,
+            group: input.group,
+            status: input.status,
+            due_at: input.due_at,
+            clear_due_at: input.clear_due_at.unwrap_or(false),
+            due_reminders: None,
+            remind_at: input.remind_at,
+            clear_remind_at: input.clear_remind_at.unwrap_or(false),
+        },
+    )?;
+    let _ = s.append_event(&NewEvent {
+        task_id: id,
+        actor_fingerprint: actor,
+        op: "update".into(),
+        payload: "{}".into(),
+        reason,
+        before: before.map(|t| t.title),
+        after: Some(task.title.clone()),
+        signature: None,
+    });
+    Ok(task)
+}
+
+#[tauri::command]
+pub fn v1_tasks_delete(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    actor: String,
+    reason: Option<String>,
+) -> Result<(), String> {
+    let mut s = store(&state)?;
+    let _ = s.append_event(&NewEvent {
+        task_id: id.clone(),
+        actor_fingerprint: actor,
+        op: "delete".into(),
+        payload: "{}".into(),
+        reason,
+        before: None,
+        after: None,
+        signature: None,
+    });
+    s.delete(&id)
+}
+
+#[tauri::command]
+pub fn v1_tasks_members(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+) -> Result<Vec<TaskMember>, String> {
+    store(&state)?.members(&id)
+}
+
+#[tauri::command]
+pub fn v1_tasks_role(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    fingerprint: String,
+) -> Result<Option<String>, String> {
+    store(&state)?.role_of(&id, &fingerprint)
+}
+
+#[tauri::command]
+pub fn v1_tasks_add_member(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    actor: String,
+    fingerprint: String,
+    role: String,
+    signature: Option<String>,
+) -> Result<(), String> {
+    let mut s = store(&state)?;
+    let parsed = TaskRole::parse(&role).unwrap_or(TaskRole::Executor);
+    s.add_member(&id, &fingerprint, parsed)?;
+    let _ = s.append_event(&NewEvent {
+        task_id: id,
+        actor_fingerprint: actor,
+        op: "member_add".into(),
+        payload: fingerprint,
+        reason: None,
+        before: None,
+        after: Some(role),
+        signature,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn v1_tasks_remove_member(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    actor: String,
+    fingerprint: String,
+    signature: Option<String>,
+) -> Result<(), String> {
+    let mut s = store(&state)?;
+    s.remove_member(&id, &fingerprint)?;
+    let _ = s.append_event(&NewEvent {
+        task_id: id,
+        actor_fingerprint: actor,
+        op: "member_remove".into(),
+        payload: fingerprint,
+        reason: None,
+        before: None,
+        after: None,
+        signature,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn v1_tasks_events(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+) -> Result<Vec<TaskEvent>, String> {
+    store(&state)?.events(&id)
+}
