@@ -886,13 +886,21 @@ window.addEventListener("keydown", (event) => {
 /// The window is created hidden by the backend; this is what puts it on screen.
 /// Called only after the shot is painted, so the user never sees a black frame.
 async function revealWindow(): Promise<void> {
+  const win = getCurrentWindow();
   try {
-    const win = getCurrentWindow();
     await win.show();
-    await win.setFocus();
+    // Trace immediately after show: focus can throw on Windows (foreground
+    // lock) and must never hide the fact that the overlay is already visible.
     void invoke("v1_capture_trace", { stage: "shown" });
   } catch {
-    // Showing is best effort; the backend also reveals the window after a delay.
+    void invoke("v1_capture_trace", { stage: "show-failed" });
+  }
+  // Focus is best effort; a failure here used to swallow the shown trace and
+  // made a visible overlay look like it never appeared.
+  try {
+    await win.setFocus();
+  } catch {
+    void invoke("v1_capture_trace", { stage: "focus-failed" });
   }
 }
 

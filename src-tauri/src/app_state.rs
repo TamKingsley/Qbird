@@ -1799,8 +1799,14 @@ fn hide_main_confirmed(app: &tauri::AppHandle, window: &tauri::WebviewWindow) ->
         crate::log_error!("capture: main window still visible after {} ms", started.elapsed().as_millis());
         return false;
     }
-    // The hide is applied; DwmFlush lets the compositor drop the window from the
-    // desktop image before the grab (cheaper and more precise than sleeping).
+    // `IsWindowVisible` flips as soon as ShowWindow returns, but DWM can keep
+    // presenting the last composed frame for a beat longer. BitBlt reads the
+    // *composed* desktop, so grabbing at that instant captures Qbird itself —
+    // including the still-open screenshot menu the user just clicked. Flushing
+    // more frames and giving the compositor a short, bounded window to settle
+    // is what makes the grab actually show the desktop behind the app.
+    flush_compositor(3);
+    std::thread::sleep(std::time::Duration::from_millis(90));
     flush_compositor(2);
     crate::log_info!("capture: main window hidden in {} ms", started.elapsed().as_millis());
     true
@@ -1938,7 +1944,10 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
     // would swallow every click with nothing on screen to explain why.
     let reveal = window.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        // The frontend reveals as soon as the shot is decoded, which is fast on
+        // a warm webview. This fallback is for a stalled/failed show; 3 s was
+        // long enough that users read it as "the click did nothing".
+        std::thread::sleep(std::time::Duration::from_millis(700));
         // Only reveal while this capture is still pending: a cancelled capture
         // hides the window on purpose and must not be resurrected here.
         let still_pending = reveal.app_handle().try_state::<AppState>()
@@ -1947,6 +1956,7 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
                 .unwrap_or(false))
             .unwrap_or(false);
         if still_pending && !reveal.is_visible().unwrap_or(true) {
+            crate::log_warn!("capture: overlay not visible after 700 ms, revealing from fallback");
             let _ = reveal.show();
             let _ = reveal.set_focus();
         }
