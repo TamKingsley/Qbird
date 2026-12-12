@@ -705,6 +705,12 @@ const dict: Record<string, Entry> = {
   'task.empty': { zh: '还没有任务，点「新建任务」开始', tw: '還沒有任務，點「新建任務」開始', en: 'No tasks yet. Click "New task" to start.' },
   'task.err.reasonRequired': { zh: '请填写变更原因', tw: '請填寫變更原因', en: 'Please enter a reason' },
   'task.notice.advanced': { zh: '状态已更新并广播给相关人员', tw: '狀態已更新並廣播給相關人員', en: 'Status updated and broadcast to members' },
+  'task.comments': { zh: '评论', tw: '評論', en: 'Comments' },
+  'task.comment.placeholder': { zh: '写下评论…', tw: '寫下評論…', en: 'Write a comment…' },
+  'task.comment.send': { zh: '发送评论', tw: '發送評論', en: 'Send' },
+  'task.comment.reply': { zh: '回复', tw: '回覆', en: 'Reply' },
+  'task.comment.scope.task': { zh: '全员可见', tw: '全員可見', en: 'Visible to all' },
+  'task.comment.empty': { zh: '还没有评论', tw: '還沒有評論', en: 'No comments yet' },
   // sticker picker: sending, per-sticker actions and group management
   '发送此表情': { zh: '发送此表情', tw: '傳送此表情', en: 'Send this sticker' },
   '移动到分组…': { zh: '移动到分组…', tw: '移動到分組…', en: 'Move to group…' },

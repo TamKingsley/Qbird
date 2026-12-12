@@ -305,3 +305,62 @@ pub async fn v1_tasks_open_window(
     })?;
     Ok(())
 }
+
+// ---- Comments (FR5) -------------------------------------------------------
+
+#[tauri::command]
+pub fn v1_tasks_comment_add(
+    state: tauri::State<'_, TaskState>,
+    task_id: String,
+    author: String,
+    body: String,
+    scope: Option<String>,
+    parent_id: Option<String>,
+    source_refs: Option<Vec<crate::task_store::SourceRef>>,
+) -> Result<crate::task_store::TaskComment, String> {
+    let mut s = store(&state)?;
+    let comment = s.add_comment(&crate::task_store::NewComment {
+        task_id: task_id.clone(),
+        author_fingerprint: author.clone(),
+        body,
+        scope,
+        parent_id,
+        source_refs: source_refs.unwrap_or_default(),
+    })?;
+    let _ = s.append_event(&NewEvent {
+        task_id,
+        actor_fingerprint: author,
+        op: "comment_add".into(),
+        payload: comment.id.clone(),
+        reason: None, before: None, after: None, signature: None,
+    });
+    Ok(comment)
+}
+
+#[tauri::command]
+pub fn v1_tasks_comments(
+    state: tauri::State<'_, TaskState>,
+    task_id: String,
+    fingerprint: String,
+) -> Result<Vec<crate::task_store::TaskComment>, String> {
+    store(&state)?.comments_for(&task_id, &fingerprint)
+}
+
+#[tauri::command]
+pub fn v1_tasks_comment_edit(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    actor: String,
+    body: String,
+) -> Result<crate::task_store::TaskComment, String> {
+    store(&state)?.edit_comment(&id, &actor, &body)
+}
+
+#[tauri::command]
+pub fn v1_tasks_comment_delete(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    actor: String,
+) -> Result<(), String> {
+    store(&state)?.delete_comment(&id, &actor)
+}

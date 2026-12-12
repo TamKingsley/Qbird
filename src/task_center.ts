@@ -26,6 +26,18 @@ type Task = {
   updatedAt: number;
 };
 type Member = { taskId: string; fingerprint: string; role: string };
+type Comment = {
+  id: string;
+  taskId: string;
+  authorFingerprint: string;
+  body: string;
+  scope: string;
+  parentId: string | null;
+  replySender: string | null;
+  replyPreview: string | null;
+  editedAt: number | null;
+  createdAt: number;
+};
 
 const GROUPS = ["todo", "in_progress", "review", "done", "terminated"] as const;
 const TERMINAL = new Set<string>(["done", "terminated"]);
@@ -36,6 +48,8 @@ let selectedId: string | null = null;
 let myFingerprint = "";
 let membersCache = new Map<string, Member[]>();
 let pendingChange: { id: string; to: string; op: string } | null = null;
+let commentsCache: Comment[] = [];
+let replyToId: string | null = null;
 
 function esc(value: string): string {
   return value.replace(
@@ -159,6 +173,22 @@ function renderDetail(task: Task): string {
         <div class="task-members" id="memberList"></div>
       </aside>
     </div>
+    <section class="task-comments">
+      <h3 class="task-section-title">${esc(t("task.comments"))}</h3>
+      <div id="commentList" class="task-comment-list"></div>
+      ${
+        locked
+          ? ""
+          : `<div class="task-comment-compose">
+        <div id="replyBanner" class="task-reply-banner" style="display:none"></div>
+        <textarea id="commentInput" rows="2" placeholder="${esc(t("task.comment.placeholder"))}"></textarea>
+        <div class="task-comment-actions">
+          <span class="task-scope-note">${esc(t("task.comment.scope.task"))}</span>
+          <button class="task-btn primary" data-act="comment-send">${esc(t("task.comment.send"))}</button>
+        </div>
+      </div>`
+      }
+    </section>
   </div>`;
 }
 
@@ -183,7 +213,75 @@ function wire(): void {
   app
     .querySelector<HTMLElement>('[data-act="confirm-change"]')
     ?.addEventListener("click", confirmChange);
-  if (selectedId) void loadMembers(selectedId);
+  app
+    .querySelector<HTMLElement>('[data-act="comment-send"]')
+    ?.addEventListener("click", sendComment);
+  if (selectedId) {
+    void loadMembers(selectedId);
+    void loadComments(selectedId);
+  }
+}
+
+async function loadComments(taskId: string): Promise<void> {
+  if (!isTauri()) return;
+  commentsCache = await invoke<Comment[]>("v1_tasks_comments", {
+    taskId,
+    fingerprint: myFingerprint || "local",
+  });
+  renderComments();
+}
+
+function renderComments(): void {
+  const box = document.getElementById("commentList");
+  if (!box) return;
+  if (commentsCache.length === 0) {
+    box.innerHTML = `<div class="task-muted">${esc(t("task.comment.empty"))}</div>`;
+    return;
+  }
+  box.innerHTML = commentsCache
+    .map((c) => {
+      const reply =
+        c.parentId && c.replySender
+          ? `<div class="task-reply-ref">${esc(t("task.comment.reply"))} @${esc(c.replySender.slice(0, 8))}：${esc(c.replyPreview ?? "")}</div>`
+          : "";
+      const locked = TERMINAL.has(tasks.find((x) => x.id === c.taskId)?.group ?? "");
+      return `<div class="task-comment" data-comment="${esc(c.id)}">
+        <div class="task-comment-meta"><span>${esc(c.authorFingerprint.slice(0, 8))}</span><span class="task-comment-time">${new Date(c.createdAt * 1000).toLocaleString()}${c.editedAt ? " · " : ""}</span></div>
+        ${reply}
+        <div class="task-comment-body">${esc(c.body)}</div>
+        ${locked ? "" : `<button class="task-btn ghost task-reply-btn" data-reply="${esc(c.id)}">${esc(t("task.comment.reply"))}</button>`}
+      </div>`;
+    })
+    .join("");
+  box.querySelectorAll<HTMLElement>("[data-reply]").forEach((el) => {
+    el.addEventListener("click", () => {
+      replyToId = el.dataset.reply!;
+      const banner = document.getElementById("replyBanner");
+      if (banner) {
+        const parent = commentsCache.find((c) => c.id === replyToId);
+        banner.style.display = "block";
+        banner.textContent = `${t("task.comment.reply")} @${parent?.authorFingerprint.slice(0, 8) ?? ""}`;
+      }
+      document.querySelector<HTMLTextAreaElement>("#commentInput")?.focus();
+    });
+  });
+}
+
+async function sendComment(): Promise<void> {
+  if (!selectedId) return;
+  const input = document.querySelector<HTMLTextAreaElement>("#commentInput");
+  const body = input?.value.trim() ?? "";
+  if (!body) return;
+  await invoke("v1_tasks_comment_add", {
+    taskId: selectedId,
+    author: myFingerprint || "local",
+    body,
+    scope: null,
+    parentId: replyToId,
+    sourceRefs: [],
+  });
+  replyToId = null;
+  await loadComments(selectedId);
 }
 
 async function loadMembers(taskId: string): Promise<void> {

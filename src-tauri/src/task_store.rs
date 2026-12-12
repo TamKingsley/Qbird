@@ -175,6 +175,37 @@ pub struct NewEvent {
     pub signature: Option<String>,
 }
 
+/// A task comment. `scope` is either `"task"` (visible to all members) or
+/// `"subtask:<id>"` (visible only to the initiator, managers and that subtask's
+/// assignee). Replies inherit the parent's scope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskComment {
+    pub id: String,
+    pub task_id: String,
+    pub author_fingerprint: String,
+    pub body: String,
+    pub scope: String,
+    pub parent_id: Option<String>,
+    pub reply_sender: Option<String>,
+    pub reply_preview: Option<String>,
+    pub source_refs: Vec<SourceRef>,
+    pub edited_at: Option<i64>,
+    pub lamport: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewComment {
+    pub task_id: String,
+    pub author_fingerprint: String,
+    pub body: String,
+    /// `"task"` or `"subtask:<id>"`; defaults to `"task"`.
+    pub scope: Option<String>,
+    pub parent_id: Option<String>,
+    pub source_refs: Vec<SourceRef>,
+}
+
 pub struct TaskStore {
     conn: Connection,
     data_dir: PathBuf,
@@ -761,6 +792,185 @@ impl TaskStore {
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
+
+    // ---- Comments (FR5) --------------------------------------------------
+
+    fn row_to_comment(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskComment> {
+        let refs: String = row.get(8)?;
+        Ok(TaskComment {
+            id: row.get(0)?,
+            task_id: row.get(1)?,
+            author_fingerprint: row.get(2)?,
+            body: row.get(3)?,
+            scope: row.get(4)?,
+            parent_id: row.get(5)?,
+            reply_sender: row.get(6)?,
+            reply_preview: row.get(7)?,
+            source_refs: serde_json::from_str(&refs).unwrap_or_default(),
+            edited_at: row.get(9)?,
+            lamport: row.get(10)?,
+            created_at: row.get(11)?,
+        })
+    }
+
+    const COMMENT_COLS: &'static str =
+        "id, task_id, author_fingerprint, body, scope, parent_id, reply_sender,
+         reply_preview, source_refs, edited_at, lamport, created_at";
+
+    pub fn add_comment(&mut self, input: &NewComment) -> Result<TaskComment, String> {
+        if input.body.trim().is_empty() {
+            return Err("评论内容不能为空".to_owned());
+        }
+        // A reply inherits its parent's scope so private threads cannot leak.
+        if let Some(parent_id) = &input.parent_id {
+            let parent: Option<(String, String)> = self
+                .conn
+                .query_row(
+                    "SELECT scope, author_fingerprint FROM task_comments WHERE id=?1",
+                    params![parent_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let parent_body: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT body FROM task_comments WHERE id=?1",
+                    params![parent_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let (Some((scope, sender)), Some(body)) = (parent, parent_body) {
+                let preview: String = body.chars().take(60).collect();
+                return self.insert_comment(input, scope, Some(sender), Some(preview));
+            }
+        }
+        let scope = input.scope.clone().unwrap_or_else(|| "task".to_owned());
+        self.insert_comment(input, scope, None, None)
+    }
+
+    fn insert_comment(
+        &mut self,
+        input: &NewComment,
+        scope: String,
+        reply_sender: Option<String>,
+        reply_preview: Option<String>,
+    ) -> Result<TaskComment, String> {
+        let id = new_id();
+        let lamport = self.next_lamport()?;
+        let now = now_secs();
+        let refs = serde_json::to_string(&input.source_refs).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO task_comments (id, task_id, author_fingerprint, body, scope,
+                    parent_id, reply_sender, reply_preview, source_refs, edited_at, lamport, created_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,NULL,?10,?11)",
+                params![
+                    id, input.task_id, input.author_fingerprint, input.body.trim(), scope,
+                    input.parent_id, reply_sender, reply_preview, refs, lamport, now,
+                ],
+            )
+            .map_err(|e| format!("发表评论失败: {e}"))?;
+        self.get_comment(&id)?
+            .ok_or_else(|| "评论写入后读取失败".to_owned())
+    }
+
+    fn get_comment(&self, id: &str) -> Result<Option<TaskComment>, String> {
+        self.conn
+            .query_row(
+                &format!("SELECT {} FROM task_comments WHERE id=?1", Self::COMMENT_COLS),
+                params![id],
+                Self::row_to_comment,
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Comments visible to a fingerprint. `"task"` scope is visible to all;
+    /// `"subtask:<id>"` scope only to the initiator, managers, and that
+    /// subtask's assignee.
+    pub fn comments_for(
+        &self,
+        task_id: &str,
+        fingerprint: &str,
+    ) -> Result<Vec<TaskComment>, String> {
+        let my_role = self.role_of(task_id, fingerprint)?;
+        let is_leader = matches!(my_role.as_deref(), Some("initiator") | Some("manager"));
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {} FROM task_comments WHERE task_id=?1 ORDER BY created_at ASC, lamport ASC",
+                Self::COMMENT_COLS
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![task_id], Self::row_to_comment)
+            .map_err(|e| e.to_string())?;
+        let mut result = Vec::new();
+        for row in rows {
+            let comment = row.map_err(|e| e.to_string())?;
+            if comment.scope == "task" {
+                result.push(comment);
+                continue;
+            }
+            if is_leader {
+                result.push(comment);
+                continue;
+            }
+            if let Some(subtask_id) = comment.scope.strip_prefix("subtask:") {
+                let assignee: Option<String> = self
+                    .conn
+                    .query_row(
+                        "SELECT assignee_fingerprint FROM task_subtasks WHERE id=?1",
+                        params![subtask_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if assignee.as_deref() == Some(fingerprint) {
+                    result.push(comment);
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn edit_comment(
+        &mut self,
+        id: &str,
+        actor: &str,
+        body: &str,
+    ) -> Result<TaskComment, String> {
+        let current = self.get_comment(id)?.ok_or_else(|| "评论不存在".to_owned())?;
+        if current.author_fingerprint != actor {
+            return Err("只能编辑自己的评论".to_owned());
+        }
+        let lamport = self.next_lamport()?;
+        self.conn
+            .execute(
+                "UPDATE task_comments SET body=?2, edited_at=?3, lamport=?4 WHERE id=?1",
+                params![id, body.trim(), now_secs(), lamport],
+            )
+            .map_err(|e| e.to_string())?;
+        self.get_comment(id)?.ok_or_else(|| "评论更新失败".to_owned())
+    }
+
+    /// Only the initiator may delete someone else's comment; anyone may delete
+    /// their own.
+    pub fn delete_comment(&mut self, id: &str, actor: &str) -> Result<(), String> {
+        let comment = self.get_comment(id)?.ok_or_else(|| "评论不存在".to_owned())?;
+        if comment.author_fingerprint != actor {
+            let role = self.role_of(&comment.task_id, actor)?;
+            if role.as_deref() != Some("initiator") {
+                return Err("只有发起人可以删除他人的评论".to_owned());
+            }
+        }
+        self.conn
+            .execute("DELETE FROM task_comments WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -959,6 +1169,92 @@ mod tests {
         // Reopen must not fail on CREATE TABLE IF NOT EXISTS.
         let store = TaskStore::open(&dir).unwrap();
         assert!(store.list().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn comment_scope_filters_by_membership_and_role() {
+        let dir = temp_dir("comment-scope");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store.create(&NewTask {
+            title: "评论可见性".into(), owner_fingerprint: "fp-init".into(), ..Default::default()
+        }).unwrap();
+        store.add_member(&task.id, "fp-mgr", TaskRole::Manager).unwrap();
+        store.add_member(&task.id, "fp-a", TaskRole::Executor).unwrap();
+        store.add_member(&task.id, "fp-b", TaskRole::Executor).unwrap();
+        // A subtask assigned to fp-a.
+        let sub_id = "sub-1";
+        store.conn.execute(
+            "INSERT INTO task_subtasks (id, parent_task_id, title, assignee_fingerprint) VALUES(?1,?2,'子任务甲','fp-a')",
+            params![sub_id, task.id],
+        ).unwrap();
+
+        // Main comment: everyone sees it.
+        store.add_comment(&NewComment {
+            task_id: task.id.clone(), author_fingerprint: "fp-init".into(),
+            body: "主评论".into(), scope: Some("task".into()), ..Default::default()
+        }).unwrap();
+        // Subtask comment: only initiator/manager/fp-a.
+        store.add_comment(&NewComment {
+            task_id: task.id.clone(), author_fingerprint: "fp-a".into(),
+            body: "子任务甲内部讨论".into(), scope: Some(format!("subtask:{sub_id}")), ..Default::default()
+        }).unwrap();
+
+        assert_eq!(store.comments_for(&task.id, "fp-init").unwrap().len(), 2);
+        assert_eq!(store.comments_for(&task.id, "fp-mgr").unwrap().len(), 2);
+        assert_eq!(store.comments_for(&task.id, "fp-a").unwrap().len(), 2);
+        // fp-b only sees the main comment, not the subtask thread.
+        let b_comments = store.comments_for(&task.id, "fp-b").unwrap();
+        assert_eq!(b_comments.len(), 1);
+        assert_eq!(b_comments[0].body, "主评论");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reply_inherits_parent_scope() {
+        let dir = temp_dir("reply-scope");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store.create(&NewTask {
+            title: "叠楼".into(), owner_fingerprint: "fp-init".into(), ..Default::default()
+        }).unwrap();
+        let parent = store.add_comment(&NewComment {
+            task_id: task.id.clone(), author_fingerprint: "fp-init".into(),
+            body: "私密讨论".into(), scope: Some("subtask:sub-x".into()), ..Default::default()
+        }).unwrap();
+        let reply = store.add_comment(&NewComment {
+            task_id: task.id.clone(), author_fingerprint: "fp-init".into(),
+            body: "回复".into(), parent_id: Some(parent.id.clone()), ..Default::default()
+        }).unwrap();
+        // Reply must inherit the parent's private scope, not fall back to "task".
+        assert_eq!(reply.scope, "subtask:sub-x");
+        assert_eq!(reply.reply_sender.as_deref(), Some("fp-init"));
+        assert_eq!(reply.reply_preview.as_deref(), Some("私密讨论"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_initiator_deletes_others_comments() {
+        let dir = temp_dir("del-comment");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store.create(&NewTask {
+            title: "删除权限".into(), owner_fingerprint: "fp-init".into(), ..Default::default()
+        }).unwrap();
+        store.add_member(&task.id, "fp-mgr", TaskRole::Manager).unwrap();
+        store.add_member(&task.id, "fp-a", TaskRole::Executor).unwrap();
+        let comment = store.add_comment(&NewComment {
+            task_id: task.id.clone(), author_fingerprint: "fp-a".into(),
+            body: "甲的意见".into(), ..Default::default()
+        }).unwrap();
+        // Manager cannot delete someone else's comment.
+        assert!(store.delete_comment(&comment.id, "fp-mgr").is_err());
+        // Author can delete their own.
+        let own = store.add_comment(&NewComment {
+            task_id: task.id.clone(), author_fingerprint: "fp-mgr".into(),
+            body: "我的意见".into(), ..Default::default()
+        }).unwrap();
+        assert!(store.delete_comment(&own.id, "fp-mgr").is_ok());
+        // Initiator can delete anyone's.
+        assert!(store.delete_comment(&comment.id, "fp-init").is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 }
