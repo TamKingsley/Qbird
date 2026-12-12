@@ -69,6 +69,20 @@ type TaskLink = {
   createdAt: number;
 };
 let linksCache: Array<[TaskLink, string, string]> = [];
+type TaskEvent = {
+  id: string;
+  taskId: string;
+  lamport: number;
+  actorFingerprint: string;
+  op: string;
+  payload: string;
+  reason: string;
+  before: string;
+  after: string;
+  signature: string;
+  createdAt: number;
+};
+let eventsCache: TaskEvent[] = [];
 
 function esc(value: string): string {
   return value.replace(
@@ -212,6 +226,10 @@ function renderDetail(task: Task): string {
       <div id="linkList" class="task-link-list"></div>
       ${locked ? "" : `<button class="task-btn ghost" data-act="link-add">${esc(t("task.link.add"))}</button>`}
     </section>
+    <section class="task-activity-sec">
+      <h3 class="task-section-title">${esc(t("task.activity"))}</h3>
+      <div id="activityList" class="task-activity-list"></div>
+    </section>
     <section class="task-comments">
       <h3 class="task-section-title">${esc(t("task.comments"))}</h3>
       <div id="commentList" class="task-comment-list"></div>
@@ -262,7 +280,30 @@ function wire(): void {
     void loadComments(selectedId);
     void loadSubtasks(selectedId);
     void loadLinks(selectedId);
+    void loadEvents(selectedId);
   }
+}
+
+async function loadEvents(taskId: string): Promise<void> {
+  if (!isTauri()) return;
+  eventsCache = await invoke<TaskEvent[]>("v1_tasks_events", { id: taskId });
+  const box = document.getElementById("activityList");
+  if (!box) return;
+  if (eventsCache.length === 0) {
+    box.innerHTML = `<div class="task-muted">${esc(t("task.activity.none"))}</div>`;
+    return;
+  }
+  // Show newest first.
+  box.innerHTML = [...eventsCache]
+    .reverse()
+    .map(
+      (e) => `<div class="task-activity-row">
+      <div class="task-activity-meta"><span class="task-pill">${esc(e.op)}</span><span>${esc(e.actorFingerprint.slice(0, 8))}</span><span class="task-comment-time">${new Date(e.createdAt * 1000).toLocaleString()}</span></div>
+      ${e.reason ? `<div class="task-activity-reason">${esc(t("task.activity.reason"))}：${esc(e.reason)}</div>` : ""}
+      ${e.before && e.after ? `<div class="task-activity-change">${esc(e.before)} → ${esc(e.after)}</div>` : ""}
+    </div>`,
+    )
+    .join("");
 }
 
 async function loadLinks(taskId: string): Promise<void> {
