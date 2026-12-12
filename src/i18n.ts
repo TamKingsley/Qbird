@@ -732,6 +732,8 @@ const dict: Record<string, Entry> = {
   'task.import.done': { zh: '导入完成，新增 {n} 个任务', tw: '匯入完成，新增 {n} 個任務', en: 'Imported {n} tasks' },
   'task.archive.export': { zh: '导出归档报告', tw: '匯出歸檔報告', en: 'Export archive report' },
   'task.transfer': { zh: '转移归属', tw: '轉移歸屬', en: 'Transfer ownership' },
+  '标签': { zh: '标签', tw: '標籤', en: 'Tags' },
+  '标签提示': { zh: '用逗号分隔，如：灵感, 待读', tw: '用逗號分隔，如：靈感, 待讀', en: 'Comma-separated, e.g. ideas, read-later' },
   // sticker picker: sending, per-sticker actions and group management
   '发送此表情': { zh: '发送此表情', tw: '傳送此表情', en: 'Send this sticker' },
   '移动到分组…': { zh: '移动到分组…', tw: '移動到分組…', en: 'Move to group…' },

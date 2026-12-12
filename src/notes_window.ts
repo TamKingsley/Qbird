@@ -39,6 +39,7 @@ type NoteItem = {
   nextFireAt: number | null;
   pinDesktop: boolean;
   color: string;
+  tags: string[];
   createdAt: number;
   updatedAt: number;
   images: NoteImage[];
@@ -340,7 +341,24 @@ function paintDetail(): void {
   pasteImage.addEventListener("click", () => void pasteImageFromClipboard(item));
   imageActions.append(addImage, pasteImage);
   imageBlock.append(imageActions);
-  detail.append(head, title, bodyBlock, imageBlock);
+  // Personal tags: comma-separated, autosaved like the title.
+  const tagRow = document.createElement("div");
+  tagRow.className = "notes-tag-row";
+  const tagLabel = document.createElement("span");
+  tagLabel.textContent = t("标签");
+  const tagInput = document.createElement("input");
+  tagInput.className = "notes-tag-input";
+  tagInput.value = item.tags.join(", ");
+  tagInput.placeholder = t("标签提示");
+  tagInput.addEventListener("change", () => {
+    item.tags = tagInput.value
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    scheduleSave(item);
+  });
+  tagRow.append(tagLabel, tagInput);
+  detail.append(head, title, tagRow, bodyBlock, imageBlock);
 
   // Source reference card: every ref line jumps to its own message.
   if (item.sourceKind && item.sourceId && item.sourceRefs.length) {
@@ -537,7 +555,7 @@ async function flushSave(item: NoteItem): Promise<void> {
   try {
     const updated = await invoke<NoteItem>("v1_notes_update", {
       id: item.id,
-      patch: { title: item.title, body: item.body },
+      patch: { title: item.title, body: item.body, tags: item.tags },
     });
     const index = items.findIndex((entry) => entry.id === item.id);
     if (index >= 0) items[index] = updated;

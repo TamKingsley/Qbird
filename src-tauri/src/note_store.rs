@@ -77,6 +77,8 @@ pub struct NoteItem {
     pub next_fire_at: Option<i64>,
     pub last_fired_at: Option<i64>,
     pub color: String,
+    /// Free-form personal tags for filtering (personal-note organization).
+    pub tags: Vec<String>,
     pub sort: i64,
     pub created_at: i64,
     pub updated_at: i64,
@@ -96,6 +98,7 @@ pub struct NewNote {
     pub remind_at: Option<i64>,
     pub repeat_interval_sec: Option<i64>,
     pub color: Option<String>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -105,6 +108,7 @@ pub struct NotePatch {
     pub title: Option<String>,
     pub body: Option<String>,
     pub color: Option<String>,
+    pub tags: Option<Vec<String>>,
     pub sort: Option<i64>,
     pub pin_desktop: Option<bool>,
     pub win_x: Option<i64>,
@@ -297,7 +301,8 @@ impl NoteStore {
                     color TEXT NOT NULL DEFAULT 'cream',
                     sort INTEGER NOT NULL DEFAULT 0,
                     created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL
+                    updated_at INTEGER NOT NULL,
+                    tags TEXT NOT NULL DEFAULT '[]'
                 );
                 CREATE INDEX IF NOT EXISTS idx_items_next_fire ON items(next_fire_at);
                 CREATE TABLE IF NOT EXISTS item_images (
@@ -310,9 +315,26 @@ impl NoteStore {
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
             )
             .map_err(|e| format!("便签建表失败: {e}"))?;
+        // Idempotent migration for existing notes.db created before tags existed.
+        // Tests often rewind user_version, so guard with PRAGMA table_info rather
+        // than assuming the column is absent.
+        let has_tags = self
+            .conn
+            .prepare("PRAGMA table_info(items)")
+            .map_err(|e| e.to_string())?
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .any(|name| name == "tags");
+        if !has_tags {
+            self.conn
+                .execute("ALTER TABLE items ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'", [])
+                .map_err(|e| format!("便签标签迁移失败: {e}"))?;
+        }
         self.conn
             .execute(
-                "INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '1')",
+                "INSERT INTO meta(key, value) VALUES('schema_version', '2')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 [],
             )
             .map_err(|e| format!("便签版本记录失败: {e}"))?;
@@ -379,6 +401,7 @@ impl NoteStore {
             next_fire_at: row.get(17)?,
             last_fired_at: row.get(18)?,
             color: row.get(19)?,
+            tags: serde_json::from_str(&row.get::<_, String>(23)?).unwrap_or_default(),
             sort: row.get(20)?,
             created_at: row.get(21)?,
             updated_at: row.get(22)?,
@@ -389,7 +412,7 @@ impl NoteStore {
     const ITEM_COLUMNS: &'static str = "id, kind, title, body, done, done_at, pin_desktop,
         win_x, win_y, win_w, win_h, source_kind, source_id, source_refs, source_name,
         remind_at, repeat_interval_sec, next_fire_at, last_fired_at, color, sort,
-        created_at, updated_at";
+        created_at, updated_at, tags";
 
     fn hydrate(&self, mut item: NoteItem) -> Result<NoteItem, String> {
         item.images = self.images_of(&item.id)?;
@@ -435,6 +458,8 @@ impl NoteStore {
         let color = input.color.clone().unwrap_or_else(|| "cream".to_owned());
         let refs_json =
             serde_json::to_string(&input.source_refs).map_err(|_| "来源引用序列化失败".to_owned())?;
+        let tags_json =
+            serde_json::to_string(&input.tags).map_err(|_| "标签序列化失败".to_owned())?;
         // A reminder is only "set" once next_fire_at is durable; the scheduler
         // reads next_fire_at, never remind_at.
         let next_fire = input.remind_at;
@@ -442,8 +467,8 @@ impl NoteStore {
             .execute(
                 "INSERT INTO items (id, kind, title, body, source_kind, source_id, source_name,
                     source_refs, remind_at, repeat_interval_sec, next_fire_at, color,
-                    created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+                    created_at, updated_at, tags)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)",
                 params![
                     id,
                     kind,
@@ -458,6 +483,7 @@ impl NoteStore {
                     next_fire,
                     color,
                     now,
+                    tags_json,
                 ],
             )
             .map_err(|e| format!("便签保存失败: {e}"))?;
@@ -489,6 +515,10 @@ impl NoteStore {
         }
         if let Some(color) = &patch.color {
             push("color", Box::new(color.clone()));
+        }
+        if let Some(tags) = &patch.tags {
+            let tags_json = serde_json::to_string(tags).unwrap_or_else(|_| "[]".to_owned());
+            push("tags", Box::new(tags_json));
         }
         if let Some(sort) = patch.sort {
             push("sort", Box::new(sort));
@@ -990,6 +1020,71 @@ mod tests {
         let store = NoteStore::open(&dir).unwrap();
         assert!(store.quick_check().unwrap());
         store.checkpoint().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tags_roundtrip_and_update() {
+        let dir = temp_dir("tags");
+        let store = NoteStore::open(&dir).unwrap();
+        let item = store
+            .create(&NewNote {
+                kind: Some("note".into()),
+                title: Some("带标签的便签".into()),
+                tags: vec!["灵感".into(), "待读".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(item.tags, vec!["灵感", "待读"]);
+        let updated = store
+            .update(
+                &item.id,
+                &NotePatch {
+                    tags: Some(vec!["生活".into()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.tags, vec!["生活"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_db_without_tags_migrates() {
+        let dir = temp_dir("legacy-tags");
+        // Simulate an old notes.db: create it, then drop the tags column is not
+        // possible in SQLite directly, so build the old schema by hand.
+        {
+            let conn = Connection::open(dir.join("notes.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE items (id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'note',
+                    title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
+                    done INTEGER NOT NULL DEFAULT 0, done_at INTEGER, pin_desktop INTEGER NOT NULL DEFAULT 0,
+                    win_x INTEGER, win_y INTEGER, win_w INTEGER, win_h INTEGER,
+                    source_kind TEXT, source_id TEXT, source_name TEXT,
+                    source_refs TEXT NOT NULL DEFAULT '[]', remind_at INTEGER,
+                    repeat_interval_sec INTEGER, next_fire_at INTEGER, last_fired_at INTEGER,
+                    color TEXT NOT NULL DEFAULT 'cream', sort INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE item_images (id TEXT PRIMARY KEY, item_id TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, file_name TEXT NOT NULL, created_at INTEGER NOT NULL);
+                 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+            )
+            .unwrap();
+        }
+        // Opening must add tags idempotently without losing data.
+        let store = NoteStore::open(&dir).unwrap();
+        let cols: Vec<String> = store
+            .conn
+            .prepare("PRAGMA table_info(items)")
+            .unwrap()
+            .query_map([], |r| r.get(1))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(cols.iter().any(|c| c == "tags"));
+        // Reopen again: idempotent, no duplicate-column error.
+        drop(store);
+        let _ = NoteStore::open(&dir).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 }

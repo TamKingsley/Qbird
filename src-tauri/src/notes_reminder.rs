@@ -86,6 +86,7 @@ mod tests {
             next_fire_at,
             last_fired_at: None,
             color: "cream".to_owned(),
+            tags: Vec::new(),
             sort: 0,
             created_at: 0,
             updated_at: 0,
