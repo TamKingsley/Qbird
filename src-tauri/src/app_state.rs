@@ -1874,7 +1874,7 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
         }
     }
     let hide_main = hide_main.unwrap_or(true);
-    crate::log_info!("capture requested: hide_main={hide_main}");
+    crate::log_info!("capture requested: hide_main={hide_main} [capture-build=2026-12-12c]");
     if hide_main {
         if let Some(window) = app.get_webview_window("main") {
             let hide_app = app.clone();
