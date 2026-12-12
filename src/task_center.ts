@@ -1,0 +1,294 @@
+/// Standalone collaborative task center (tasks.html).
+///
+/// All state lives in the backend TaskStore. This window renders the board,
+/// the create form and task detail; writes go through v1_tasks_* commands that
+/// append an event for every change. Permission rules (who may advance /
+/// regress / complete) are mirrored from the PRD; the backend records events.
+
+import "./style.css";
+import "./task.css";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { t } from "./i18n";
+
+type Role = "initiator" | "manager" | "executor";
+type Task = {
+  id: string;
+  title: string;
+  body: string;
+  group: string;
+  ownerFingerprint: string;
+  status: string;
+  dueAt: number | null;
+  sourceRefs: unknown[];
+  lamport: number;
+  createdAt: number;
+  updatedAt: number;
+};
+type Member = { taskId: string; fingerprint: string; role: string };
+
+const GROUPS = ["todo", "in_progress", "review", "done", "terminated"] as const;
+const TERMINAL = new Set<string>(["done", "terminated"]);
+
+const app = document.getElementById("app") as HTMLElement;
+let tasks: Task[] = [];
+let selectedId: string | null = null;
+let myFingerprint = "";
+let membersCache = new Map<string, Member[]>();
+let pendingChange: { id: string; to: string; op: string } | null = null;
+
+function esc(value: string): string {
+  return value.replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c,
+  );
+}
+
+function groupLabel(group: string): string {
+  return t(`task.group.${group}`);
+}
+
+async function loadIdentity(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    myFingerprint = await invoke<string>("identity_fingerprint");
+  } catch {
+    myFingerprint = "";
+  }
+}
+
+async function refresh(): Promise<void> {
+  if (!isTauri()) return;
+  tasks = await invoke<Task[]>("v1_tasks_list");
+  render();
+}
+
+function roleOf(taskId: string): Role | null {
+  const members = membersCache.get(taskId) ?? [];
+  const me = members.find((m) => m.fingerprint === myFingerprint);
+  if (me) return me.role as Role;
+  if (tasks.find((x) => x.id === taskId)?.ownerFingerprint === myFingerprint) return "initiator";
+  return null;
+}
+
+async function ensureMembers(taskId: string): Promise<void> {
+  if (membersCache.has(taskId)) return;
+  if (!isTauri()) return;
+  membersCache.set(taskId, await invoke<Member[]>("v1_tasks_members", { id: taskId }));
+}
+
+function render(): void {
+  const detail = selectedId ? tasks.find((x) => x.id === selectedId) : null;
+  app.innerHTML = `
+    <div class="task-shell">
+      <header class="task-top">
+        <div class="task-brand"><span class="task-dot"></span>${esc(t("task.title"))}</div>
+        <div class="task-top-actions">
+          <button class="task-btn primary" data-act="new">＋ ${esc(t("task.new"))}</button>
+        </div>
+      </header>
+      <div class="task-body">
+        ${detail ? renderDetail(detail) : renderBoard()}
+      </div>
+      <div class="task-modal" id="confirmModal" aria-hidden="true">
+        <div class="task-dialog">
+          <h3>${esc(t("task.confirm.title"))}</h3>
+          <p id="confirmFlow" class="task-flow"></p>
+          <label class="task-label" for="confirmReason">${esc(t("task.confirm.reason"))}</label>
+          <textarea id="confirmReason" rows="3" placeholder="${esc(t("task.confirm.reasonHint"))}"></textarea>
+          <div class="task-dialog-actions">
+            <button class="task-btn" data-act="cancel-change">${esc(t("task.action.cancel"))}</button>
+            <button class="task-btn primary" data-act="confirm-change">${esc(t("task.action.confirm"))}</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  wire();
+}
+
+function renderBoard(): string {
+  if (tasks.length === 0) return `<div class="task-empty">${esc(t("task.empty"))}</div>`;
+  return `<div class="task-board">${GROUPS.map((g) => {
+    const items = tasks.filter((x) => x.group === g);
+    return `<section class="task-col" data-group="${g}">
+      <div class="task-col-head"><span>${esc(groupLabel(g))}</span><span class="task-count">${items.length}</span></div>
+      <div class="task-col-body">
+        ${items
+          .map(
+            (x) => `<article class="task-card" data-open="${esc(x.id)}" tabindex="0">
+          <div class="task-card-title">${esc(x.title)}</div>
+          <div class="task-card-meta">${x.dueAt ? `<span class="task-pill">${esc(t("task.field.due"))} ${new Date(x.dueAt * 1000).toLocaleDateString()}</span>` : ""}</div>
+        </article>`,
+          )
+          .join("")}
+      </div>
+    </section>`;
+  }).join("")}</div>`;
+}
+
+function renderDetail(task: Task): string {
+  const role = roleOf(task.id);
+  const locked = TERMINAL.has(task.group);
+  const canAdvance = !locked && role !== "executor" && role !== null;
+  const canRegress = !locked && role === "initiator";
+  const canFinish = !locked && role === "initiator";
+  const currentIndex = GROUPS.indexOf(task.group as (typeof GROUPS)[number]);
+  const nextGroup = GROUPS[Math.min(currentIndex + 1, GROUPS.length - 1)];
+  const prevGroup = GROUPS[Math.max(currentIndex - 1, 0)];
+
+  return `<div class="task-detail">
+    <div class="task-detail-head">
+      <button class="task-btn ghost" data-act="back">‹ ${esc(t("task.all"))}</button>
+      <div class="task-detail-actions">
+        ${canAdvance && currentIndex < 3 ? `<button class="task-btn" data-act="advance" data-to="${nextGroup}" data-op="advance">${esc(t("task.action.advance"))}</button>` : ""}
+        ${canRegress && currentIndex > 0 ? `<button class="task-btn" data-act="advance" data-to="${prevGroup}" data-op="regress">${esc(t("task.action.regress"))}</button>` : ""}
+        ${canFinish && task.group !== "done" && task.group !== "terminated" ? `<button class="task-btn" data-act="advance" data-to="done" data-op="done">${esc(t("task.action.done"))}</button>` : ""}
+        ${canFinish && !TERMINAL.has(task.group) ? `<button class="task-btn danger" data-act="advance" data-to="terminated" data-op="terminate">${esc(t("task.action.terminate"))}</button>` : ""}
+        ${role === "initiator" && locked ? `<button class="task-btn" data-act="advance" data-to="todo" data-op="restart">${esc(t("task.action.restart"))}</button>` : ""}
+      </div>
+    </div>
+    ${locked ? `<div class="task-lock">${esc(t("task.locked"))}</div>` : ""}
+    <div class="task-detail-grid">
+      <div class="task-detail-main">
+        <div class="task-detail-group">${esc(groupLabel(task.group))} · ${esc(role ? t(`task.role.${role}`) : "")}</div>
+        <h2 class="task-detail-title">${esc(task.title)}</h2>
+        <div class="task-detail-body">${esc(task.body)}</div>
+      </div>
+      <aside class="task-detail-side">
+        <div class="task-side-label">${esc(t("task.field.members"))}</div>
+        <div class="task-members" id="memberList"></div>
+      </aside>
+    </div>
+  </div>`;
+}
+
+function wire(): void {
+  app.querySelectorAll<HTMLElement>("[data-open]").forEach((el) => {
+    el.addEventListener("click", () => openTask(el.dataset.open!));
+    el.addEventListener("keydown", (e) => {
+      if ((e as KeyboardEvent).key === "Enter") openTask(el.dataset.open!);
+    });
+  });
+  app.querySelector<HTMLElement>('[data-act="new"]')?.addEventListener("click", openCreate);
+  app.querySelector<HTMLElement>('[data-act="back"]')?.addEventListener("click", () => {
+    selectedId = null;
+    render();
+  });
+  app.querySelectorAll<HTMLElement>('[data-act="advance"]').forEach((el) => {
+    el.addEventListener("click", () => showConfirm(el.dataset.to!, el.dataset.op!));
+  });
+  app
+    .querySelector<HTMLElement>('[data-act="cancel-change"]')
+    ?.addEventListener("click", hideConfirm);
+  app
+    .querySelector<HTMLElement>('[data-act="confirm-change"]')
+    ?.addEventListener("click", confirmChange);
+  if (selectedId) void loadMembers(selectedId);
+}
+
+async function loadMembers(taskId: string): Promise<void> {
+  await ensureMembers(taskId);
+  const box = document.getElementById("memberList");
+  if (!box) return;
+  const members = membersCache.get(taskId) ?? [];
+  box.innerHTML =
+    members
+      .map(
+        (m) =>
+          `<div class="task-member"><span>${esc(m.fingerprint.slice(0, 8))}</span><span class="task-role">${esc(t(`task.role.${m.role}`))}</span></div>`,
+      )
+      .join("") || `<div class="task-muted">—</div>`;
+}
+
+async function openTask(id: string): Promise<void> {
+  selectedId = id;
+  render();
+}
+
+function openCreate(): void {
+  const overlay = document.createElement("div");
+  overlay.className = "task-modal";
+  overlay.id = "createModal";
+  overlay.innerHTML = `<div class="task-dialog">
+    <h3>${esc(t("task.new"))}</h3>
+    <label class="task-label" for="newTitle">${esc(t("task.field.title"))}</label>
+    <input id="newTitle" type="text" autofocus />
+    <label class="task-label" for="newBody">${esc(t("task.field.body"))}</label>
+    <textarea id="newBody" rows="4"></textarea>
+    <label class="task-label" for="newDue">${esc(t("task.field.due"))}</label>
+    <input id="newDue" type="date" />
+    <div class="task-dialog-actions">
+      <button class="task-btn" id="createCancel">${esc(t("task.action.cancel"))}</button>
+      <button class="task-btn primary" id="createGo">${esc(t("task.action.create"))}</button>
+    </div>
+  </div>`;
+  app.appendChild(overlay);
+  overlay
+    .querySelector<HTMLElement>("#createCancel")
+    ?.addEventListener("click", () => overlay.remove());
+  overlay.querySelector<HTMLElement>("#createGo")?.addEventListener("click", async () => {
+    const title = overlay.querySelector<HTMLInputElement>("#newTitle")!.value.trim();
+    if (!title) return;
+    const body = overlay.querySelector<HTMLTextAreaElement>("#newBody")!.value;
+    const due = overlay.querySelector<HTMLInputElement>("#newDue")!.value;
+    await invoke("v1_tasks_create", {
+      input: {
+        title,
+        body,
+        ownerFingerprint: myFingerprint || "local",
+        dueAt: due ? Math.floor(new Date(`${due}T23:59:00`).getTime() / 1000) : null,
+      },
+    });
+    overlay.remove();
+    await refresh();
+  });
+}
+
+function showConfirm(to: string, op: string): void {
+  if (!selectedId) return;
+  pendingChange = { id: selectedId, to, op };
+  const modal = document.getElementById("confirmModal")!;
+  const from = tasks.find((x) => x.id === selectedId)?.group ?? "";
+  modal.querySelector<HTMLElement>("#confirmFlow")!.textContent =
+    `${groupLabel(from)} → ${groupLabel(to)}`;
+  modal.querySelector<HTMLTextAreaElement>("#confirmReason")!.value = "";
+  modal.classList.add("on");
+  modal.setAttribute("aria-hidden", "false");
+  setTimeout(() => modal.querySelector<HTMLTextAreaElement>("#confirmReason")?.focus(), 0);
+}
+
+function hideConfirm(): void {
+  pendingChange = null;
+  const modal = document.getElementById("confirmModal");
+  modal?.classList.remove("on");
+  modal?.setAttribute("aria-hidden", "true");
+}
+
+async function confirmChange(): Promise<void> {
+  if (!pendingChange) return;
+  const reason = document.querySelector<HTMLTextAreaElement>("#confirmReason")?.value.trim() ?? "";
+  if (!reason) {
+    document.querySelector<HTMLTextAreaElement>("#confirmReason")?.focus();
+    return;
+  }
+  const { id, to, op } = pendingChange;
+  // Status changes reuse the update command with group + status + reason; the
+  // backend appends a TASK_EVENT carrying the reason for the activity log.
+  await invoke("v1_tasks_update", {
+    id,
+    actor: myFingerprint || "local",
+    input: { group: to, status: op, reason },
+  });
+  hideConfirm();
+  await refresh();
+}
+
+export async function runTaskCenter(): Promise<void> {
+  await loadIdentity();
+  await refresh();
+  if (!isTauri()) return;
+  await listen<{ id: string }>("qbird://tasks-select", (event) => {
+    selectedId = event.payload.id;
+    void refresh();
+  });
+}

@@ -8,6 +8,7 @@ use crate::task_store::{
 };
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// Managed state. `None` means tasks.db could not be opened.
 pub struct TaskState(pub Option<Arc<Mutex<TaskStore>>>);
@@ -260,4 +261,47 @@ pub fn v1_tasks_receive_event(
     };
     let result = task_sync::receive(&mut *s, &event, &validator)?;
     Ok(format!("{result:?}"))
+}
+
+/// Opens (or focuses) the standalone task-center window. Async because window
+/// creation blocks on the webview-ready event delivered by the main thread.
+#[tauri::command]
+pub async fn v1_tasks_open_window(
+    app: tauri::AppHandle,
+    task_id: Option<String>,
+) -> Result<(), String> {
+    const LABEL: &str = "tasks";
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        if let Some(id) = task_id {
+            let _ = app.emit_to(LABEL, "qbird://tasks-select", serde_json::json!({ "id": id }));
+        }
+        return Ok(());
+    }
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
+        .map_err(|error| error.to_string())?;
+    let url = match &task_id {
+        Some(id) => format!("tasks.html?id={id}"),
+        None => "tasks.html".to_owned(),
+    };
+    let mut builder = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::App(url.into()))
+        .title("任务")
+        .inner_size(1120.0, 760.0)
+        .min_inner_size(820.0, 560.0)
+        .icon(icon)
+        .map_err(|error| error.to_string())?;
+    if let Some(main) = app.get_webview_window("main") {
+        if let (Ok(position), Ok(size)) = (main.outer_position(), main.outer_size()) {
+            let x = (position.x as f64) + ((size.width as f64) - 1120.0) / 2.0;
+            let y = (position.y as f64) + ((size.height as f64) - 760.0) / 2.0;
+            builder = builder.position(x.max(0.0), y.max(0.0));
+        }
+    }
+    builder.build().map_err(|error| {
+        crate::log_error!("创建任务窗口失败: {error}");
+        error.to_string()
+    })?;
+    Ok(())
 }

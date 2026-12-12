@@ -427,6 +427,7 @@ pub fn run() {
             tasks::v1_tasks_remove_member,
             tasks::v1_tasks_events,
             tasks::v1_tasks_receive_event,
+            tasks::v1_tasks_open_window,
             app_state::v1_scan_blacklist,
             app_state::v1_set_scan_blacklist,
             app_state::v1_scan_range,

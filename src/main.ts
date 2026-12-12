@@ -30,6 +30,7 @@ import { t, trError, getLang, setLang, syncLangToBackend, LANG_LABEL, type Lang 
 import { loadUntilFound } from './search_navigation';
 import { moreMenuHtml } from './more_menu';
 import { openNotesWindow, setNotesExperimentEnabled } from './notes_bridge';
+import { openTaskWindow } from './task_bridge';
 import { isComposerInput } from './emoji_panel';
 import { PendingBanner } from './pending_banner';
 import { initTheme, getPalette, getAppearance, setPalette, setAppearance } from './theme';
@@ -533,6 +534,7 @@ const icons = {
     '<circle cx="9" cy="8" r="3"/><path d="M3.5 18c0-3 2.2-5 5.5-5s5.5 2 5.5 5M16 5.5a3 3 0 0 1 0 5.8M16.5 13.5c2.2.3 4 1.9 4 4.5"/>',
   discover: '<circle cx="12" cy="12" r="8.5"/><path d="m15.5 8.5-2.1 4.9-4.9 2.1 2.1-4.9z"/>',
   note: '<path d="M5.6 4.4h9.2l3.6 3.6v11.6H5.6z"/><path d="M14.8 4.4v3.6h3.6"/><path d="M8.4 11h7.2M8.4 14.4h5.4"/>',
+  todo: '<rect x="4.4" y="4.4" width="15.2" height="15.2" rx="2.4"/><path d="m7.6 11.4 2.1 2.1 3.9-4.1"/><path d="M7.8 16.6h8.4"/>',
   lock: '<rect x="5.5" y="10" width="13" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2.5"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   settings:
@@ -5397,6 +5399,7 @@ function render(): void {
           <button data-page="contacts" class="${page === "contacts" ? "active" : ""}" aria-label="${t("nav.contacts")}" title="${t("nav.contacts")}">${icon("contacts")}</button>
           <button data-page="discover" class="${page === "discover" ? "active" : ""}" aria-label="${t("nav.discover")}" title="${t("nav.discover")}">${icon("discover")}</button>
           <button data-action="open-notes" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>
+          <button data-action="open-tasks" aria-label="${t("nav.tasks")}" title="${t("nav.tasks")}">${icon("todo")}</button>
         </nav>
         <span class="rail-brand">Qbird</span>
         <button class="rail-bottom" data-action="lock-now" aria-label="${t("nav.lock")}" title="${t("nav.lock")}">${icon("lock")}</button>
@@ -6564,6 +6567,12 @@ app.addEventListener("click", (event) => {
     menuOpen = false;
     render();
     void openNotesWindow().catch((error) => workspace.notify(displayError(error)));
+    return;
+  }
+  if (action?.dataset.action === 'open-tasks') {
+    menuOpen = false;
+    render();
+    void openTaskWindow().catch((error) => workspace.notify(displayError(error)));
     return;
   }
   if (action?.dataset.action === 'save-file-accept') { void saveFileAccept(); return; }
