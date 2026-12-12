@@ -351,6 +351,25 @@ function findImageNode(root: HTMLElement, token: string): HTMLElement | undefine
   );
 }
 
+/**
+ * Resolve the thumbnail of a staged image clicked inside a composer. Sent
+ * images have their own preview path; this covers the unsent inline node.
+ */
+export function stagedPreviewFrom(
+  target: EventTarget | null,
+): { src: string; name: string } | null {
+  const element = target as Element | null;
+  const node = element?.closest?.(`[${IMAGE_NODE_ATTR}]`);
+  if (!node || !node.closest(".compose-editor")) return null;
+  const image = node.querySelector("img");
+  const src = image?.getAttribute("src") ?? "";
+  if (!src) return null;
+  return {
+    src,
+    name: image?.getAttribute("alt") || image?.getAttribute("title") || "",
+  };
+}
+
 /** Remove the image node carrying the given token. */
 export function removeImageNode(root: HTMLElement, token: string): boolean {
   const node = findImageNode(root, token);

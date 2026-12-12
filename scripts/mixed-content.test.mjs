@@ -9,6 +9,7 @@ import {
   parseComposerParts,
   removeImageMarker,
   serializeEditor,
+  stagedPreviewFrom,
   stripImageMarkers,
   toMixedQueueParts,
 } from "../src/mixed_content.ts";
@@ -117,4 +118,50 @@ test("editorParts turns line breaks into text separators", () => {
     elementNode("DIV", [textNode("three")]),
   ]);
   assert.deepEqual(editorParts(root), [{ kind: "text", text: "one\ntwo\nthree" }]);
+});
+
+function stagedClickTarget({
+  src = "data:image/png;base64,AA",
+  alt = "shot.png",
+  title = "shot.png",
+  inComposer = true,
+} = {}) {
+  const image = {
+    getAttribute: (key) => ({ src, alt, title })[key] ?? null,
+  };
+  const node = {
+    closest: (selector) =>
+      selector === "[data-img-token]"
+        ? node
+        : selector === ".compose-editor"
+          ? inComposer
+            ? {}
+            : null
+          : null,
+    querySelector: (selector) => (selector === "img" ? image : null),
+  };
+  const target = {
+    closest: (selector) => (selector === "[data-img-token]" ? node : null),
+  };
+  return { target, node };
+}
+
+test("staged inline image in the composer resolves to its thumbnail", () => {
+  assert.deepEqual(stagedPreviewFrom(stagedClickTarget().target), {
+    src: "data:image/png;base64,AA",
+    name: "shot.png",
+  });
+});
+
+test("staged image falls back to the filename tooltip", () => {
+  assert.equal(
+    stagedPreviewFrom(stagedClickTarget({ alt: "", title: "shot.png" }).target).name,
+    "shot.png",
+  );
+});
+
+test("staged image without a thumbnail or outside a composer is not previewable", () => {
+  assert.equal(stagedPreviewFrom(stagedClickTarget({ src: "" }).target), null);
+  assert.equal(stagedPreviewFrom(stagedClickTarget({ inComposer: false }).target), null);
+  assert.equal(stagedPreviewFrom(null), null);
 });

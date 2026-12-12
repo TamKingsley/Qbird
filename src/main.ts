@@ -18,7 +18,8 @@ import { appendRecallNotice } from './recall_notice';
 import { fetchReleases, formatReleaseDate, initialUpdateState, isNewer, latestRelease, loadCachedReleases, releaseSummary, saveCachedReleases, type ReleaseInfo, type UpdateState } from './update_check';
 import { isVersionTarget, VersionTapCounter } from './version_easter';
 import { composerTools, toolIcon } from './ui_icons';
-import { caretTextBefore, editorText } from './mixed_content';
+import { caretTextBefore, editorText, stagedPreviewFrom } from './mixed_content';
+import { showImage } from './image_viewer';
 import { showClosePrompt } from './close_prompt';
 import { refreshForwardCards } from './merged_forward';
 import { cropAvatarInteractively } from './avatar_crop';
@@ -6232,6 +6233,14 @@ function showVersionInfo(): void {
 app.addEventListener("click", (event) => {
   const target = event.target;
   if (!(target instanceof Element)) return;
+  // A screenshot staged in the composer is not a message yet, so it has no
+  // attachment id to resolve. Preview the local thumbnail directly instead.
+  const staged = stagedPreviewFrom(target);
+  if (staged) {
+    event.preventDefault();
+    showImage(staged.src, staged.name || t("聊天图片"));
+    return;
+  }
   // The screenshot split-button dropdown is overlay UI: any click outside it
   // dismisses it, before the click's own action runs.
   if (!target.closest(".tool-btn-split")) closeScreenshotMenus();

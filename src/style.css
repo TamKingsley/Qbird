@@ -874,6 +874,10 @@ button:focus-visible {
   line-height: 1.2;
   user-select: none;
   max-width: 100%;
+  cursor: zoom-in;
+}
+.compose-editor .inline-image:hover {
+  border-color: var(--accent);
 }
 .compose-editor .inline-image img {
   display: block;
