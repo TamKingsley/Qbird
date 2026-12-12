@@ -1740,18 +1740,43 @@ fn wait_until<F: FnMut() -> bool>(mut is_hidden: F, attempts: usize) -> bool {
     false
 }
 
+/// Reads the native window's visibility straight from Win32.
+///
+/// `WebviewWindow::is_visible` is a getter message that round-trips through the
+/// webview event loop. On a busy main thread that call can fail, and the old
+/// `unwrap_or(false)` silently interpreted the failure as "already hidden" —
+/// which let a still-visible Qbird into the desktop grab, or stalled the gate
+/// for the whole 500 ms polling budget before aborting the capture. The native
+/// check has no IPC and tells the truth, so the hide gate is both faster and
+/// safe to trust.
+#[cfg(windows)]
+fn native_window_hidden(window: &tauri::WebviewWindow) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    match window.hwnd() {
+        Ok(hwnd) => unsafe { IsWindowVisible(hwnd.0) == 0 },
+        // An unknown handle must never be treated as hidden.
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(windows))]
+fn native_window_hidden(window: &tauri::WebviewWindow) -> bool {
+    // Tauri is authoritative off Windows (where this app does not ship).
+    !window.is_visible().unwrap_or(false)
+}
+
 /// Hides the main window and returns `true` only once it is confirmed invisible.
 ///
-/// Both Tauri's `hide()` and Win32's `ShowWindow` can return before the owning
-/// thread has applied the change; a desktop BitBlt taken in that moment captures
-/// Qbird itself, chat content and all. The hide therefore runs on the window's
-/// own thread via `run_on_main_thread` (where `ShowWindow` is synchronous), the
-/// result is verified with `is_visible`, and only then is the compositor allowed
-/// to settle before the grab.
+/// The hide itself is dispatched to the owning thread so Tauri's visibility
+/// flag and Win32's state stay in sync. Confirmation no longer waits for an IPC
+/// acknowledgement: it polls `IsWindowVisible` directly, which is both truthful
+/// and bounded to a few hundred milliseconds instead of the old 1 s + 500 ms
+/// chain that users felt as a pause between the click and the overlay.
 fn hide_main_confirmed(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> bool {
     use std::sync::mpsc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
+    let started = Instant::now();
     let (tx, rx) = mpsc::channel();
     let target = window.clone();
     let queued = app.run_on_main_thread(move || {
@@ -1759,18 +1784,31 @@ fn hide_main_confirmed(app: &tauri::AppHandle, window: &tauri::WebviewWindow) ->
         force_hide(&target);
         let _ = tx.send(());
     });
-    if queued.is_ok() {
-        let _ = rx.recv_timeout(Duration::from_millis(1_000));
-    } else {
-        // Fallback: still try the direct path rather than grabbing a visible window.
-        force_hide(window);
+    match queued {
+        Ok(_) => {
+            // Only a short grace period: the native poll below is the real gate,
+            // so a slow event loop can no longer add a full second of delay.
+            let _ = rx.recv_timeout(Duration::from_millis(200));
+        }
+        Err(_) => {
+            // Fallback: still try the direct path rather than grabbing a visible window.
+            force_hide(window);
+        }
     }
-    if !wait_until(|| !window.is_visible().unwrap_or(false), 50) {
+    if !wait_until(|| native_window_hidden(window), 30) {
+        crate::log_error!("capture: main window still visible after {} ms", started.elapsed().as_millis());
         return false;
     }
-    // The hide is applied; DwmFlush lets the compositor drop the window from the
-    // desktop image before the grab (cheaper and more precise than sleeping).
+    // `IsWindowVisible` flips as soon as ShowWindow returns, but DWM can keep
+    // presenting the last composed frame for a beat longer. BitBlt reads the
+    // *composed* desktop, so grabbing at that instant captures Qbird itself —
+    // including the still-open screenshot menu the user just clicked. Flushing
+    // more frames and giving the compositor a short, bounded window to settle
+    // is what makes the grab actually show the desktop behind the app.
     flush_compositor(3);
+    std::thread::sleep(std::time::Duration::from_millis(90));
+    flush_compositor(2);
+    crate::log_info!("capture: main window hidden in {} ms", started.elapsed().as_millis());
     true
 }
 
@@ -1795,7 +1833,14 @@ fn abort_capture(
     overlay: Option<&tauri::WebviewWindow>,
     message: &str,
 ) -> Result<(), String> {
-    if let Some(overlay) = overlay { let _ = overlay.destroy(); }
+    crate::log_error!("capture aborted: {message}");
+    // Hide rather than destroy: the overlay is prewarmed once at startup, and
+    // tearing it down here makes the *next* screenshot pay the WebView2 creation
+    // cost again — the pause users reported after a failed capture.
+    if let Some(overlay) = overlay {
+        let _ = overlay.hide();
+        force_hide(overlay);
+    }
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.show();
         force_show(&main);
@@ -1818,13 +1863,18 @@ fn abort_capture(
 /// capture between the button press and the first visible pixel.
 #[tauri::command]
 pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) -> Result<(), String> {
+    let started = std::time::Instant::now();
     {
         // A capture in progress owns the overlay; a second request is a no-op.
         let state = app.state::<AppState>();
         let pending = state.capture.lock().map_err(|_| "截图状态不可用".to_owned())?;
-        if pending.is_some() { return Ok(()); }
+        if pending.is_some() {
+            crate::log_warn!("capture ignored: a capture is already pending");
+            return Ok(());
+        }
     }
     let hide_main = hide_main.unwrap_or(true);
+    crate::log_info!("capture requested: hide_main={hide_main} [capture-build=2026-12-12c]");
     if hide_main {
         if let Some(window) = app.get_webview_window("main") {
             let hide_app = app.clone();
@@ -1861,6 +1911,7 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
         Ok(Err(message)) => return abort_capture(&app, Some(&window), &message),
         Err(_) => return abort_capture(&app, Some(&window), "截图任务异常"),
     };
+    crate::log_info!("capture: desktop grab ready in {} ms", started.elapsed().as_millis());
     let (ox, oy, width, height) = (shot.origin_x, shot.origin_y, shot.width, shot.height);
     let dpi_scale = shot.dpi_scale;
     let id = {
@@ -1886,13 +1937,17 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
     let _ = window.emit("qbird://capture-ready", CaptureImage {
         id, width, height, origin_x: ox, origin_y: oy, dpi_scale,
     });
+    crate::log_info!("capture: overlay primed in {} ms (id={id})", started.elapsed().as_millis());
     // The overlay stays hidden until it has decoded the shot (see revealWindow
     // in capture.ts), which is what removes the black flash. If the frontend
     // never gets that far, show it anyway: an invisible always-on-top window
     // would swallow every click with nothing on screen to explain why.
     let reveal = window.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        // The frontend reveals as soon as the shot is decoded, which is fast on
+        // a warm webview. This fallback is for a stalled/failed show; 3 s was
+        // long enough that users read it as "the click did nothing".
+        std::thread::sleep(std::time::Duration::from_millis(700));
         // Only reveal while this capture is still pending: a cancelled capture
         // hides the window on purpose and must not be resurrected here.
         let still_pending = reveal.app_handle().try_state::<AppState>()
@@ -1901,6 +1956,7 @@ pub async fn v1_begin_capture(app: tauri::AppHandle, hide_main: Option<bool>) ->
                 .unwrap_or(false))
             .unwrap_or(false);
         if still_pending && !reveal.is_visible().unwrap_or(true) {
+            crate::log_warn!("capture: overlay not visible after 700 ms, revealing from fallback");
             let _ = reveal.show();
             let _ = reveal.set_focus();
         }
@@ -1935,6 +1991,14 @@ fn capture_image(pending: &PendingCapture) -> CaptureImage {
         origin_y: pending.shot.origin_y,
         dpi_scale: pending.shot.dpi_scale,
     }
+}
+
+/// Frontend timing marker for the capture overlay. The overlay and the backend
+/// run in separate windows, so without these markers a pause between "primed"
+/// and the overlay actually appearing could not be attributed to either side.
+#[tauri::command]
+pub fn v1_capture_trace(stage: String) {
+    crate::log_info!("capture: overlay {stage}");
 }
 
 /// Metadata of the shot for the overlay window; only valid while a capture is
