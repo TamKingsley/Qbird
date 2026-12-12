@@ -201,6 +201,7 @@ function renderDetail(task: Task): string {
         ${canFinish && !TERMINAL.has(task.group) ? `<button class="task-btn danger" data-act="advance" data-to="terminated" data-op="terminate">${esc(t("task.action.terminate"))}</button>` : ""}
         ${role === "initiator" && locked ? `<button class="task-btn" data-act="advance" data-to="todo" data-op="restart">${esc(t("task.action.restart"))}</button>` : ""}
         ${locked ? `<button class="task-btn" data-act="archive-export">${esc(t("task.archive.export"))}</button>` : ""}
+        ${role === "initiator" ? `<button class="task-btn" data-act="transfer">${esc(t("task.transfer"))}</button>` : ""}
       </div>
     </div>
     ${locked ? `<div class="task-lock">${esc(t("task.locked"))}</div>` : ""}
@@ -265,6 +266,9 @@ function wire(): void {
   app
     .querySelector<HTMLElement>('[data-act="archive-export"]')
     ?.addEventListener("click", exportReport);
+  app
+    .querySelector<HTMLElement>('[data-act="transfer"]')
+    ?.addEventListener("click", transferOwnership);
   app.querySelector<HTMLElement>('[data-act="back"]')?.addEventListener("click", () => {
     selectedId = null;
     render();
@@ -495,6 +499,18 @@ async function exportTasks(): Promise<void> {
   });
   if (!path) return;
   await invoke("v1_tasks_export_to", { path });
+}
+
+async function transferOwnership(): Promise<void> {
+  if (!selectedId) return;
+  const target = window.prompt(t("task.transfer"));
+  if (!target?.trim()) return;
+  await invoke("v1_tasks_transfer", {
+    id: selectedId,
+    currentInitiator: myFingerprint || "local",
+    newInitiator: target.trim(),
+  });
+  await refresh();
 }
 
 async function exportReport(): Promise<void> {

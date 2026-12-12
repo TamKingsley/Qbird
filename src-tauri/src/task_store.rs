@@ -1131,6 +1131,43 @@ impl TaskStore {
         Ok((done, total))
     }
 
+    // ---- Ownership transfer (FR6) ----------------------------------------
+
+    /// Transfers initiator ownership to another member. Only the current
+    /// initiator may do this; the old initiator becomes a manager (keeps
+    /// oversight) and the target is promoted to initiator. The task row's
+    /// `owner_fingerprint` is updated so visibility/role resolution follows.
+    pub fn transfer_ownership(
+        &mut self,
+        task_id: &str,
+        current_initiator: &str,
+        new_initiator: &str,
+    ) -> Result<(), String> {
+        if self.role_of(task_id, current_initiator)?.as_deref() != Some("initiator") {
+            return Err("只有发起人可以转移归属".to_owned());
+        }
+        if current_initiator == new_initiator {
+            return Err("不能转移给自己".to_owned());
+        }
+        if self.role_of(task_id, new_initiator)?.is_none() {
+            return Err("新发起人必须是任务成员".to_owned());
+        }
+        // Demote old initiator to manager, promote target to initiator.
+        self.conn.execute(
+            "UPDATE task_members SET role='manager' WHERE task_id=?1 AND fingerprint=?2",
+            params![task_id, current_initiator],
+        ).map_err(|e| e.to_string())?;
+        self.conn.execute(
+            "UPDATE task_members SET role='initiator' WHERE task_id=?1 AND fingerprint=?2",
+            params![task_id, new_initiator],
+        ).map_err(|e| e.to_string())?;
+        self.conn.execute(
+            "UPDATE tasks SET owner_fingerprint=?2, lamport=?3, updated_at=?4 WHERE id=?1",
+            params![task_id, new_initiator, self.next_lamport()?, now_secs()],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     // ---- Task links (FR13) -----------------------------------------------
 
     pub fn add_link(&mut self, task_id: &str, related_task_id: &str, kind: &str) -> Result<TaskLink, String> {
@@ -1844,6 +1881,26 @@ mod tests {
         assert!(report.contains("advance"));
         assert!(report.contains("评审通过"));
         assert!(report.contains("## 活动日志"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ownership_transfer_promotes_and_demotes() {
+        let dir = temp_dir("transfer");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let t = store.create(&NewTask {
+            title: "转移归属".into(), owner_fingerprint: "fp-old".into(), ..Default::default()
+        }).unwrap();
+        store.add_member(&t.id, "fp-new", TaskRole::Manager).unwrap();
+        // Non-initiator cannot transfer.
+        assert!(store.transfer_ownership(&t.id, "fp-new", "fp-old").is_err());
+        // Initiator transfers to a member.
+        store.transfer_ownership(&t.id, "fp-old", "fp-new").unwrap();
+        assert_eq!(store.role_of(&t.id, "fp-new").unwrap().as_deref(), Some("initiator"));
+        assert_eq!(store.role_of(&t.id, "fp-old").unwrap().as_deref(), Some("manager"));
+        assert_eq!(store.get(&t.id).unwrap().unwrap().owner_fingerprint, "fp-new");
+        // Cannot transfer to a non-member.
+        assert!(store.transfer_ownership(&t.id, "fp-new", "fp-x").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

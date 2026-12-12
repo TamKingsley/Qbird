@@ -444,6 +444,7 @@ pub fn run() {
             tasks::v1_tasks_export_to,
             tasks::v1_tasks_import_from,
             tasks::v1_tasks_export_report,
+            tasks::v1_tasks_transfer,
             app_state::v1_scan_blacklist,
             app_state::v1_set_scan_blacklist,
             app_state::v1_scan_range,

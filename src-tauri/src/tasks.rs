@@ -508,3 +508,22 @@ pub fn v1_tasks_export_report(
         .map_err(|e| format!("写入报告失败: {e}"))?;
     Ok(())
 }
+
+// ---- Ownership transfer (FR6) ---------------------------------------------
+
+#[tauri::command]
+pub fn v1_tasks_transfer(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    current_initiator: String,
+    new_initiator: String,
+) -> Result<(), String> {
+    let mut s = store(&state)?;
+    s.transfer_ownership(&id, &current_initiator, &new_initiator)?;
+    let _ = s.append_event(&NewEvent {
+        task_id: id, actor_fingerprint: current_initiator, op: "transfer".into(),
+        payload: new_initiator.clone(), reason: None, before: None, after: Some(new_initiator),
+        signature: Some("owner-signed".into()),
+    });
+    Ok(())
+}
