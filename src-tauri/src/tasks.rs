@@ -454,3 +454,41 @@ pub fn v1_tasks_link_remove(
 ) -> Result<(), String> {
     store(&state)?.remove_link(&id)
 }
+
+// ---- Export / import (FR8) ------------------------------------------------
+
+#[tauri::command]
+pub fn v1_tasks_export(state: tauri::State<'_, TaskState>) -> Result<String, String> {
+    store(&state)?.export_json()
+}
+
+#[tauri::command]
+pub fn v1_tasks_import(
+    state: tauri::State<'_, TaskState>,
+    json: String,
+) -> Result<usize, String> {
+    store(&state)?.import_json(&json)
+}
+
+#[tauri::command]
+pub fn v1_tasks_export_to(
+    state: tauri::State<'_, TaskState>,
+    path: String,
+) -> Result<(), String> {
+    use std::io::Write as _;
+    let json = store(&state)?.export_json()?;
+    let mut file = std::fs::File::create(&path).map_err(|e| format!("创建任务包失败: {e}"))?;
+    file.write_all(json.as_bytes())
+        .map_err(|e| format!("写入任务包失败: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn v1_tasks_import_from(
+    state: tauri::State<'_, TaskState>,
+    path: String,
+) -> Result<usize, String> {
+    let json = std::fs::read_to_string(&path)
+        .map_err(|e| format!("读取任务包失败: {e}"))?;
+    store(&state)?.import_json(&json)
+}

@@ -137,6 +137,8 @@ function render(): void {
       <header class="task-top">
         <div class="task-brand"><span class="task-dot"></span>${esc(t("task.title"))}</div>
         <div class="task-top-actions">
+          <button class="task-btn" data-act="export">${esc(t("task.export"))}</button>
+          <button class="task-btn" data-act="import">${esc(t("task.import"))}</button>
           <button class="task-btn primary" data-act="new">＋ ${esc(t("task.new"))}</button>
         </div>
       </header>
@@ -257,6 +259,8 @@ function wire(): void {
     });
   });
   app.querySelector<HTMLElement>('[data-act="new"]')?.addEventListener("click", openCreate);
+  app.querySelector<HTMLElement>('[data-act="export"]')?.addEventListener("click", exportTasks);
+  app.querySelector<HTMLElement>('[data-act="import"]')?.addEventListener("click", importTasks);
   app.querySelector<HTMLElement>('[data-act="back"]')?.addEventListener("click", () => {
     selectedId = null;
     render();
@@ -476,6 +480,27 @@ async function loadMembers(taskId: string): Promise<void> {
 async function openTask(id: string): Promise<void> {
   selectedId = id;
   render();
+}
+
+async function exportTasks(): Promise<void> {
+  if (!isTauri()) return;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const path = await save({
+    defaultPath: "qbird-tasks.json",
+    filters: [{ name: "JSON", extensions: ["json"] }],
+  });
+  if (!path) return;
+  await invoke("v1_tasks_export_to", { path });
+}
+
+async function importTasks(): Promise<void> {
+  if (!isTauri()) return;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const path = await open({ filters: [{ name: "JSON", extensions: ["json"] }] });
+  if (!path || typeof path !== "string") return;
+  const added = await invoke<number>("v1_tasks_import_from", { path });
+  await refresh();
+  window.alert(t("task.import.done", { n: added }));
 }
 
 function openCreate(): void {

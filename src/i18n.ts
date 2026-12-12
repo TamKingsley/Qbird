@@ -727,6 +727,9 @@ const dict: Record<string, Entry> = {
   'task.activity': { zh: '活动日志', tw: '活動日誌', en: 'Activity' },
   'task.activity.none': { zh: '暂无变更记录', tw: '暫無變更記錄', en: 'No changes recorded' },
   'task.activity.reason': { zh: '原因', tw: '原因', en: 'Reason' },
+  'task.export': { zh: '导出任务包', tw: '匯出任務包', en: 'Export' },
+  'task.import': { zh: '导入任务包', tw: '匯入任務包', en: 'Import' },
+  'task.import.done': { zh: '导入完成，新增 {n} 个任务', tw: '匯入完成，新增 {n} 個任務', en: 'Imported {n} tasks' },
   // sticker picker: sending, per-sticker actions and group management
   '发送此表情': { zh: '发送此表情', tw: '傳送此表情', en: 'Send this sticker' },
   '移动到分组…': { zh: '移动到分组…', tw: '移動到分組…', en: 'Move to group…' },

@@ -1204,6 +1204,147 @@ impl TaskStore {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+
+    // ---- Export / import (FR8) -------------------------------------------
+
+    /// Serialize the entire task database into a portable JSON snapshot. The
+    /// format is deliberately plain JSON (not a binary SQLite copy) so it is
+    /// version-tolerant and reviewable; the trust boundary is the local disk.
+    pub fn export_json(&self) -> Result<String, String> {
+        let tables = [
+            "tasks", "task_members", "task_comments", "task_subtasks", "task_events", "task_links",
+        ];
+        let mut root = serde_json::Map::new();
+        root.insert(
+            "schemaVersion".to_owned(),
+            serde_json::json!(SCHEMA_VERSION),
+        );
+        root.insert(
+            "exportedAt".to_owned(),
+            serde_json::json!(now_secs()),
+        );
+        for table in tables {
+            let mut stmt = self
+                .conn
+                .prepare(&format!("SELECT * FROM {table}"))
+                .map_err(|e| e.to_string())?;
+            let columns: Vec<String> = (0..stmt.column_count())
+                .map(|i| stmt.column_name(i).unwrap_or("").to_owned())
+                .collect();
+            let rows = stmt
+                .query_map([], |row| {
+                    let mut obj = serde_json::Map::new();
+                    for (i, col) in columns.iter().enumerate() {
+                        let value: rusqlite::types::ValueRef<'_> = row.get_ref(i)?;
+                        let json = match value {
+                            rusqlite::types::ValueRef::Null => serde_json::Value::Null,
+                            rusqlite::types::ValueRef::Integer(v) => serde_json::json!(v),
+                            rusqlite::types::ValueRef::Real(v) => serde_json::json!(v),
+                            rusqlite::types::ValueRef::Text(v) => {
+                                serde_json::json!(String::from_utf8_lossy(v))
+                            }
+                            rusqlite::types::ValueRef::Blob(v) => {
+                                serde_json::json!(v)
+                            }
+                        };
+                        obj.insert(col.clone(), json);
+                    }
+                    Ok(serde_json::Value::Object(obj))
+                })
+                .map_err(|e| e.to_string())?;
+            let list: Vec<serde_json::Value> = rows
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            root.insert(table.to_owned(), serde_json::json!(list));
+        }
+        serde_json::to_string_pretty(&serde_json::Value::Object(root))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Import a snapshot produced by `export_json`. Idempotent: rows whose
+    /// primary key already exists are skipped (INSERT OR IGNORE). Returns the
+    /// number of tasks added.
+    pub fn import_json(&mut self, json: &str) -> Result<usize, String> {
+        let root: serde_json::Value = serde_json::from_str(json)
+            .map_err(|e| format!("任务包不是有效 JSON: {e}"))?;
+        let version = root.get("schemaVersion").and_then(|v| v.as_i64()).unwrap_or(0);
+        if version > SCHEMA_VERSION {
+            return Err(format!("任务包版本 {version} 高于当前支持的 {SCHEMA_VERSION}"));
+        }
+        // Order matters: parents before children (FK constraints are ON).
+        let order = [
+            ("tasks", "id"),
+            ("task_members", "task_id"),
+            ("task_comments", "id"),
+            ("task_subtasks", "id"),
+            ("task_events", "id"),
+            ("task_links", "id"),
+        ];
+        let mut tasks_added = 0usize;
+        self.conn
+            .execute_batch("PRAGMA foreign_keys=OFF; BEGIN;")
+            .map_err(|e| e.to_string())?;
+        let result = (|| -> Result<(), String> {
+            for (table, _key) in order {
+                let rows = match root.get(table).and_then(|v| v.as_array()) {
+                    Some(rows) => rows,
+                    None => continue,
+                };
+                if rows.is_empty() {
+                    continue;
+                }
+                // Derive column list from the first row.
+                let first = rows[0].as_object().ok_or_else(|| format!("{table} 行格式错误"))?;
+                let columns: Vec<&str> = first.keys().map(String::as_str).collect();
+                let placeholders = (1..=columns.len())
+                    .map(|i| format!("?{i}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!(
+                    "INSERT OR IGNORE INTO {table} ({}) VALUES ({})",
+                    columns.join(","),
+                    placeholders
+                );
+                for row in rows {
+                    let obj = row.as_object().ok_or_else(|| format!("{table} 行格式错误"))?;
+                    let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+                    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+                    for col in &columns {
+                        let v = obj.get(*col).cloned().unwrap_or(serde_json::Value::Null);
+                        values.push(match v {
+                            serde_json::Value::Null => rusqlite::types::Value::Null,
+                            serde_json::Value::Bool(b) => rusqlite::types::Value::Integer(b as i64),
+                            serde_json::Value::Number(n) => {
+                                if let Some(i) = n.as_i64() {
+                                    rusqlite::types::Value::Integer(i)
+                                } else {
+                                    rusqlite::types::Value::Real(n.as_f64().unwrap_or(0.0))
+                                }
+                            }
+                            serde_json::Value::String(s) => rusqlite::types::Value::Text(s),
+                            other => rusqlite::types::Value::Text(other.to_string()),
+                        });
+                    }
+                    stmt.execute(rusqlite::params_from_iter(values))
+                        .map_err(|e| format!("导入 {table} 失败: {e}"))?;
+                }
+                if table == "tasks" {
+                    tasks_added = rows.len();
+                }
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT; PRAGMA foreign_keys=ON;").map_err(|e| e.to_string())?;
+                Ok(tasks_added)
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK; PRAGMA foreign_keys=ON;");
+                Err(e)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1557,6 +1698,56 @@ mod tests {
         // Adding again is idempotent (one row).
         store.add_link(&b.id, &a.id, "supplement").unwrap();
         assert_eq!(store.links_for(&b.id).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_import_roundtrip_is_lossless_and_idempotent() {
+        let dir1 = temp_dir("export");
+        let dir2 = temp_dir("import");
+        let mut a = TaskStore::open(&dir1).unwrap();
+        let t = a.create(&NewTask {
+            title: "要备份的任务".into(), body: Some("正文".into()), owner_fingerprint: "fp-a".into(),
+            ..Default::default()
+        }).unwrap();
+        a.add_member(&t.id, "fp-b", TaskRole::Executor).unwrap();
+        a.add_comment(&NewComment {
+            task_id: t.id.clone(), author_fingerprint: "fp-b".into(), body: "一条评论".into(),
+            ..Default::default()
+        }).unwrap();
+        a.add_subtask(&NewSubtask {
+            parent_task_id: t.id.clone(), title: "子项".into(), assignee_fingerprint: "fp-b".into(),
+        }).unwrap();
+        a.append_event(&NewEvent {
+            task_id: t.id.clone(), actor_fingerprint: "fp-a".into(), op: "advance".into(),
+            payload: "{}".into(), reason: Some("测试".into()), before: None, after: None, signature: None,
+        }).unwrap();
+        let snapshot = a.export_json().unwrap();
+        assert!(snapshot.contains("要备份的任务"));
+
+        let mut b = TaskStore::open(&dir2).unwrap();
+        let added = b.import_json(&snapshot).unwrap();
+        assert_eq!(added, 1);
+        assert_eq!(b.list().unwrap().len(), 1);
+        assert_eq!(b.members(&t.id).unwrap().len(), 2);
+        assert_eq!(b.comments_for(&t.id, "fp-a").unwrap().len(), 1);
+        assert_eq!(b.subtasks_for(&t.id, "fp-a").unwrap().len(), 1);
+        assert_eq!(b.events(&t.id).unwrap().len(), 1); // the manually appended advance event
+        // Importing twice must not duplicate anything.
+        b.import_json(&snapshot).unwrap();
+        assert_eq!(b.list().unwrap().len(), 1);
+        assert_eq!(b.events(&t.id).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir1);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn import_rejects_future_version() {
+        let dir = temp_dir("bad-version");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let bad = r#"{"schemaVersion":999,"tasks":[]}"#;
+        assert!(store.import_json(bad).is_err());
+        assert!(store.import_json("not json").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }
