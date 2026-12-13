@@ -162,6 +162,10 @@ pub enum Payload {
     /// Recall metadata can create a placeholder without transmitting the original body.
     RecallDirectPlaceholder { id: String, message_id: String, created_at: i64, logical: i64 },
     RecallGroupPlaceholder { id: String, group_id: String, message_id: String, created_at: i64, logical: i64 },
+    /// One replicated collaborative-task event. `to` is the intended recipient
+    /// fingerprint (routing/audit only); `event` is the serialized TaskEvent.
+    /// Delivered as control data: it never enters chat history or unread counts.
+    TaskEvent { id: String, to: String, event: String },
 }
 
 /// Decoded avatar budget shared by the wire, storage and UI (96 KiB).
@@ -448,6 +452,9 @@ fn validate(payload: &Payload) -> io::Result<()> {
         Payload::ProfileAvatarResponse { id, size }
             if valid_id(id) && (*size as usize) <= crate::avatar::MAX_AVATAR_BYTES => Ok(()),
         Payload::ProfileName { name } if valid_group_name(name) => Ok(()),
+        Payload::TaskEvent { id, to, event }
+            if valid_id(id) && to.len() <= 64 && to.bytes().all(|b| b.is_ascii_alphanumeric())
+                && !event.is_empty() && event.len() <= MAX_BODY => Ok(()),
         _ => Err(invalid("invalid message payload")),
     }
 }
@@ -888,5 +895,25 @@ mod tests {
             reply_preview: Some("p".repeat(MAX_REPLY_PREVIEW + 1)) }).is_err());
         assert!(write_frame(Vec::new(), &Payload::Text { id: "m4".into(), body: "re".into(), created_at: 1, logical: 4,
             reply_to: None, reply_sender: Some("Alice".into()), reply_preview: None }).is_err());
+    }
+
+    #[test]
+    fn task_event_roundtrip_and_limits() {
+        let event = Payload::TaskEvent {
+            id: "evt-1".into(),
+            to: "a".repeat(64),
+            event: r#"{"op":"comment_add","task_id":"t1"}"#.into(),
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &event).unwrap();
+        assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), event);
+
+        // Empty event body, oversized body, and non-hex recipient are rejected.
+        assert!(write_frame(Vec::new(), &Payload::TaskEvent {
+            id: "e".into(), to: String::new(), event: String::new() }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::TaskEvent {
+            id: "e".into(), to: "a".repeat(64), event: "x".repeat(MAX_BODY + 1) }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::TaskEvent {
+            id: "e".into(), to: "not-hex!".into(), event: "{}".into() }).is_err());
     }
 }

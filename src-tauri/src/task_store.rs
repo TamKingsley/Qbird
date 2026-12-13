@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Bump whenever the schema changes. Kept in `meta` as `schema_version`.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 pub fn now_secs() -> i64 {
     SystemTime::now()
@@ -120,6 +120,17 @@ pub struct Task {
     pub lamport: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Per-field stamps for conflict-free merging of concurrent edits.
+    /// Keys mirror task columns (`title` / `body` / `group` / `status` / `due_at`).
+    pub field_lamports: std::collections::HashMap<String, FieldStamp>,
+}
+
+/// A field's last-write stamp: Lamport counter plus the writer's fingerprint.
+/// Equal counters are broken by fingerprint so every replica converges.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FieldStamp {
+    pub l: i64,
+    pub a: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -326,7 +337,8 @@ impl TaskStore {
                     source_refs TEXT NOT NULL DEFAULT '[]',
                     lamport INTEGER NOT NULL DEFAULT 0,
                     created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL
+                    updated_at INTEGER NOT NULL,
+                    field_lamports TEXT NOT NULL DEFAULT '{}'
                 );
                 CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner_fingerprint);
                 CREATE TABLE IF NOT EXISTS task_members (
@@ -383,9 +395,34 @@ impl TaskStore {
                     created_at INTEGER NOT NULL,
                     UNIQUE (task_id, related_task_id)
                 );
+                CREATE TABLE IF NOT EXISTS task_outbox (
+                    id TEXT PRIMARY KEY,
+                    event_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
             )
             .map_err(|e| format!("任务建表失败: {e}"))?;
+        // Idempotent additive migration for databases created before field-level
+        // LWW. PRAGMA table_info guards against duplicate-column errors when a
+        // migration test rolls user_version back but the column already exists.
+        let has_field_lamports = {
+            let mut stmt = self
+                .conn
+                .prepare("PRAGMA table_info(tasks)")
+                .map_err(|e| format!("任务表结构读取失败: {e}"))?;
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| format!("任务表结构读取失败: {e}"))?
+                .filter_map(Result::ok)
+                .collect();
+            names.iter().any(|name| name == "field_lamports")
+        };
+        if !has_field_lamports {
+            self.conn
+                .execute("ALTER TABLE tasks ADD COLUMN field_lamports TEXT NOT NULL DEFAULT '{}'", [])
+                .map_err(|e| format!("任务字段时钟迁移失败: {e}"))?;
+        }
         // Idempotent version bump: later code may add columns guarded by
         // PRAGMA table_info; this stores the current schema level only.
         self.conn
@@ -423,6 +460,7 @@ impl TaskStore {
     fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         let due_reminders: String = row.get(7)?;
         let source_refs: String = row.get(9)?;
+        let field_lamports: String = row.get(13)?;
         Ok(Task {
             id: row.get(0)?,
             title: row.get(1)?,
@@ -437,12 +475,13 @@ impl TaskStore {
             lamport: row.get(10)?,
             created_at: row.get(11)?,
             updated_at: row.get(12)?,
+            field_lamports: serde_json::from_str(&field_lamports).unwrap_or_default(),
         })
     }
 
     const TASK_COLS: &'static str =
         "id, title, body, grp, owner_fingerprint, status, due_at, due_reminders,
-         remind_at, source_refs, lamport, created_at, updated_at";
+         remind_at, source_refs, lamport, created_at, updated_at, field_lamports";
 
     pub fn create(&mut self, input: &NewTask) -> Result<Task, String> {
         if input.title.trim().is_empty() {
@@ -524,7 +563,7 @@ impl TaskStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
-    pub fn update(&mut self, id: &str, patch: &TaskPatch) -> Result<Task, String> {
+    pub fn update(&mut self, id: &str, patch: &TaskPatch, actor: &str) -> Result<Task, String> {
         let current = self.get(id)?.ok_or_else(|| "任务不存在".to_owned())?;
         let lamport = self.next_lamport()?;
         let title = patch.title.as_ref().map(|s| s.trim()).unwrap_or(&current.title);
@@ -546,10 +585,21 @@ impl TaskStore {
             .clone()
             .unwrap_or_else(|| current.due_reminders.clone());
         let due_reminders = serde_json::to_string(&due_reminders).map_err(|e| e.to_string())?;
+        // Field-level Lamport stamps: locally edited fields get this write's
+        // stamp; untouched fields keep theirs. This is what lets concurrent
+        // offline edits to different fields merge without clobbering.
+        let mut field_lamports = current.field_lamports.clone();
+        let stamp = || FieldStamp { l: lamport, a: actor.to_owned() };
+        if patch.title.is_some() { field_lamports.insert("title".into(), stamp()); }
+        if patch.body.is_some() { field_lamports.insert("body".into(), stamp()); }
+        if patch.group.is_some() { field_lamports.insert("group".into(), stamp()); }
+        if patch.status.is_some() { field_lamports.insert("status".into(), stamp()); }
+        if patch.due_at.is_some() || patch.clear_due_at { field_lamports.insert("due_at".into(), stamp()); }
+        let field_lamports = serde_json::to_string(&field_lamports).map_err(|e| e.to_string())?;
         self.conn
             .execute(
                 "UPDATE tasks SET title=?2, body=?3, grp=?4, status=?5, due_at=?6,
-                    due_reminders=?7, remind_at=?8, lamport=?9, updated_at=?10
+                    due_reminders=?7, remind_at=?8, lamport=?9, updated_at=?10, field_lamports=?11
                  WHERE id=?1",
                 params![
                     id,
@@ -562,6 +612,7 @@ impl TaskStore {
                     remind_at,
                     lamport,
                     now_secs(),
+                    field_lamports,
                 ],
             )
             .map_err(|e| format!("更新任务失败: {e}"))?;
@@ -758,52 +809,68 @@ impl TaskStore {
     /// only changes when the event's Lamport stamp is newer than the task's.
     /// Permission ops (member_add/remove, transfer) are validated by the caller
     /// before reaching here.
+    /// Replay a remote event with field-level LWW. Every field is stamped with
+    /// `(lamport, actor)`; an incoming field wins only when its stamp is greater
+    /// (lamport first, then actor fingerprint). This lets two replicas that
+    /// edited *different* fields while offline merge both edits, and makes
+    /// conflicting edits to the *same* field converge deterministically.
     pub fn replay_event(&mut self, event: &TaskEvent) -> Result<(), String> {
-        if let Some(task) = self.get(&event.task_id)? {
-            if event.lamport <= task.lamport {
-                return Ok(()); // stale event, LWW discards it
-            }
-        }
         let payload: serde_json::Value =
             serde_json::from_str(&event.payload).unwrap_or(serde_json::Value::Null);
         match event.op.as_str() {
             "update" | "advance" | "regress" | "done" | "terminate" | "restart" => {
-                let patch = TaskPatch {
-                    title: payload.get("title").and_then(|v| v.as_str()).map(str::to_owned),
-                    body: payload.get("body").and_then(|v| v.as_str()).map(str::to_owned),
-                    group: payload.get("group").and_then(|v| v.as_str()).map(str::to_owned),
-                    status: payload.get("status").and_then(|v| v.as_str()).map(str::to_owned),
-                    ..Default::default()
+                let mut current = self.get(&event.task_id)?.ok_or_else(|| "任务不存在".to_owned())?;
+                // Field stamps carried by the event; fall back to the event's
+                // own stamp for an older sender that does not send per-field data.
+                let incoming_stamps: std::collections::HashMap<String, FieldStamp> =
+                    serde_json::from_value(payload.get("_fieldLamports").cloned().unwrap_or(serde_json::Value::Null))
+                        .unwrap_or_default();
+                let fallback = FieldStamp { l: event.lamport, a: event.actor_fingerprint.clone() };
+                // Snapshot local stamps up-front so the read-only comparison does
+                // not hold a borrow while we mutate `current.field_lamports`.
+                let local_stamps = current.field_lamports.clone();
+                let field_stamp = |name: &str| -> FieldStamp {
+                    incoming_stamps.get(name).cloned().unwrap_or_else(|| fallback.clone())
                 };
-                self.update_with_lamport(&event.task_id, &patch, event.lamport)?;
+                let wins = |name: &str| -> bool {
+                    let incoming = field_stamp(name);
+                    let local = local_stamps.get(name).cloned()
+                        .unwrap_or(FieldStamp { l: 0, a: String::new() });
+                    (incoming.l, incoming.a.as_str()) > (local.l, local.a.as_str())
+                };
+
+                let mut changed = false;
+                if let Some(v) = payload.get("title").and_then(|v| v.as_str()) {
+                    if wins("title") { current.title = v.to_owned(); current.field_lamports.insert("title".into(), field_stamp("title")); changed = true; }
+                }
+                if let Some(v) = payload.get("body").and_then(|v| v.as_str()) {
+                    if wins("body") { current.body = v.to_owned(); current.field_lamports.insert("body".into(), field_stamp("body")); changed = true; }
+                }
+                if let Some(v) = payload.get("group").and_then(|v| v.as_str()) {
+                    if wins("group") { current.group = v.to_owned(); current.field_lamports.insert("group".into(), field_stamp("group")); changed = true; }
+                }
+                if let Some(v) = payload.get("status").and_then(|v| v.as_str()) {
+                    if wins("status") { current.status = v.to_owned(); current.field_lamports.insert("status".into(), field_stamp("status")); changed = true; }
+                }
+                // The entity Lamport water-mark always advances so later events
+                // are not discarded; only field *values* are gated above.
+                if event.lamport > current.lamport { current.lamport = event.lamport; }
+                if changed {
+                    let stamps = serde_json::to_string(&current.field_lamports).map_err(|e| e.to_string())?;
+                    self.conn.execute(
+                        "UPDATE tasks SET title=?2, body=?3, grp=?4, status=?5, lamport=?6, field_lamports=?7, updated_at=?8 WHERE id=?1",
+                        params![event.task_id, current.title, current.body, current.group, current.status, current.lamport, stamps, now_secs()],
+                    ).map_err(|e| format!("重放事件失败: {e}"))?;
+                } else {
+                    // Even if no field changed, advance the water-mark.
+                    self.conn.execute(
+                        "UPDATE tasks SET lamport=?2 WHERE id=?1",
+                        params![event.task_id, current.lamport],
+                    ).map_err(|e| format!("重放事件失败: {e}"))?;
+                }
             }
             _ => {} // create/member ops handled by their own idempotent commands
         }
-        Ok(())
-    }
-
-    fn update_with_lamport(
-        &mut self,
-        id: &str,
-        patch: &TaskPatch,
-        lamport: i64,
-    ) -> Result<(), String> {
-        let current = self.get(id)?.ok_or_else(|| "任务不存在".to_owned())?;
-        self.conn
-            .execute(
-                "UPDATE tasks SET title=?2, body=?3, grp=?4, status=?5, lamport=?6, updated_at=?7
-                 WHERE id=?1",
-                params![
-                    id,
-                    patch.title.clone().unwrap_or_else(|| current.title.clone()),
-                    patch.body.clone().unwrap_or_else(|| current.body.clone()),
-                    patch.group.clone().unwrap_or_else(|| current.group.clone()),
-                    patch.status.clone().unwrap_or_else(|| current.status.clone()),
-                    lamport,
-                    now_secs(),
-                ],
-            )
-            .map_err(|e| format!("重放事件失败: {e}"))?;
         Ok(())
     }
 
@@ -1451,6 +1518,185 @@ impl TaskStore {
         }
         Ok(out)
     }
+
+    // ---- Sync outbox -----------------------------------------------------
+
+    /// Apply a fully remote event: temporarily relax foreign keys so an entity
+    /// can land before its parent task arrives on a lossy/reordered channel.
+    /// The store still stays internally consistent because events are idempotent.
+    pub fn apply_remote_event_full(&mut self, event: &TaskEvent) -> Result<(), String> {
+        if self.has_event(&event.id)? { return Ok(()); }
+        self.conn.execute_batch("PRAGMA foreign_keys=OFF;").map_err(|e| e.to_string())?;
+        let result = self.apply_remote_event(event).and_then(|_| {
+            self.replay_event(event)?;
+            self.apply_remote_entity(event)
+        });
+        let _ = self.conn.execute_batch("PRAGMA foreign_keys=ON;");
+        result
+    }
+
+    /// Queue an event for broadcast. Idempotent by event id so a retry after a
+    /// crash never duplicates delivery.
+    pub fn outbox_push(&self, id: &str, event_json: &str) -> Result<(), String> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO task_outbox (id, event_json, created_at) VALUES (?1, ?2, ?3)",
+            params![id, event_json, now_secs()],
+        ).map_err(|e| format!("事件入队失败: {e}"))?;
+        Ok(())
+    }
+
+    pub fn outbox_all(&self) -> Result<Vec<(String, String)>, String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, event_json FROM task_outbox ORDER BY created_at ASC, id ASC"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn outbox_remove(&self, id: &str) -> Result<(), String> {
+        self.conn.execute("DELETE FROM task_outbox WHERE id=?1", params![id])
+            .map_err(|e| format!("事件出队失败: {e}"))?;
+        Ok(())
+    }
+
+    /// Idempotently materialise an entity carried by a remote event. All writes
+    /// are INSERT OR IGNORE / keyed upserts, so replaying an event is harmless.
+    pub fn apply_remote_entity(&mut self, event: &TaskEvent) -> Result<(), String> {
+        let payload: serde_json::Value =
+            serde_json::from_str(&event.payload).unwrap_or(serde_json::Value::Null);
+        let Some(kind) = payload.get("_kind").and_then(|v| v.as_str()) else {
+            return Ok(()); // field-only update, handled by replay_event
+        };
+        let data = payload.get("_data").cloned().unwrap_or(serde_json::Value::Null);
+        match kind {
+            "task" => {
+                self.upsert_remote_task(&data)?;
+                // Replicate the creator's member snapshot so recipients can act
+                // on the task immediately. Keyed writes keep it idempotent.
+                let members = payload.get("_members").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                for m in members {
+                    let fp = m.get("fingerprint").and_then(|v| v.as_str()).unwrap_or("");
+                    let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("executor");
+                    if fp.is_empty() { continue; }
+                    self.set_member_raw(&event.task_id, fp, TaskRole::parse(role).unwrap_or(TaskRole::Executor))?;
+                }
+                if !event.actor_fingerprint.is_empty() {
+                    self.set_member_raw(&event.task_id, &event.actor_fingerprint, TaskRole::Initiator)?;
+                }
+                Ok(())
+            }
+            "comment" => self.upsert_remote_comment(&data),
+            "subtask" => self.upsert_remote_subtask(&data),
+            "link" => self.upsert_remote_link(&data),
+            "member_add" => {
+                // Materialise the carried task snapshot first (idempotent), so a
+                // peer added later still has the task entity and full roster.
+                if let Some(snapshot) = payload.get("_task").filter(|v| !v.is_null()) {
+                    self.upsert_remote_task(snapshot)?;
+                }
+                let fp = data.as_str().unwrap_or("");
+                let role = payload.get("_role").and_then(|v| v.as_str()).unwrap_or("executor");
+                if fp.is_empty() { return Ok(()); }
+                self.set_member_raw(&event.task_id, fp, TaskRole::parse(role).unwrap_or(TaskRole::Executor))
+            }
+            "member_remove" => {
+                let fp = data.as_str().unwrap_or("");
+                if fp.is_empty() { return Ok(()); }
+                self.conn.execute(
+                    "DELETE FROM task_members WHERE task_id=?1 AND fingerprint=?2",
+                    params![event.task_id, fp],
+                ).map_err(|e| e.to_string())?;
+                Ok(())
+            }
+            "delete" => self.delete(&event.task_id),
+            "transfer" => {
+                let new_initiator = data.as_str().unwrap_or("");
+                let old_initiator = payload.get("_old").and_then(|v| v.as_str()).unwrap_or("");
+                if new_initiator.is_empty() { return Ok(()); }
+                self.conn.execute(
+                    "UPDATE task_members SET role='manager' WHERE task_id=?1 AND fingerprint=?2",
+                    params![event.task_id, old_initiator],
+                ).map_err(|e| e.to_string())?;
+                self.conn.execute(
+                    "INSERT INTO task_members(task_id, fingerprint, role) VALUES(?1,?2,'initiator')
+                     ON CONFLICT(task_id, fingerprint) DO UPDATE SET role='initiator'",
+                    params![event.task_id, new_initiator],
+                ).map_err(|e| e.to_string())?;
+                self.conn.execute(
+                    "UPDATE tasks SET owner_fingerprint=?2 WHERE id=?1",
+                    params![event.task_id, new_initiator],
+                ).map_err(|e| e.to_string())?;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn upsert_remote_task(&mut self, data: &serde_json::Value) -> Result<(), String> {
+        let get_str = |k: &str| data.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let due_reminders = data.get("dueReminders").cloned().unwrap_or(serde_json::json!([])).to_string();
+        let source_refs = data.get("sourceRefs").cloned().unwrap_or(serde_json::json!([])).to_string();
+        let stamps = data.get("fieldLamports").cloned().unwrap_or(serde_json::json!({})).to_string();
+        self.conn.execute(
+            "INSERT OR IGNORE INTO tasks (id, title, body, grp, owner_fingerprint, status, due_at,
+                due_reminders, remind_at, source_refs, lamport, created_at, updated_at, field_lamports)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            params![get_str("id"), get_str("title"), get_str("body"), get_str("group"),
+                get_str("ownerFingerprint"), get_str("status"),
+                data.get("dueAt").and_then(|v| v.as_i64()),
+                due_reminders, data.get("remindAt").and_then(|v| v.as_i64()), source_refs,
+                data.get("lamport").and_then(|v| v.as_i64()).unwrap_or(0),
+                data.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0),
+                data.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0), stamps],
+        ).map_err(|e| format!("远端任务落库失败: {e}"))?;
+        Ok(())
+    }
+
+    fn upsert_remote_comment(&mut self, data: &serde_json::Value) -> Result<(), String> {
+        let get_str = |k: &str| data.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let opt_str = |k: &str| data.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+        let refs = data.get("sourceRefs").cloned().unwrap_or(serde_json::json!([])).to_string();
+        self.conn.execute(
+            "INSERT INTO task_comments (id, task_id, author_fingerprint, body, scope, parent_id,
+                reply_sender, reply_preview, source_refs, edited_at, lamport, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+             ON CONFLICT(id) DO UPDATE SET body=excluded.body, edited_at=excluded.edited_at, lamport=excluded.lamport",
+            params![get_str("id"), get_str("taskId"), get_str("authorFingerprint"), get_str("body"),
+                get_str("scope"), opt_str("parentId"), opt_str("replySender"), opt_str("replyPreview"),
+                refs, data.get("editedAt").and_then(|v| v.as_i64()),
+                data.get("lamport").and_then(|v| v.as_i64()).unwrap_or(0),
+                data.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0)],
+        ).map_err(|e| format!("远端评论落库失败: {e}"))?;
+        Ok(())
+    }
+
+    fn upsert_remote_subtask(&mut self, data: &serde_json::Value) -> Result<(), String> {
+        let get_str = |k: &str| data.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        self.conn.execute(
+            "INSERT INTO task_subtasks (id, parent_task_id, title, assignee_fingerprint, done, done_at, sort_order)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET title=excluded.title, done=excluded.done, done_at=excluded.done_at",
+            params![get_str("id"), get_str("parentTaskId"), get_str("title"), get_str("assigneeFingerprint"),
+                data.get("done").and_then(|v| v.as_bool()).unwrap_or(false) as i64,
+                data.get("doneAt").and_then(|v| v.as_i64()),
+                data.get("sortOrder").and_then(|v| v.as_i64()).unwrap_or(0)],
+        ).map_err(|e| format!("远端子任务落库失败: {e}"))?;
+        Ok(())
+    }
+
+    fn upsert_remote_link(&mut self, data: &serde_json::Value) -> Result<(), String> {
+        // The remote node may not have this related task yet: foreign keys are
+        // OFF during sync apply, so we store the row and let it resolve later.
+        let get_str = |k: &str| data.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        self.conn.execute(
+            "INSERT OR IGNORE INTO task_links (id, task_id, related_task_id, kind, created_at)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![get_str("id"), get_str("taskId"), get_str("relatedTaskId"), get_str("kind"),
+                data.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0)],
+        ).map_err(|e| format!("远端关联落库失败: {e}"))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1499,6 +1745,7 @@ mod tests {
                     status: Some("active".into()),
                     ..Default::default()
                 },
+                "fp-initiator",
             )
             .unwrap();
         assert_eq!(updated.group, "in_progress");
@@ -1901,6 +2148,52 @@ mod tests {
         assert_eq!(store.get(&t.id).unwrap().unwrap().owner_fingerprint, "fp-new");
         // Cannot transfer to a non-member.
         assert!(store.transfer_ownership(&t.id, "fp-new", "fp-x").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outbox_is_durable_and_idempotent() {
+        let dir = temp_dir("outbox");
+        {
+            let store = TaskStore::open(&dir).unwrap();
+            store.outbox_push("evt-1", r#"{"op":"update"}"#).unwrap();
+            // Re-pushing the same id is a no-op (crash-safe retry).
+            store.outbox_push("evt-1", r#"{"op":"update"}"#).unwrap();
+            store.outbox_push("evt-2", r#"{"op":"comment_add"}"#).unwrap();
+            assert_eq!(store.outbox_all().unwrap().len(), 2);
+        }
+        // Reopen: queued events survive a restart (offline peer scenario).
+        {
+            let store = TaskStore::open(&dir).unwrap();
+            assert_eq!(store.outbox_all().unwrap().len(), 2);
+            store.outbox_remove("evt-1").unwrap();
+            assert_eq!(store.outbox_all().unwrap().len(), 1);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_comment_lands_without_parent_task_first() {
+        // Foreign keys are relaxed during sync apply, so a comment can land
+        // before its task; replaying the same event twice stays idempotent.
+        let dir = temp_dir("remote-comment");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let evt = TaskEvent {
+            id: "c-evt".into(), task_id: "task-not-yet".into(), lamport: 1,
+            actor_fingerprint: "fp-a".into(), op: "comment_add".into(),
+            payload: serde_json::json!({
+                "_kind": "comment",
+                "_data": { "id": "c1", "taskId": "task-not-yet", "authorFingerprint": "fp-a",
+                    "body": "hello", "scope": "task", "createdAt": 1, "lamport": 1 },
+            }).to_string(),
+            reason: String::new(), before: String::new(), after: String::new(),
+            signature: String::new(), created_at: 1,
+        };
+        store.apply_remote_event_full(&evt).unwrap();
+        store.apply_remote_event_full(&evt).unwrap(); // idempotent
+        let comments = store.comments_for("task-not-yet", "fp-a").unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].body, "hello");
         let _ = fs::remove_dir_all(&dir);
     }
 }

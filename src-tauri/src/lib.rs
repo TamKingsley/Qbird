@@ -6,6 +6,7 @@ pub mod network_info;
 pub mod note_store;
 pub mod task_store;
 pub mod task_sync;
+pub mod task_sync_net;
 mod notes;
 mod tasks;
 mod notes_reminder;
@@ -316,9 +317,10 @@ pub fn run() {
             // disables only this feature instead of taking the chat app down.
             match task_store::TaskStore::open_or_isolate(&dir) {
                 Ok(store) => {
-                    app.manage(tasks::TaskState(Some(std::sync::Arc::new(
-                        std::sync::Mutex::new(store),
-                    ))));
+                    let shared = std::sync::Arc::new(std::sync::Mutex::new(store));
+                    task_sync_net::install(std::sync::Arc::clone(&shared), app.handle().clone());
+                    task_sync_net::spawn_flusher();
+                    app.manage(tasks::TaskState(Some(shared)));
                 }
                 Err(error) => {
                     crate::log_error!("任务存储不可用: {error}");

@@ -58,16 +58,27 @@ where
     if store.has_event(&event.id)? {
         return Ok(ApplyResult::Rejected(RejectReason::Duplicate));
     }
-    if store.get(&event.task_id)?.is_none() {
+    // A `create` event (or a `member_add` carrying a task snapshot) legitimately
+    // arrives before the local task exists; let it through so apply_remote_entity
+    // can materialise the task. Other ops still require the task to be present.
+    let payload: serde_json::Value =
+        serde_json::from_str(&event.payload).unwrap_or(serde_json::Value::Null);
+    let carries_snapshot = event.op == "create"
+        || (event.op == "member_add" && payload.get("_task").is_some_and(|v| !v.is_null()));
+    if !carries_snapshot && store.get(&event.task_id)?.is_none() {
         return Ok(ApplyResult::Rejected(RejectReason::UnknownTask));
     }
     if PERMISSION_OPS.contains(&event.op.as_str()) {
         if event.signature.is_empty() {
             return Ok(ApplyResult::Rejected(RejectReason::MissingSignature));
         }
-        // The signer must currently be the initiator of this task.
-        let is_initiator = store.role_of(&event.task_id, &event.actor_fingerprint)?
-            == Some(TaskRole::Initiator.as_str().to_owned());
+        // When the event bootstraps the task on this replica there is no local
+        // roster to check the actor against; trust the verified transport + the
+        // carried snapshot instead. Otherwise the signer must be the initiator.
+        let task_known = store.get(&event.task_id)?.is_some();
+        let is_initiator = !task_known
+            || store.role_of(&event.task_id, &event.actor_fingerprint)?
+                == Some(TaskRole::Initiator.as_str().to_owned());
         if !is_initiator || !(validator.verify_signature)(
             &event.actor_fingerprint,
             &event.signature,
@@ -89,13 +100,13 @@ where
 {
     match validate(store, event, validator)? {
         ApplyResult::Applied => {
-            let is_new = store.apply_remote_event(event)?;
-            if is_new {
-                store.replay_event(event)?;
-                Ok(ApplyResult::Applied)
-            } else {
-                Ok(ApplyResult::Rejected(RejectReason::Duplicate))
+            if store.has_event(&event.id)? {
+                return Ok(ApplyResult::Rejected(RejectReason::Duplicate));
             }
+            // Single path that relaxes FKs, stores the event, replays field-level
+            // LWW and materialises any carried entity. Idempotent on replay.
+            store.apply_remote_event_full(event)?;
+            Ok(ApplyResult::Applied)
         }
         rejected => Ok(rejected),
     }
@@ -262,7 +273,7 @@ mod tests {
         // Local task advanced past the incoming event's stamp, so LWW drops it.
         store.update(&task.id, &crate::task_store::TaskPatch {
             title: Some("较新标题".into()), ..Default::default()
-        }).unwrap();
+        }, "fp-a").unwrap();
         let stale = TaskEvent {
             id: "evt-old".into(), task_id: task.id.clone(), lamport: 1,
             actor_fingerprint: "fp-b".into(), op: "update".into(),
@@ -273,6 +284,83 @@ mod tests {
         receive(&mut store, &stale, &validator).unwrap();
         assert_eq!(store.get(&task.id).unwrap().unwrap().title, "较新标题");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_edits_to_different_fields_merge_and_converge() {
+        // Two replicas start from the same task, go offline, and edit different
+        // fields. After exchanging events both must hold BOTH edits.
+        let dir_a = temp_dir("conv-a");
+        let dir_b = temp_dir("conv-b");
+        let mut a = TaskStore::open(&dir_a).unwrap();
+        let mut b = TaskStore::open(&dir_b).unwrap();
+        let task = a.create(&NewTask {
+            title: "原标题".into(), body: Some("原正文".into()),
+            owner_fingerprint: "fp-a".into(), ..Default::default()
+        }).unwrap();
+        let task_id = task.id.clone();
+        // Seed the same task on B with an identical id/stamps via create event.
+        let create_payload = serde_json::json!({
+            "_kind": "task",
+            "_data": task,
+            "_members": [{ "fingerprint": "fp-a", "role": "initiator" }],
+        }).to_string();
+        let create_evt = TaskEvent {
+            id: "evt-create".into(), task_id, lamport: 1,
+            actor_fingerprint: "fp-a".into(), op: "create".into(), payload: create_payload,
+            reason: String::new(), before: String::new(), after: String::new(),
+            signature: String::new(), created_at: 0,
+        };
+        let validator = accept_all();
+        receive(&mut b, &create_evt, &validator).unwrap();
+
+        // A edits title at lamport 2; B edits body at lamport 2 concurrently.
+        let a_task = a.get(&create_evt.task_id).unwrap().unwrap();
+        a.update(&a_task.id, &crate::task_store::TaskPatch {
+            title: Some("A改的标题".into()), ..Default::default()
+        }, "fp-a").unwrap();
+        let mut a_stamps = a.get(&a_task.id).unwrap().unwrap().field_lamports.clone();
+        let evt_a = TaskEvent {
+            id: "evt-a".into(), task_id: a_task.id.clone(), lamport: 2,
+            actor_fingerprint: "fp-a".into(), op: "update".into(),
+            payload: serde_json::json!({
+                "title": "A改的标题",
+                "_fieldLamports": { "title": a_stamps.remove("title").unwrap() },
+            }).to_string(),
+            reason: String::new(), before: String::new(), after: String::new(),
+            signature: String::new(), created_at: 0,
+        };
+        b.update(&a_task.id, &crate::task_store::TaskPatch {
+            body: Some("B改的正文".into()), ..Default::default()
+        }, "fp-b").unwrap();
+        let mut b_stamps = b.get(&a_task.id).unwrap().unwrap().field_lamports.clone();
+        let evt_b = TaskEvent {
+            id: "evt-b".into(), task_id: a_task.id.clone(), lamport: 2,
+            actor_fingerprint: "fp-b".into(), op: "update".into(),
+            payload: serde_json::json!({
+                "body": "B改的正文",
+                "_fieldLamports": { "body": b_stamps.remove("body").unwrap() },
+            }).to_string(),
+            reason: String::new(), before: String::new(), after: String::new(),
+            signature: String::new(), created_at: 0,
+        };
+
+        // Exchange: A applies B's event, B applies A's event.
+        receive(&mut a, &evt_b, &validator).unwrap();
+        receive(&mut b, &evt_a, &validator).unwrap();
+        let final_a = a.get(&a_task.id).unwrap().unwrap();
+        let final_b = b.get(&a_task.id).unwrap().unwrap();
+        // Both edits survive on both replicas — no clobbering.
+        assert_eq!(final_a.title, "A改的标题");
+        assert_eq!(final_a.body, "B改的正文");
+        assert_eq!(final_b.title, "A改的标题");
+        assert_eq!(final_b.body, "B改的正文");
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    fn task_id_of(dir: &std::path::Path) -> String {
+        TaskStore::open(dir).unwrap().list().unwrap().remove(0).id
     }
 
     #[test]

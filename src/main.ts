@@ -122,8 +122,8 @@ let avatarUrl: string | null = null;
 let avatarNotice = "";
 let avatarBusy = false;
 type ComposerSettings = { send_shortcut: string; rows: number };
-type ExperimentSettings = { group_file_quote: boolean; notes: boolean };
-let experiments: ExperimentSettings = { group_file_quote: false, notes: true };
+type ExperimentSettings = { group_file_quote: boolean; notes: boolean; tasks: boolean };
+let experiments: ExperimentSettings = { group_file_quote: false, notes: true, tasks: false };
 let experimentNotice = "";
 let composer: ComposerSettings = { send_shortcut: "enter", rows: 3 };
 let composerNotice = "";
@@ -2415,6 +2415,9 @@ function experimentalSettingsHtml(): string {
   return `<div class="probe-box"><h3>${t("exp.title")}</h3>
       <p><label><input id="experiment-group-file-quote" type="checkbox" ${experiments.group_file_quote ? "checked" : ""}> ${t("exp.groupQuote")}</label></p>
       <p>${t("exp.groupQuoteDesc")}</p>
+      <p><label><input id="experiment-tasks" type="checkbox" ${experiments.tasks ? "checked" : ""}> ${t("exp.tasksRail")}</label></p>
+      <p>${t("exp.tasksDesc")}</p>
+      <div class="probe-row"><button class="outline" data-action="open-tasks-exp">${t("exp.tasksOpen")}</button></div>
       <div class="probe-row"><button class="outline" data-action="save-experiment">${t("exp.save")}</button></div>
       <p id="experiment-notice" role="status">${experimentNotice}</p>
       <small>${t("exp.agentNote")}</small>
@@ -2858,10 +2861,13 @@ async function saveExperiments(): Promise<void> {
   if (!isTauri()) return;
   const enabled =
     app.querySelector<HTMLInputElement>("#experiment-group-file-quote")?.checked ?? false;
+  const tasksEnabled =
+    app.querySelector<HTMLInputElement>("#experiment-tasks")?.checked ?? experiments.tasks;
   try {
     experiments = await invoke<ExperimentSettings>("v1_set_experiment_settings", {
       groupFileQuote: enabled,
       notes: true,
+      tasks: tasksEnabled,
     });
     setNotesExperimentEnabled(experiments.notes);
     experimentNotice = enabled ? t("status.quoteOn") : t("status.quoteOff");
@@ -4849,10 +4855,11 @@ async function saveContactPrivacy(): Promise<void> {
 }
 
 async function handleIncomingNotice(payload: {
-  kind: "direct" | "group" | "invite";
+  kind: "direct" | "group" | "invite" | "task";
   id: string;
   preview: string;
 }): Promise<void> {
+  if (payload.kind === "task") return; // task notices are handled by their own listener
   if (noticeSettings.mode === "off") return;
   if (payload.kind === "invite" && !noticeSettings.invite_notice) return;
   if (document.hasFocus()) return;
@@ -5399,7 +5406,7 @@ function render(): void {
           <button data-page="contacts" class="${page === "contacts" ? "active" : ""}" aria-label="${t("nav.contacts")}" title="${t("nav.contacts")}">${icon("contacts")}</button>
           <button data-page="discover" class="${page === "discover" ? "active" : ""}" aria-label="${t("nav.discover")}" title="${t("nav.discover")}">${icon("discover")}</button>
           <button data-action="open-notes" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>
-          <button data-action="open-tasks" aria-label="${t("nav.tasks")}" title="${t("nav.tasks")}">${icon("todo")}</button>
+          ${experiments.tasks ? `<button data-action="open-tasks" aria-label="${t("nav.tasks")}" title="${t("nav.tasks")}">${icon("todo")}</button>` : ""}
         </nav>
         <span class="rail-brand">Qbird</span>
         <button class="rail-bottom" data-action="lock-now" aria-label="${t("nav.lock")}" title="${t("nav.lock")}">${icon("lock")}</button>
@@ -6563,6 +6570,10 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action?.dataset.action === 'save-experiment') { void saveExperiments(); return; }
+  if (action?.dataset.action === 'open-tasks-exp') {
+    void openTaskWindow().catch((error) => workspace.notify(displayError(error)));
+    return;
+  }
   if (action?.dataset.action === 'open-notes') {
     menuOpen = false;
     render();
@@ -6935,9 +6946,17 @@ if (isTauri()) {
     else if (groupChat.groupId) await groupChat.stagePaths([path]);
   }).catch(() => undefined);
   // Incoming-message notices: the backend only forwards, the frontend applies settings.
-  void listen<{ kind: "direct" | "group" | "invite"; id: string; preview: string }>(
+  void listen<{ kind: "direct" | "group" | "invite" | "task"; id: string; preview: string }>(
     "qbird://notice",
     (event) => {
+      // Task changes are independent of chat conversations: show their popup
+      // directly instead of running the chat-only focus/mute/unread pipeline.
+      if (event.payload.kind === "task") {
+        if (noticeSettings.mode !== "off") {
+          void invoke("v1_show_notice", { payload: event.payload }).catch(() => undefined);
+        }
+        return;
+      }
       // Refresh the card index first so a freshly arrived chat-log renders as a
       // card on the repaint this notice triggers, not as plain text.
       void refreshForwardCards().finally(() => void handleIncomingNotice(event.payload));
@@ -6945,6 +6964,9 @@ if (isTauri()) {
   ).catch(() => undefined);
   void listen<{ kind: "direct" | "group" | "invite" | "note"; id: string }>("qbird://open-chat", (event) => {
     void openFromNotice(event.payload);
+  }).catch(() => undefined);
+  void listen<{ id: string }>("qbird://open-tasks", (event) => {
+    void openTaskWindow(event.payload.id).catch((error) => workspace.notify(displayError(error)));
   }).catch(() => undefined);
   // Window shakes: the backend already applied the receive switch and cooldown.
   // Here we only present the capsule and, for incoming shakes, raise the window

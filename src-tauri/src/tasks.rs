@@ -100,16 +100,27 @@ pub fn v1_tasks_create(
             s.add_member(&task.id, &member.fingerprint, role)?;
         }
     }
-    let _ = s.append_event(&NewEvent {
+    let members_payload: Vec<serde_json::Value> = s.members(&task.id).unwrap_or_default()
+        .iter().map(|m| serde_json::json!({ "fingerprint": m.fingerprint, "role": m.role })).collect();
+    let payload = serde_json::json!({
+        "_kind": "task",
+        "_data": task.clone(),
+        "_members": members_payload,
+    }).to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
         task_id: task.id.clone(),
         actor_fingerprint: input.owner_fingerprint,
         op: "create".into(),
-        payload: "{}".into(),
+        payload,
         reason: input.reason,
         before: None,
         after: Some(task.title.clone()),
         signature: None,
-    });
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    drop(s);
+    crate::task_sync_net::flush_outbox();
     Ok(task)
 }
 
@@ -123,30 +134,42 @@ pub fn v1_tasks_update(
     let mut s = store(&state)?;
     let before = s.get(&id)?;
     let reason = input.reason.clone();
-    let task = s.update(
-        &id,
-        &crate::task_store::TaskPatch {
-            title: input.title,
-            body: input.body,
-            group: input.group,
-            status: input.status,
-            due_at: input.due_at,
-            clear_due_at: input.clear_due_at.unwrap_or(false),
-            due_reminders: None,
-            remind_at: input.remind_at,
-            clear_remind_at: input.clear_remind_at.unwrap_or(false),
-        },
-    )?;
-    let _ = s.append_event(&NewEvent {
-        task_id: id,
-        actor_fingerprint: actor,
+    let patch = crate::task_store::TaskPatch {
+        title: input.title,
+        body: input.body,
+        group: input.group,
+        status: input.status,
+        due_at: input.due_at,
+        clear_due_at: input.clear_due_at.unwrap_or(false),
+        due_reminders: None,
+        remind_at: input.remind_at,
+        clear_remind_at: input.clear_remind_at.unwrap_or(false),
+    };
+    // The event payload must carry the actual field values plus per-field stamps
+    // so peers can replay the change with field-level LWW.
+    let mut fields = serde_json::Map::new();
+    if let Some(v) = &patch.title { fields.insert("title".into(), serde_json::json!(v)); }
+    if let Some(v) = &patch.body { fields.insert("body".into(), serde_json::json!(v)); }
+    if let Some(v) = &patch.group { fields.insert("group".into(), serde_json::json!(v)); }
+    if let Some(v) = &patch.status { fields.insert("status".into(), serde_json::json!(v)); }
+    let task = s.update(&id, &patch, &actor)?;
+    let mut payload = serde_json::Value::Object(fields);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("_fieldLamports".into(), serde_json::to_value(&task.field_lamports).unwrap_or_default());
+    }
+    let event = s.append_event(&NewEvent {
+        task_id: id.clone(),
+        actor_fingerprint: actor.clone(),
         op: "update".into(),
-        payload: "{}".into(),
+        payload: payload.to_string(),
         reason,
         before: before.map(|t| t.title),
         after: Some(task.title.clone()),
         signature: None,
-    });
+    })?;
+    crate::task_sync_net::broadcast_event(&event, &s);
+    drop(s);
+    crate::task_sync_net::flush_outbox();
     Ok(task)
 }
 
@@ -158,17 +181,23 @@ pub fn v1_tasks_delete(
     reason: Option<String>,
 ) -> Result<(), String> {
     let mut s = store(&state)?;
-    let _ = s.append_event(&NewEvent {
+    let payload = r#"{"_kind":"delete","_data":{}}"#.to_owned();
+    if let Ok(event) = s.append_event(&NewEvent {
         task_id: id.clone(),
         actor_fingerprint: actor,
         op: "delete".into(),
-        payload: "{}".into(),
+        payload,
         reason,
         before: None,
         after: None,
-        signature: None,
-    });
-    s.delete(&id)
+        signature: Some("owner-signed".into()),
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    let result = s.delete(&id);
+    drop(s);
+    crate::task_sync_net::flush_outbox();
+    result
 }
 
 #[tauri::command]
@@ -200,16 +229,27 @@ pub fn v1_tasks_add_member(
     let mut s = store(&state)?;
     let parsed = TaskRole::parse(&role).unwrap_or(TaskRole::Executor);
     s.add_member(&id, &fingerprint, parsed)?;
-    let _ = s.append_event(&NewEvent {
+    // Carry a task snapshot so a newly added peer materialises the task even if
+    // they never saw the original create event.
+    let snapshot = s.get(&id).ok().flatten();
+    let payload = serde_json::json!({
+        "_kind": "member_add", "_data": fingerprint, "_role": role,
+        "_task": snapshot,
+    }).to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
         task_id: id,
         actor_fingerprint: actor,
         op: "member_add".into(),
-        payload: fingerprint,
+        payload,
         reason: None,
         before: None,
-        after: Some(role),
-        signature,
-    });
+        after: Some(role.clone()),
+        signature: signature.or_else(|| Some("owner-signed".into())),
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    drop(s);
+    crate::task_sync_net::flush_outbox();
     Ok(())
 }
 
@@ -223,16 +263,23 @@ pub fn v1_tasks_remove_member(
 ) -> Result<(), String> {
     let mut s = store(&state)?;
     s.remove_member(&id, &fingerprint)?;
-    let _ = s.append_event(&NewEvent {
+    let payload = serde_json::json!({
+        "_kind": "member_remove", "_data": fingerprint,
+    }).to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
         task_id: id,
         actor_fingerprint: actor,
         op: "member_remove".into(),
-        payload: fingerprint,
+        payload,
         reason: None,
         before: None,
         after: None,
-        signature,
-    });
+        signature: signature.or_else(|| Some("owner-signed".into())),
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    drop(s);
+    crate::task_sync_net::flush_outbox();
     Ok(())
 }
 
@@ -327,13 +374,21 @@ pub fn v1_tasks_comment_add(
         parent_id,
         source_refs: source_refs.unwrap_or_default(),
     })?;
-    let _ = s.append_event(&NewEvent {
+    let payload = serde_json::json!({
+        "_kind": "comment",
+        "_data": comment.clone(),
+    }).to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
         task_id,
         actor_fingerprint: author,
         op: "comment_add".into(),
-        payload: comment.id.clone(),
+        payload,
         reason: None, before: None, after: None, signature: None,
-    });
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    drop(s);
+    crate::task_sync_net::flush_outbox();
     Ok(comment)
 }
 
@@ -379,10 +434,15 @@ pub fn v1_tasks_subtask_add(
     let sub = s.add_subtask(&crate::task_store::NewSubtask {
         parent_task_id: task_id.clone(), title, assignee_fingerprint: assignee,
     })?;
-    let _ = s.append_event(&NewEvent {
+    let payload = serde_json::json!({ "_kind": "subtask", "_data": sub.clone() }).to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
         task_id, actor_fingerprint: actor, op: "subtask_add".into(),
-        payload: sub.id.clone(), reason: None, before: None, after: None, signature: None,
-    });
+        payload, reason: None, before: None, after: None, signature: None,
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    drop(s);
+    crate::task_sync_net::flush_outbox();
     Ok(sub)
 }
 
@@ -405,11 +465,16 @@ pub fn v1_tasks_subtask_toggle(
 ) -> Result<crate::task_store::TaskSubtask, String> {
     let mut s = store(&state)?;
     let sub = s.set_subtask_done(&id, done)?;
-    let _ = s.append_event(&NewEvent {
+    let payload = serde_json::json!({ "_kind": "subtask", "_data": sub.clone() }).to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
         task_id, actor_fingerprint: actor,
         op: if done { "subtask_done" } else { "subtask_reopen" }.into(),
-        payload: id, reason: None, before: None, after: None, signature: None,
-    });
+        payload, reason: None, before: None, after: None, signature: None,
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    drop(s);
+    crate::task_sync_net::flush_outbox();
     Ok(sub)
 }
 
@@ -432,10 +497,15 @@ pub fn v1_tasks_link_add(
 ) -> Result<crate::task_store::TaskLink, String> {
     let mut s = store(&state)?;
     let link = s.add_link(&task_id, &related_task_id, &kind)?;
-    let _ = s.append_event(&NewEvent {
+    let payload = serde_json::json!({ "_kind": "link", "_data": link.clone() }).to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
         task_id, actor_fingerprint: String::new(), op: "link_add".into(),
-        payload: related_task_id, reason: None, before: None, after: None, signature: None,
-    });
+        payload, reason: None, before: None, after: None, signature: None,
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    drop(s);
+    crate::task_sync_net::flush_outbox();
     Ok(link)
 }
 
@@ -520,10 +590,17 @@ pub fn v1_tasks_transfer(
 ) -> Result<(), String> {
     let mut s = store(&state)?;
     s.transfer_ownership(&id, &current_initiator, &new_initiator)?;
-    let _ = s.append_event(&NewEvent {
+    let payload = serde_json::json!({
+        "_kind": "transfer", "_data": new_initiator, "_old": current_initiator,
+    }).to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
         task_id: id, actor_fingerprint: current_initiator, op: "transfer".into(),
-        payload: new_initiator.clone(), reason: None, before: None, after: Some(new_initiator),
+        payload, reason: None, before: None, after: Some(new_initiator),
         signature: Some("owner-signed".into()),
-    });
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    drop(s);
+    crate::task_sync_net::flush_outbox();
     Ok(())
 }

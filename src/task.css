@@ -61,8 +61,8 @@
   background: transparent;
 }
 .task-btn.danger {
-  color: #c0392b;
-  border-color: #e2b7b0;
+  color: var(--danger);
+  border-color: var(--danger-wash);
 }
 
 .task-empty {
@@ -407,8 +407,8 @@
 }
 
 .task-pill.overdue {
-  color: #c0392b;
-  background: #fbeae7;
+  color: var(--danger);
+  background: var(--danger-wash);
 }
 
 .task-dialog select {

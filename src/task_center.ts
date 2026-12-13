@@ -214,6 +214,7 @@ function renderDetail(task: Task): string {
       <aside class="task-detail-side">
         <div class="task-side-label">${esc(t("task.field.members"))}</div>
         <div class="task-members" id="memberList"></div>
+        ${role === "initiator" && !locked ? `<button class="task-btn ghost task-member-add" data-act="member-add">＋ ${esc(t("task.member.add"))}</button>` : ""}
       </aside>
     </div>
     ${
@@ -287,6 +288,9 @@ function wire(): void {
     ?.addEventListener("click", sendComment);
   app.querySelector<HTMLElement>('[data-act="subtask-add"]')?.addEventListener("click", addSubtask);
   app.querySelector<HTMLElement>('[data-act="link-add"]')?.addEventListener("click", addLink);
+  app
+    .querySelector<HTMLElement>('[data-act="member-add"]')
+    ?.addEventListener("click", openMemberPicker);
   if (selectedId) {
     void loadMembers(selectedId);
     void loadComments(selectedId);
@@ -485,6 +489,86 @@ async function loadMembers(taskId: string): Promise<void> {
       .join("") || `<div class="task-muted">—</div>`;
 }
 
+type PickContact = { fingerprint: string; displayName: string };
+
+async function openMemberPicker(): Promise<void> {
+  if (!selectedId || !isTauri()) return;
+  const taskId = selectedId;
+  await ensureMembers(taskId);
+  const existing = new Set((membersCache.get(taskId) ?? []).map((m) => m.fingerprint));
+  existing.add(myFingerprint);
+  const contacts = await invoke<PickContact[]>("v1_list_contacts");
+  const available = contacts.filter((c) => !existing.has(c.fingerprint));
+
+  const overlay = document.createElement("div");
+  overlay.className = "task-modal";
+  overlay.id = "memberModal";
+  const rows = available.length
+    ? available
+        .map(
+          (c, i) => `<label class="task-pick-row">
+              <input type="checkbox" data-pick="${i}" />
+              <span class="task-pick-name">${esc(c.displayName || c.fingerprint.slice(0, 8))}</span>
+              <select data-role="${i}" aria-label="${esc(t("task.field.role"))}">
+                <option value="manager">${esc(t("task.role.manager"))}</option>
+                <option value="executor" selected>${esc(t("task.role.executor"))}</option>
+              </select>
+            </label>`,
+        )
+        .join("")
+    : `<div class="task-muted">${esc(t("task.member.none"))}</div>`;
+  overlay.innerHTML = `<div class="task-dialog">
+    <h3>${esc(t("task.member.pick"))}</h3>
+    <p class="task-pick-hint">${esc(t("task.member.pickHint"))}</p>
+    <div class="task-pick-list">${rows}</div>
+    <div class="task-dialog-actions">
+      <button class="task-btn" id="memberCancel">${esc(t("task.action.cancel"))}</button>
+      <button class="task-btn primary" id="memberGo" ${available.length ? "" : "disabled"}>${esc(t("task.member.add"))}</button>
+    </div>
+  </div>`;
+  app.appendChild(overlay);
+  overlay.classList.add("on");
+  overlay.addEventListener("click", (event) => {
+    if (event.target === overlay) overlay.remove();
+  });
+  overlay
+    .querySelector<HTMLElement>("#memberCancel")
+    ?.addEventListener("click", () => overlay.remove());
+  overlay.querySelector<HTMLElement>("#memberGo")?.addEventListener("click", async () => {
+    const checks = overlay.querySelectorAll<HTMLInputElement>("input[data-pick]");
+    let added = 0;
+    for (const check of checks) {
+      if (!check.checked) continue;
+      const i = Number(check.dataset.pick);
+      const roleSel = overlay.querySelector<HTMLSelectElement>(`select[data-role="${i}"]`);
+      try {
+        await invoke("v1_tasks_add_member", {
+          id: taskId,
+          actor: myFingerprint || "local",
+          fingerprint: available[i].fingerprint,
+          role: roleSel?.value ?? "executor",
+          signature: null,
+        });
+        added += 1;
+      } catch (error) {
+        workspaceNotify(displayTaskError(error));
+      }
+    }
+    overlay.remove();
+    membersCache.delete(taskId);
+    await refresh();
+    if (added > 0) workspaceNotify(t("task.member.added", { n: added }));
+  });
+}
+
+function displayTaskError(error: unknown): string {
+  return typeof error === "string" ? error : String(error);
+}
+
+function workspaceNotify(message: string): void {
+  window.alert(message);
+}
+
 async function openTask(id: string): Promise<void> {
   selectedId = id;
   render();
@@ -558,6 +642,10 @@ function openCreate(): void {
     </div>
   </div>`;
   app.appendChild(overlay);
+  overlay.classList.add("on");
+  overlay.addEventListener("click", (event) => {
+    if (event.target === overlay) overlay.remove();
+  });
   overlay
     .querySelector<HTMLElement>("#createCancel")
     ?.addEventListener("click", () => overlay.remove());
