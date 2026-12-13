@@ -869,6 +869,7 @@ const dict: Record<string, Entry> = {
   'task.member.remove': { zh: '移除', tw: '移除', en: 'Remove' },
   'task.member.saved': { zh: '成员已更新', tw: '成員已更新', en: 'Members updated' },
   'task.conversation.none': { zh: '暂无会话', tw: '暫無會話', en: 'No conversations' },
+  'task.field.owner': { zh: '发起人', tw: '發起人', en: 'Created by' },
   '任务报告': { zh: '任务报告', tw: '任務報告', en: 'Task report' },
   '标签': { zh: '标签', tw: '標籤', en: 'Tags' },
   '标签提示': { zh: '用逗号分隔，如：灵感, 待读', tw: '用逗號分隔，如：靈感, 待讀', en: 'Comma-separated, e.g. ideas, read-later' },

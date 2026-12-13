@@ -100,9 +100,14 @@ let boardMemberFilter = "";
 let taskSearch = "";
 let taskSort: "updated" | "due" | "title" = "updated";
 let membersExpanded = false;
-let conversationsCache: Array<{ id: string; kind: string; name: string }> = [];
+let conversationsCache: Array<{ id: string; kind: string; name: string; last_body: string }> = [];
 
-type PickContact = { fingerprint: string; displayName: string; username?: string | null };
+type PickContact = {
+  fingerprint: string;
+  displayName: string;
+  username?: string | null;
+  remark?: string | null;
+};
 
 /** Shared in-app modal shell — replaces ugly native prompt() dialogs. */
 function openDialog(opts: {
@@ -349,7 +354,24 @@ let contactsCache: PickContact[] = [];
 
 async function loadContacts(): Promise<PickContact[]> {
   if (!isTauri()) return contactsCache;
-  contactsCache = await invoke<PickContact[]>("v1_list_contacts");
+  // Backend Contact uses snake_case `display_name`; normalise once so every
+  // renderer can use displayName, with remark (local alias) taking priority.
+  const raw =
+    await invoke<
+      Array<{
+        fingerprint: string;
+        display_name?: string;
+        username?: string | null;
+        remark?: string | null;
+      }>
+    >("v1_list_contacts");
+  contactsCache = raw.map((c) => ({
+    fingerprint: c.fingerprint,
+    displayName: c.remark || c.display_name || c.username || "",
+    display_name: c.display_name,
+    username: c.username,
+    remark: c.remark,
+  })) as PickContact[];
   return contactsCache;
 }
 
@@ -414,6 +436,7 @@ async function loadIdentity(): Promise<void> {
   }
   // Preload contacts so every fingerprint can render as a display name.
   await loadContacts();
+  await loadConversations();
 }
 
 async function refresh(): Promise<void> {
@@ -749,7 +772,12 @@ function renderDetail(task: Task): string {
     ${locked ? `<div class="task-lock">${esc(t("task.locked"))}</div>` : ""}
     <div class="task-detail-grid">
       <div class="task-detail-main">
-        <div class="task-detail-group">${esc(groupLabel(task.group))} · ${esc(role ? t(`task.role.${role}`) : "")}${task.dueAt ? `<span class="task-pill ${overdueDays(task.dueAt) > 0 && !TERMINAL.has(task.group) ? "overdue" : ""}">${esc(t("task.field.due"))} ${esc(formatDueZh(task.dueAt))}${overdueDays(task.dueAt) > 0 && !TERMINAL.has(task.group) ? ` · ${esc(t("task.overdue", { n: overdueDays(task.dueAt) }))}` : ""}</span>` : ""}${task.sourceRefs.some((r) => r.sender === "conversation") ? `<span class="task-pill">${esc(t("task.field.sourceChat"))}</span>` : ""}</div>
+        <div class="task-detail-group">
+          <span class="task-pill">${esc(t("task.field.owner"))} ${esc(nameOfFingerprint(task.ownerFingerprint))}</span>
+          <span class="task-pill">${esc(groupLabel(task.group))} · ${esc(role ? t(`task.role.${role}`) : "")}</span>
+          ${task.dueAt ? `<span class="task-pill ${overdueDays(task.dueAt) > 0 && !TERMINAL.has(task.group) ? "overdue" : ""}">${esc(t("task.field.due"))} ${esc(formatDueZh(task.dueAt))}${overdueDays(task.dueAt) > 0 && !TERMINAL.has(task.group) ? ` · ${esc(t("task.overdue", { n: overdueDays(task.dueAt) }))}` : ""}</span>` : ""}
+          ${task.sourceRefs.length ? `<button class="task-pill task-pill-btn" data-act="view-sources">${esc(t("task.field.sourceChat"))} ${task.sourceRefs.length}</button>` : ""}
+        </div>
         <div class="task-detail-title-row">
           <h2 class="task-detail-title">${esc(task.title)}</h2>
           ${!locked && role !== "executor" ? `<button class="task-btn tiny ghost" data-act="task-edit">${esc(t("task.action.edit"))}</button>` : ""}
@@ -767,7 +795,7 @@ function renderDetail(task: Task): string {
         ? `<section class="task-subtasks">
       <h3 class="task-section-title">${esc(t("task.subtasks"))} <span class="task-pill">${esc(t("task.subtask.progress"))} ${progress[0]}/${progress[1]}</span></h3>
       <div id="subtaskList" class="task-subtask-list"></div>
-      ${locked ? "" : `<button class="task-btn ghost" data-act="subtask-add">${esc(t("task.subtask.add"))}</button>`}
+      ${locked || role === "executor" ? "" : `<button class="task-btn ghost" data-act="subtask-add">${esc(t("task.subtask.add"))}</button>`}
     </section>`
         : ""
     }
@@ -868,6 +896,38 @@ function wire(): void {
   });
   app.querySelector<HTMLElement>('[data-act="refresh"]')?.addEventListener("click", () => {
     void refresh();
+  });
+  app.querySelector<HTMLElement>('[data-act="view-sources"]')?.addEventListener("click", () => {
+    const task = selectedId ? tasks.find((x) => x.id === selectedId) : null;
+    if (!task) return;
+    const overlay = document.createElement("div");
+    overlay.className = "task-modal on";
+    const rows = task.sourceRefs
+      .map(
+        (r, i) => `<button class="task-conv-row" data-goto-source="${i}">
+        <span class="task-pill tiny">${esc(t("task.field.sourceChat"))}</span><span>${esc(r.preview || r.messageId.slice(0, 12))}</span>
+      </button>`,
+      )
+      .join("");
+    overlay.innerHTML = `<div class="task-dialog">
+      <h3>${esc(t("task.field.sourceChat"))}</h3>
+      <div class="task-conv-list">${rows}</div>
+      <div class="task-dialog-actions"><button class="task-btn" data-src-close>${esc(t("task.action.cancel"))}</button></div>
+    </div>`;
+    app.appendChild(overlay);
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) overlay.remove();
+    });
+    overlay
+      .querySelector<HTMLElement>("[data-src-close]")
+      ?.addEventListener("click", () => overlay.remove());
+    overlay.querySelectorAll<HTMLElement>("[data-goto-source]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const ref = task.sourceRefs[Number(el.dataset.gotoSource)];
+        overlay.remove();
+        if (ref) void gotoSourceRef(ref);
+      });
+    });
   });
   app.querySelector<HTMLElement>('[data-act="view-tasks"]')?.addEventListener("click", () => {
     viewMode = "tasks";
@@ -1160,10 +1220,13 @@ async function addLink(): Promise<void> {
 
 async function loadSubtasks(taskId: string): Promise<void> {
   if (!isTauri()) return;
-  [subtasksCache, progress] = await Promise.all([
-    invoke<Subtask[]>("v1_tasks_subtasks", { taskId, fingerprint: myFingerprint || "local" }),
-    invoke<[number, number]>("v1_tasks_subtask_progress", { taskId }),
-  ]);
+  subtasksCache = await invoke<Subtask[]>("v1_tasks_subtasks", {
+    taskId,
+    fingerprint: myFingerprint || "local",
+  });
+  // Count only the subtasks actually visible to this user, so the progress
+  // badge matches the list shown (executors see only their own assignments).
+  progress = [subtasksCache.filter((s) => s.done).length, subtasksCache.length];
   renderSubtasks();
   // Subtask assignees also show in the people panel; refresh it once loaded.
   const mbox = document.getElementById("memberList");
@@ -1191,7 +1254,12 @@ function renderSubtasks(): void {
           ${brief}
         </div>
         ${src}
-        <button class="task-subtask-edit" data-sub-edit="${esc(s.id)}" title="${esc(t("task.action.edit"))}">✎</button>
+        ${(() => {
+          const r = selectedId ? roleOf(selectedId) : null;
+          return r === "initiator" || r === "manager"
+            ? `<button class="task-subtask-edit" data-sub-edit="${esc(s.id)}" title="${esc(t("task.action.edit"))}">✎</button>`
+            : "";
+        })()}
       </div>`;
     })
     .join("");
@@ -1520,7 +1588,7 @@ async function openMemberPicker(): Promise<void> {
   await ensureMembers(taskId);
   const existing = new Set((membersCache.get(taskId) ?? []).map((m) => m.fingerprint));
   existing.add(myFingerprint);
-  const contacts = await invoke<PickContact[]>("v1_list_contacts");
+  const contacts = await loadContacts();
   const available = contacts.filter((c) => !existing.has(c.fingerprint));
 
   const overlay = document.createElement("div");
@@ -1812,7 +1880,7 @@ async function openCreate(): Promise<void> {
   void chatOptions;
 
   let readDue: () => number | null = () => null;
-  let chosenChatId = "";
+  let chosenChats: Array<{ id: string; kind: string; name: string; last_body: string }> = [];
   let chosenChatLabel = t("task.field.none");
   const dialog = openDialog({
     title: t("task.new"),
@@ -1850,18 +1918,14 @@ async function openCreate(): Promise<void> {
           (_, i) => root.querySelector<HTMLInputElement>(`input[data-pick="create-${i}"]`)?.checked,
         )
         .map((c) => ({ fingerprint: c.fingerprint, role: "executor" }));
-      // Source chat stored as a SourceRef (message_id carries the conversation id).
-      const chatId = chosenChatId;
-      const sourceRefs = chatId
-        ? [
-            {
-              messageId: chatId,
-              sender: "conversation",
-              ts: Math.floor(Date.now() / 1000),
-              preview: "",
-            },
-          ]
-        : [];
+      // Each chosen conversation becomes a SourceRef (message_id = conversation id).
+      const now = Math.floor(Date.now() / 1000);
+      const sourceRefs = chosenChats.map((c) => ({
+        messageId: c.id,
+        sender: "conversation",
+        ts: now,
+        preview: c.name || "",
+      }));
       const created = await invoke<{ id: string }>("v1_tasks_create", {
         input: {
           title,
@@ -1888,15 +1952,15 @@ async function openCreate(): Promise<void> {
   });
 
   readDue = wireDueField(dialog, null);
-  dialog.querySelector<HTMLElement>("#newChatBtn")?.addEventListener("click", async () => {
-    const picked = await pickConversation(chosenChatId);
-    chosenChatId = picked;
-    const conv = conversations.find((c) => c.id === picked);
-    chosenChatLabel = conv
-      ? `${conv.kind === "group" ? t("task.chat.group") : t("task.chat.direct")} · ${conv.name || conv.last_body.trim().slice(0, 24) || conv.id.slice(0, 8)}`
-      : t("task.field.none");
-    const btn = dialog.querySelector<HTMLElement>("#newChatBtn");
-    if (btn) btn.textContent = chosenChatLabel;
+  dialog.querySelector<HTMLElement>("#newChatBtn")?.addEventListener("click", () => {
+    pickConversations(chosenChats).then((picked) => {
+      chosenChats = picked;
+      chosenChatLabel = picked.length
+        ? picked.map((c) => c.name || c.id.slice(0, 8)).join("、")
+        : t("task.field.none");
+      const btn = dialog.querySelector<HTMLElement>("#newChatBtn");
+      if (btn) btn.textContent = chosenChatLabel;
+    });
   });
 }
 
@@ -1942,10 +2006,21 @@ async function openEdit(): Promise<void> {
 async function loadConversations(): Promise<
   Array<{ id: string; kind: string; name: string; last_body: string }>
 > {
-  if (!isTauri()) return [];
-  return invoke<Array<{ id: string; kind: string; name: string; last_body: string }>>(
-    "v1_list_conversations",
-  ).catch(() => []);
+  if (!isTauri()) return conversationsCache;
+  conversationsCache = await invoke<
+    Array<{ id: string; kind: string; name: string; last_body: string }>
+  >("v1_list_conversations").catch(() => []);
+  return conversationsCache;
+}
+
+/** Synchronous view of the cache for pickers already opened after preload. */
+function loadConversationsCache(): Array<{
+  id: string;
+  kind: string;
+  name: string;
+  last_body: string;
+}> {
+  return conversationsCache;
 }
 
 /** Options HTML for a conversation picker; value=id, label=kind · name/preview. */
@@ -1963,34 +2038,47 @@ function conversationOptions(
 }
 
 /** Conversation picker (转发-style): pick any conversation, not only recent. */
-async function pickConversation(currentId: string): Promise<string> {
-  const conversations = await loadConversations();
+/** Source-conversation picker (转发-style): grouped + multi-select. */
+function pickConversations(
+  current: Array<{ id: string; kind: string; name: string; last_body?: string }>,
+): Promise<Array<{ id: string; kind: string; name: string; last_body: string }>> {
+  const conversations = loadConversationsCache();
   const list = conversations.filter((c) => c.kind !== "self");
+  const selected = new Set(current.map((c) => c.id));
+  const group = (kind: string, title: string) => {
+    const rows = list
+      .filter((c) => c.kind === kind)
+      .map((c) => {
+        const label = c.name || c.last_body.trim().slice(0, 30) || c.id.slice(0, 8);
+        return `<label class="task-conv-row ${selected.has(c.id) ? "on" : ""}" data-conv="${esc(c.id)}">
+          <input type="checkbox" ${selected.has(c.id) ? "checked" : ""} />
+          <span>${esc(label)}</span>
+        </label>`;
+      })
+      .join("");
+    return rows
+      ? `<div class="task-conv-group"><div class="task-conv-group-title">${esc(title)}</div>${rows}</div>`
+      : "";
+  };
   const overlay = document.createElement("div");
   overlay.className = "task-modal on";
-  const rows = list
-    .map((c) => {
-      const label = c.name || c.last_body.trim().slice(0, 30) || c.id.slice(0, 8);
-      const kind = c.kind === "group" ? t("task.chat.group") : t("task.chat.direct");
-      return `<button class="task-conv-row ${c.id === currentId ? "on" : ""}" data-conv="${esc(c.id)}">
-        <span class="task-pill tiny">${esc(kind)}</span><span>${esc(label)}</span>
-      </button>`;
-    })
-    .join("");
   overlay.innerHTML = `<div class="task-dialog">
     <h3>${esc(t("task.field.sourceChat"))}</h3>
-    <label class="task-label" for="convSearch">${esc(t("task.search.placeholder"))}</label>
     <input id="convSearch" type="text" placeholder="${esc(t("task.search.placeholder"))}" />
-    <div class="task-conv-list">${rows || `<div class="task-muted">${esc(t("task.conversation.none"))}</div>`}</div>
-    <div class="task-dialog-actions"><button class="task-btn" data-conv-close>${esc(t("task.action.cancel"))}</button></div>
+    <div class="task-conv-list">
+      ${group("direct", t("task.chat.direct"))}
+      ${group("group", t("task.chat.group"))}
+      ${list.length ? "" : `<div class="task-muted">${esc(t("task.conversation.none"))}</div>`}
+    </div>
+    <div class="task-dialog-actions">
+      <button class="task-btn" data-conv-close>${esc(t("task.action.cancel"))}</button>
+      <button class="task-btn primary" data-conv-ok>${esc(t("task.action.confirm"))}</button>
+    </div>
   </div>`;
   app.appendChild(overlay);
   overlay.addEventListener("click", (e) => {
     if (e.target === overlay) overlay.remove();
   });
-  overlay
-    .querySelector<HTMLElement>("[data-conv-close]")
-    ?.addEventListener("click", () => overlay.remove());
   const search = overlay.querySelector<HTMLInputElement>("#convSearch")!;
   search.addEventListener("input", () => {
     const q = search.value.trim().toLowerCase();
@@ -1999,19 +2087,30 @@ async function pickConversation(currentId: string): Promise<string> {
     });
   });
   return new Promise((resolve) => {
-    overlay.querySelectorAll<HTMLElement>("[data-conv]").forEach((el) => {
-      el.addEventListener("click", () => {
-        const id = el.dataset.conv ?? "";
-        overlay.remove();
-        resolve(id);
-      });
-    });
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) resolve(currentId);
-    });
+    const close = (value: Array<{ id: string; kind: string; name: string; last_body: string }>) => {
+      overlay.remove();
+      resolve(value);
+    };
     overlay
       .querySelector<HTMLElement>("[data-conv-close]")
-      ?.addEventListener("click", () => resolve(currentId));
+      ?.addEventListener("click", () =>
+        close(current.map((c) => ({ ...c, last_body: c.last_body ?? "" }))),
+      );
+    overlay.querySelector<HTMLElement>("[data-conv-ok]")?.addEventListener("click", () => {
+      const picked = list
+        .filter((c) => selected.has(c.id))
+        .map((c) => ({ id: c.id, kind: c.kind, name: c.name, last_body: c.last_body }));
+      close(picked);
+    });
+    overlay.querySelectorAll<HTMLElement>("[data-conv]").forEach((el) => {
+      const cb = el.querySelector<HTMLInputElement>("input")!;
+      cb.addEventListener("change", () => {
+        const id = el.dataset.conv!;
+        if (cb.checked) selected.add(id);
+        else selected.delete(id);
+        el.classList.toggle("on", cb.checked);
+      });
+    });
   });
 }
 
