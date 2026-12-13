@@ -2415,10 +2415,14 @@ function experimentalSettingsHtml(): string {
   return `<div class="probe-box"><h3>${t("exp.title")}</h3>
       <p><label><input id="experiment-group-file-quote" type="checkbox" ${experiments.group_file_quote ? "checked" : ""}> ${t("exp.groupQuote")}</label></p>
       <p>${t("exp.groupQuoteDesc")}</p>
+      <p><label><input id="experiment-notes" type="checkbox" ${experiments.notes ? "checked" : ""}> ${t("exp.notesRail")}</label></p>
       <p><label><input id="experiment-tasks" type="checkbox" ${experiments.tasks ? "checked" : ""}> ${t("exp.tasksRail")}</label></p>
       <p>${t("exp.tasksDesc")}</p>
-      <div class="probe-row"><button class="outline" data-action="open-tasks-exp">${t("exp.tasksOpen")}</button></div>
-      <div class="probe-row"><button class="outline" data-action="save-experiment">${t("exp.save")}</button></div>
+      <div class="probe-row exp-center-buttons">
+        <button class="outline" data-action="open-notes-exp">${t("exp.notesOpen")}</button>
+        <button class="outline" data-action="open-tasks-exp">${t("exp.tasksOpen")}</button>
+        <button class="outline" data-action="save-experiment">${t("exp.save")}</button>
+      </div>
       <p id="experiment-notice" role="status">${experimentNotice}</p>
       <small>${t("exp.agentNote")}</small>
     </div>`;
@@ -2861,12 +2865,14 @@ async function saveExperiments(): Promise<void> {
   if (!isTauri()) return;
   const enabled =
     app.querySelector<HTMLInputElement>("#experiment-group-file-quote")?.checked ?? false;
+  const notesEnabled =
+    app.querySelector<HTMLInputElement>("#experiment-notes")?.checked ?? experiments.notes;
   const tasksEnabled =
     app.querySelector<HTMLInputElement>("#experiment-tasks")?.checked ?? experiments.tasks;
   try {
     experiments = await invoke<ExperimentSettings>("v1_set_experiment_settings", {
       groupFileQuote: enabled,
-      notes: true,
+      notes: notesEnabled,
       tasks: tasksEnabled,
     });
     setNotesExperimentEnabled(experiments.notes);
@@ -5405,7 +5411,7 @@ function render(): void {
           <button data-page="messages" class="${page === "messages" ? "active" : ""}" aria-label="${t("nav.messages")}" title="${t("nav.messages")}">${icon("messages")}</button>
           <button data-page="contacts" class="${page === "contacts" ? "active" : ""}" aria-label="${t("nav.contacts")}" title="${t("nav.contacts")}">${icon("contacts")}</button>
           <button data-page="discover" class="${page === "discover" ? "active" : ""}" aria-label="${t("nav.discover")}" title="${t("nav.discover")}">${icon("discover")}</button>
-          <button data-action="open-notes" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>
+          ${experiments.notes ? `<button data-action="open-notes" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>` : ""}
           ${experiments.tasks ? `<button data-action="open-tasks" aria-label="${t("nav.tasks")}" title="${t("nav.tasks")}">${icon("todo")}</button>` : ""}
         </nav>
         <span class="rail-brand">Qbird</span>
@@ -6572,6 +6578,10 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'save-experiment') { void saveExperiments(); return; }
   if (action?.dataset.action === 'open-tasks-exp') {
     void openTaskWindow().catch((error) => workspace.notify(displayError(error)));
+    return;
+  }
+  if (action?.dataset.action === 'open-notes-exp') {
+    void openNotesWindow().catch((error) => workspace.notify(displayError(error)));
     return;
   }
   if (action?.dataset.action === 'open-notes') {

@@ -5655,3 +5655,7 @@ input.side-search { width: 100%; margin-bottom: 6px; padding: 5px 8px; border: 1
 .voice-player.voice-pending{color:var(--text-3);font-size:var(--fs-meta);padding:6px 0}
 .voice-player.voice-unavailable .voice-play{background:var(--surface-hover);color:var(--text-3);cursor:not-allowed}
 .voice-player.voice-unavailable .voice-track{opacity:.5}
+
+/* Experimental panel: roomy, wrapped action buttons */
+.probe-row.exp-center-buttons { gap: 10px; flex-wrap: wrap; }
+.probe-row.exp-center-buttons .outline { margin: 0; }
