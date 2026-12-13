@@ -439,20 +439,6 @@ function render(): void {
     <div class="task-shell">
       <header class="task-top">
         <div class="task-brand"><span class="task-dot"></span>${esc(t("task.title"))}</div>
-        ${
-          !detail
-            ? `<div class="task-search">
-          <input id="taskSearch" type="text" placeholder="${esc(t("task.search.placeholder"))}" value="${esc(taskSearch)}" aria-label="${esc(t("task.search.placeholder"))}" />
-          ${taskSearch ? `<button class="task-search-clear" data-act="search-clear" title="${esc(t("task.search.clear"))}">×</button>` : ""}
-        </div>
-        <div class="task-sort-group" role="group" aria-label="${esc(t("task.sort.label"))}">
-          <span class="task-sort-label">${esc(t("task.sort.label"))}</span>
-          <button class="task-sort-btn ${taskSort === "updated" ? "on" : ""}" data-sort="updated">${esc(t("task.sort.updated"))}</button>
-          <button class="task-sort-btn ${taskSort === "due" ? "on" : ""}" data-sort="due">${esc(t("task.sort.due"))}</button>
-          <button class="task-sort-btn ${taskSort === "title" ? "on" : ""}" data-sort="title">${esc(t("task.sort.title"))}</button>
-        </div>`
-            : ""
-        }
         <div class="task-top-actions">
           <button class="task-btn ${viewMode === "tasks" ? "primary" : ""}" data-act="view-tasks">${esc(t("task.view.list"))}</button>
           <button class="task-btn ${viewMode === "board" ? "primary" : ""}" data-act="view-board">${esc(t("task.view.board"))}</button>
@@ -514,17 +500,35 @@ function filteredTasks(): Task[] {
 }
 
 /** Repaint only the task area (keeps the search input focused while typing). */
+/** Repaint only the columns area so the search box keeps focus while typing. */
 function repaintBody(): void {
-  const body = document.querySelector<HTMLElement>(".task-body");
-  if (!body) return;
-  body.innerHTML = viewMode === "board" ? renderTaskBoard() : renderBoard();
-  body.querySelectorAll<HTMLElement>("[data-open]").forEach((el) => {
+  const cols = document.querySelector<HTMLElement>("#task-columns");
+  if (!cols) return;
+  const list = filteredTasks();
+  cols.innerHTML =
+    viewMode === "board"
+      ? `<div class="task-member-filters">
+          <button class="task-member-chip ${boardMemberFilter === "" ? "on" : ""}" data-member-filter="">${esc(t("task.board.all"))}</button>
+          ${boardPeople()
+            .map((fp) => {
+              const mine = tasks.filter(
+                (x) =>
+                  (membersCache.get(x.id) ?? []).some((m) => m.fingerprint === fp) ||
+                  x.ownerFingerprint === fp,
+              );
+              const d = mine.filter((x) => x.group === "done").length;
+              return `<button class="task-member-chip ${boardMemberFilter === fp ? "on" : ""}" data-member-filter="${esc(fp)}">${esc(nameOfFingerprint(fp))} <span class="task-member-chip-count">${d}/${mine.length}</span></button>`;
+            })
+            .join("")}
+        </div>${columnsHtml(list, true)}`
+      : columnsHtml(list, false);
+  cols.querySelectorAll<HTMLElement>("[data-open]").forEach((el) => {
     el.addEventListener("click", () => openTask(el.dataset.open!));
     el.addEventListener("keydown", (e) => {
       if ((e as KeyboardEvent).key === "Enter") openTask(el.dataset.open!);
     });
   });
-  body.querySelectorAll<HTMLElement>("[data-member-filter]").forEach((el) => {
+  cols.querySelectorAll<HTMLElement>("[data-member-filter]").forEach((el) => {
     el.addEventListener("click", () => {
       boardMemberFilter = el.dataset.memberFilter ?? "";
       repaintBody();
@@ -533,25 +537,16 @@ function repaintBody(): void {
 }
 
 function renderBoard(): string {
-  if (tasks.length === 0) return `<div class="task-empty">${esc(t("task.empty"))}</div>`;
+  const empty = tasks.length === 0;
   const list = filteredTasks();
-  if (list.length === 0) return `<div class="task-empty">${esc(t("task.search.empty"))}</div>`;
-  return `<div class="task-board">${GROUPS.map((g) => {
-    const items = list.filter((x) => x.group === g);
-    return `<section class="task-col" data-group="${g}">
-      <div class="task-col-head"><span>${esc(groupLabel(g))}</span><span class="task-count">${items.length}</span></div>
-      <div class="task-col-body">
-        ${items
-          .map(
-            (x) => `<article class="task-card" data-open="${esc(x.id)}" tabindex="0">
-          <div class="task-card-title">${esc(x.title)}</div>
-          <div class="task-card-meta">${x.dueAt ? `<span class="task-pill">${esc(formatDueZh(x.dueAt))}</span>` : ""}</div>
-        </article>`,
-          )
-          .join("")}
-      </div>
-    </section>`;
-  }).join("")}</div>`;
+  return `${empty ? "" : toolbarHtml()}
+    ${
+      tasks.length === 0
+        ? `<div class="task-empty">${esc(t("task.empty"))}</div>`
+        : list.length === 0
+          ? `<div class="task-empty">${esc(t("task.search.empty"))}</div>`
+          : `<div id="task-columns">${columnsHtml(list, false)}</div>`
+    }`;
 }
 
 /** Load contacts + every task's roster so the board can show per-member data. */
@@ -582,46 +577,89 @@ function renderTaskBoard(): string {
       <div class="task-board-stat"><div class="task-board-stat-num">${done}</div><div class="task-board-stat-label">${esc(t("task.board.done"))}</div></div>
       <div class="task-board-stat"><div class="task-board-stat-num">${overdue}</div><div class="task-board-stat-label">${esc(t("task.board.overdue"))}</div></div>
     </div>
-    <div class="task-member-filters">
-      <button class="task-member-chip ${boardMemberFilter === "" ? "on" : ""}" data-member-filter="">${esc(t("task.board.all"))}</button>
-      ${people
-        .map((fp) => {
-          const mine = tasks.filter(
-            (x) =>
-              (membersCache.get(x.id) ?? []).some((m) => m.fingerprint === fp) ||
-              x.ownerFingerprint === fp,
-          );
-          const d = mine.filter((x) => x.group === "done").length;
-          return `<button class="task-member-chip ${boardMemberFilter === fp ? "on" : ""}" data-member-filter="${esc(fp)}">${esc(nameOfFingerprint(fp))} <span class="task-member-chip-count">${d}/${mine.length}</span></button>`;
-        })
+    ${toolbarHtml()}
+    <div id="task-columns">
+      <div class="task-member-filters">
+        <button class="task-member-chip ${boardMemberFilter === "" ? "on" : ""}" data-member-filter="">${esc(t("task.board.all"))}</button>
+        ${people
+          .map((fp) => {
+            const mine = tasks.filter(
+              (x) =>
+                (membersCache.get(x.id) ?? []).some((m) => m.fingerprint === fp) ||
+                x.ownerFingerprint === fp,
+            );
+            const d = mine.filter((x) => x.group === "done").length;
+            return `<button class="task-member-chip ${boardMemberFilter === fp ? "on" : ""}" data-member-filter="${esc(fp)}">${esc(nameOfFingerprint(fp))} <span class="task-member-chip-count">${d}/${mine.length}</span></button>`;
+          })
+          .join("")}
+      </div>
+      ${columnsHtml(list, true)}
+    </div>
+  </div>`;
+}
+
+/** Shared toolbar (方案 A): search capsule left, sort capsules right. */
+function toolbarHtml(): string {
+  return `<div class="task-toolbar">
+    <div class="task-searchpill">
+      <span class="task-searchpill-icon">⌕</span>
+      <input id="taskSearch" type="text" placeholder="${esc(t("task.search.placeholder"))}" value="${esc(taskSearch)}" aria-label="${esc(t("task.search.placeholder"))}" />
+      ${taskSearch ? `<button class="task-search-clear" data-act="search-clear" title="${esc(t("task.search.clear"))}">×</button>` : ""}
+    </div>
+    <div class="task-sort-group" role="group" aria-label="${esc(t("task.sort.label"))}">
+      <span class="task-sort-label">${esc(t("task.sort.label"))}</span>
+      ${(["updated", "due", "title"] as const)
+        .map(
+          (k) =>
+            `<button class="task-sort-btn ${taskSort === k ? "on" : ""}" data-sort="${k}">${esc(t(`task.sort.${k}`))}</button>`,
+        )
         .join("")}
     </div>
-    <div class="task-board">
-      ${GROUPS.map((g) => {
-        const items = list.filter((x) => x.group === g);
-        return `<section class="task-col ${items.length === 0 ? "empty" : ""}" data-group="${g}">
+  </div>`;
+}
+
+/** Shared columns renderer for both board and list views. */
+function columnsHtml(list: Task[], dense: boolean): string {
+  return `<div class="task-board">
+    ${GROUPS.map((g) => {
+      const items = list.filter((x) => x.group === g);
+      if (!dense) {
+        return `<section class="task-col" data-group="${g}">
           <div class="task-col-head"><span>${esc(groupLabel(g))}</span><span class="task-count">${items.length}</span></div>
           <div class="task-col-body">
-            ${
-              items
-                .map((x) => {
-                  const assignees = (membersCache.get(x.id) ?? [])
-                    .filter((m) => m.role !== "initiator")
-                    .map((m) => nameOfFingerprint(m.fingerprint));
-                  return `<article class="task-card" data-open="${esc(x.id)}" tabindex="0">
-                  <div class="task-card-title">${esc(x.title)}</div>
-                  <div class="task-card-meta">
-                    ${x.dueAt ? `<span class="task-pill">${esc(formatDueZh(x.dueAt))}</span>` : ""}
-                    ${assignees.length ? `<span class="task-pill">${esc(assignees.slice(0, 2).join("、"))}</span>` : ""}
-                  </div>
-                </article>`;
-                })
-                .join("") || `<div class="task-muted">—</div>`
-            }
+            ${items
+              .map(
+                (x) => `<article class="task-card" data-open="${esc(x.id)}" tabindex="0">
+              <div class="task-card-title">${esc(x.title)}</div>
+              <div class="task-card-meta">${x.dueAt ? `<span class="task-pill">${esc(formatDueZh(x.dueAt))}</span>` : ""}</div>
+            </article>`,
+              )
+              .join("")}
           </div>
         </section>`;
-      }).join("")}
-    </div>
+      }
+      return `<section class="task-col ${items.length === 0 ? "empty" : ""}" data-group="${g}">
+        <div class="task-col-head"><span>${esc(groupLabel(g))}</span><span class="task-count">${items.length}</span></div>
+        <div class="task-col-body">
+          ${
+            items
+              .map((x) => {
+                const assignees = (membersCache.get(x.id) ?? [])
+                  .filter((m) => m.role !== "initiator")
+                  .map((m) => nameOfFingerprint(m.fingerprint));
+                return `<article class="task-card" data-open="${esc(x.id)}" tabindex="0">
+                <div class="task-card-title">${esc(x.title)}</div>
+                <div class="task-card-meta">
+                  ${x.dueAt ? `<span class="task-pill">${esc(formatDueZh(x.dueAt))}</span>` : ""}
+                  ${assignees.length ? `<span class="task-pill">${esc(assignees.slice(0, 2).join("、"))}</span>` : ""}
+                </div>
+              </article>`;
+              })
+              .join("") || `<div class="task-muted">—</div>`
+          }
+        </div>
+      </section>`;
+    }).join("")}
   </div>`;
 }
 
@@ -793,8 +831,8 @@ function wire(): void {
   app.querySelector<HTMLInputElement>("#taskSearch")?.addEventListener("input", (e) => {
     taskSearch = (e.target as HTMLInputElement).value;
     repaintBody();
-    // Toggle the clear button without rebuilding the header (keeps focus).
-    const searchBox = app.querySelector<HTMLElement>(".task-search")!;
+    // Toggle the clear button in place (keeps focus).
+    const searchBox = app.querySelector<HTMLElement>(".task-searchpill")!;
     const hasClear = !!searchBox.querySelector('[data-act="search-clear"]');
     if (taskSearch && !hasClear) {
       const btn = document.createElement("button");

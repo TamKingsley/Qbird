@@ -1215,8 +1215,15 @@
   border-top: 1px solid var(--line);
   font-size: 12px;
 }
-.task-cal-time select {
+.task-due-panel select {
+  width: auto;
+}
+.task-due-panel .task-cal-time select {
   flex: none;
+  width: 62px;
+  padding: 6px 4px;
+  margin: 0;
+  text-align: center;
 }
 .task-cal-actions {
   display: flex;
@@ -1228,4 +1235,48 @@
   .task-sort-group {
     order: 4;
   }
+}
+
+/* Round 10 (方案A): toolbar below stats — search capsule left, sort capsules right */
+.task-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.task-searchpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 18px;
+  padding: 5px 12px;
+  min-width: 240px;
+  transition: border-color 0.12s;
+}
+.task-searchpill:focus-within {
+  border-color: var(--accent);
+}
+.task-searchpill-icon {
+  color: var(--text-3);
+  font-size: 14px;
+}
+.task-searchpill input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  outline: none;
+  padding: 2px 0;
+  font-size: 13px;
+  color: var(--text);
+}
+.task-searchpill input::placeholder {
+  color: var(--text-3);
+}
+.task-searchpill .task-search-clear {
+  margin-left: 0;
 }
