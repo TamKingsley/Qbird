@@ -326,10 +326,11 @@
 }
 .task-reply-ref {
   font-size: 11px;
-  color: var(--accent);
-  background: var(--accent-soft);
+  color: var(--text);
+  background: var(--accent-wash);
+  border-left: 3px solid var(--accent);
   border-radius: 5px;
-  padding: 4px 7px;
+  padding: 5px 8px;
   margin-bottom: 6px;
 }
 .task-reply-btn {
@@ -1522,4 +1523,62 @@ body {
 .task-subtask-title.task-subtask-view:hover {
   color: var(--accent);
   text-decoration: underline;
+}
+
+/* Round 15: readable selected/filter colors across themes (was soft-on-soft) */
+.task-filter-item.on,
+.task-member-chip.on {
+  background: var(--accent-wash);
+  color: var(--text);
+  border-color: var(--accent);
+}
+.task-msg-row.on,
+.task-conv-row.on {
+  background: var(--accent-wash);
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+/* Round 15: forwarded source detail (text/image/file) */
+.forward-detail-list {
+  max-height: 56vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.forward-detail-entry {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 11px;
+  background: var(--surface-warm);
+}
+.forward-detail-img {
+  max-width: 100%;
+  max-height: 260px;
+  border-radius: 6px;
+  cursor: zoom-in;
+  display: block;
+}
+.forward-detail-file {
+  font-size: 12px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+/* Round 15: inline images in task bodies and comments */
+.md-inline-image {
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: 8px;
+  cursor: zoom-in;
+  display: block;
+  margin: 6px 0;
+  border: 1px solid var(--line);
+}
+.md-body {
+  word-break: break-word;
+}
+.md-body p {
+  margin: 0 0 8px;
 }

@@ -47,6 +47,16 @@ export function renderInline(text: string): string {
   // 2. Escape everything else before re-introducing any markup.
   work = escapeHtml(work);
 
+  // 2b. Images from inline data URLs (used by task/comment picture posts).
+  //     Only data:image/... is allowed so no remote/script URL can be injected.
+  work = work.replace(
+    /!\[([^\]]*)\]\((data:image\/[^)\s]+)\)/g,
+    (all, alt: string, rawUrl: string) => {
+      const src = rawUrl.replace(/&amp;/g, "&");
+      return `<img class="md-inline-image" src="${src}" alt="${alt}" loading="lazy">`;
+    },
+  );
+
   // 3. Links. URL is validated against the scheme whitelist; a bad URL keeps
   //    the label text but drops the anchor so it can never be navigated.
   work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (all, label: string, rawUrl: string) => {

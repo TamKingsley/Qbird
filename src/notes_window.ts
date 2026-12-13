@@ -341,23 +341,54 @@ function paintDetail(): void {
   pasteImage.addEventListener("click", () => void pasteImageFromClipboard(item));
   imageActions.append(addImage, pasteImage);
   imageBlock.append(imageActions);
-  // Personal tags: comma-separated, autosaved like the title.
+  // Personal tags: capsule chips with add/remove, autosaved like the title.
   const tagRow = document.createElement("div");
   tagRow.className = "notes-tag-row";
   const tagLabel = document.createElement("span");
   tagLabel.textContent = t("标签");
+  const tagChips = document.createElement("div");
+  tagChips.className = "notes-tag-chips";
+  const paintChips = () => {
+    tagChips.innerHTML = "";
+    for (const tag of item.tags) {
+      const chip = document.createElement("span");
+      chip.className = "notes-tag-chip";
+      chip.append(document.createTextNode(tag));
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "notes-tag-chip-del";
+      del.textContent = "×";
+      del.title = t("删除标签");
+      del.addEventListener("click", () => {
+        item.tags = item.tags.filter((x) => x !== tag);
+        paintChips();
+        scheduleSave(item);
+      });
+      chip.append(del);
+      tagChips.append(chip);
+    }
+  };
   const tagInput = document.createElement("input");
   tagInput.className = "notes-tag-input";
-  tagInput.value = item.tags.join(", ");
   tagInput.placeholder = t("标签提示");
-  tagInput.addEventListener("change", () => {
-    item.tags = tagInput.value
-      .split(/[,，]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    scheduleSave(item);
+  const addTag = () => {
+    const value = tagInput.value.trim().replace(/^#/, "");
+    if (value && !item.tags.includes(value)) {
+      item.tags.push(value);
+      paintChips();
+      scheduleSave(item);
+    }
+    tagInput.value = "";
+  };
+  tagInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === "," || e.key === "，") {
+      e.preventDefault();
+      addTag();
+    }
   });
-  tagRow.append(tagLabel, tagInput);
+  tagInput.addEventListener("blur", addTag);
+  paintChips();
+  tagRow.append(tagLabel, tagChips, tagInput);
   detail.append(head, title, tagRow, bodyBlock, imageBlock);
 
   // Source reference card: every ref line jumps to its own message.

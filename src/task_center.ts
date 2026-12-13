@@ -10,6 +10,8 @@ import "./task.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { t } from "./i18n";
+import { showImage } from "./image_viewer";
+import { renderMarkdown } from "./markdown";
 
 type Role = "initiator" | "manager" | "executor";
 type SourceRef = {
@@ -74,6 +76,7 @@ type Subtask = {
 let subtasksCache: Subtask[] = [];
 // Comment filter: "" = all, "task" = whole-task only, "subtask:<id>" = one subtask.
 let commentFilter = "";
+let commentFilterInitFor = "";
 // When filtering a single subtask, include whole-task comments for context.
 let commentIncludeTaskScope = true;
 let commentFilterOpen = false;
@@ -466,6 +469,60 @@ async function ensureMembers(taskId: string): Promise<void> {
   membersCache.set(taskId, await invoke<Member[]>("v1_tasks_members", { id: taskId }));
 }
 
+/** Paste/attach an image into a textarea as a compressed inline data URL. */
+function attachImageToTextarea(textarea: HTMLTextAreaElement, file: File): void {
+  if (!file.type.startsWith("image/")) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const src = String(reader.result || "");
+    const img = new Image();
+    img.onload = () => {
+      const max = 900;
+      const scale = Math.min(1, max / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      // PNG keeps transparency; photos compress well as JPEG.
+      const dataUrl =
+        file.type === "image/png"
+          ? canvas.toDataURL("image/png")
+          : canvas.toDataURL("image/jpeg", 0.75);
+      const marker = `![](${dataUrl})`;
+      const start = textarea.selectionStart ?? textarea.value.length;
+      const end = textarea.selectionEnd ?? start;
+      const before = textarea.value.slice(0, start);
+      const after = textarea.value.slice(end);
+      const sep = before && !before.endsWith("\n") ? "\n" : "";
+      textarea.value = `${before}${sep}${marker}${after}`;
+      textarea.selectionStart = textarea.selectionEnd = (before + sep + marker).length;
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    img.src = src;
+  };
+  reader.readAsDataURL(file);
+}
+
+/** Bind paste-image support on a textarea (like the notes editor). */
+function wireImagePaste(textarea: HTMLTextAreaElement | null): void {
+  textarea?.addEventListener("paste", (event) => {
+    const file = [...(event.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+    if (!file) return;
+    event.preventDefault();
+    attachImageToTextarea(textarea, file);
+  });
+}
+
+/** Re-render keeping the current scroll position (e.g. when toggling filters). */
+function renderPreservingScroll(): void {
+  const prev = app.querySelector<HTMLElement>(".task-body")?.scrollTop ?? 0;
+  render();
+  const body = app.querySelector<HTMLElement>(".task-body");
+  if (body) body.scrollTop = prev;
+}
+
 function render(): void {
   const detail = selectedId ? tasks.find((x) => x.id === selectedId) : null;
   app.innerHTML = `
@@ -715,6 +772,23 @@ function renderStepper(task: Task): string {
   </div>`;
 }
 
+/** Subtasks whose comments the current user may see: leaders see all, executors only their own. */
+function visibleCommentSubtasks(): Subtask[] {
+  const role = selectedId ? roleOf(selectedId) : null;
+  if (role === "initiator" || role === "manager") return subtasksCache;
+  return subtasksCache.filter((s) => s.assigneeFingerprint === myFingerprint);
+}
+
+/** Default comment scope when opening a task: executor lands on their own subtask, leaders on whole task. */
+function defaultCommentFilter(): string {
+  const role = selectedId ? roleOf(selectedId) : null;
+  if (role === "executor") {
+    const mine = visibleCommentSubtasks();
+    return mine.length ? `subtask:${mine[0].id}` : "task";
+  }
+  return "task";
+}
+
 /** Label shown on the comment-filter dropdown trigger. */
 function commentFilterLabel(): string {
   if (commentFilter === "") return t("task.comment.filter.all");
@@ -789,7 +863,7 @@ function renderDetail(task: Task): string {
           <h2 class="task-detail-title">${esc(task.title)}</h2>
           ${!locked && role !== "executor" ? `<button class="task-btn tiny ghost" data-act="task-edit">${esc(t("task.action.edit"))}</button>` : ""}
         </div>
-        <div class="task-detail-body">${esc(task.body)}</div>
+        <div class="task-detail-body md-body">${renderMarkdown(task.body)}</div>
       </div>
       <aside class="task-detail-side">
         <div class="task-side-label">${esc(t("task.field.members"))}</div>
@@ -809,7 +883,7 @@ function renderDetail(task: Task): string {
     <section class="task-links-sec">
       <h3 class="task-section-title">${esc(t("task.links"))}</h3>
       <div id="linkList" class="task-link-list"></div>
-      ${locked ? "" : `<button class="task-btn ghost" data-act="link-add">${esc(t("task.link.add"))}</button>`}
+      ${locked || role === "executor" ? "" : `<button class="task-btn ghost" data-act="link-add">${esc(t("task.link.add"))}</button>`}
     </section>
     <section class="task-activity-sec">
       <h3 class="task-section-title task-collapse-head" data-act="activity-toggle">
@@ -829,9 +903,9 @@ function renderDetail(task: Task): string {
           ${
             commentFilterOpen
               ? `<div class="task-filter-menu">
-                  <button class="task-filter-item ${commentFilter === "" ? "on" : ""}" data-filter-value="">${esc(t("task.comment.filter.all"))}</button>
+                  ${role !== "executor" ? `<button class="task-filter-item ${commentFilter === "" ? "on" : ""}" data-filter-value="">${esc(t("task.comment.filter.all"))}</button>` : ""}
                   <button class="task-filter-item ${commentFilter === "task" ? "on" : ""}" data-filter-value="task">${esc(t("task.comment.filter.task"))}</button>
-                  ${subtasksCache
+                  ${visibleCommentSubtasks()
                     .map(
                       (s) =>
                         `<button class="task-filter-item ${commentFilter === `subtask:${s.id}` ? "on" : ""}" data-filter-value="subtask:${esc(s.id)}">${esc(t("task.comment.filter.subtask"))}：${esc(s.title)}</button>`,
@@ -852,6 +926,8 @@ function renderDetail(task: Task): string {
         <textarea id="commentInput" rows="2" placeholder="${esc(t("task.comment.placeholder"))}"></textarea>
         <div class="task-comment-actions">
           <span class="task-scope-note" id="commentScopeNote">${esc(commentFilter.startsWith("subtask:") ? t("task.comment.scope.subtask") : t("task.comment.scope.task"))}</span>
+          <button class="task-btn tiny ghost" data-act="comment-image" title="${esc(t("task.comment.addImage"))}">▣ ${esc(t("task.comment.image"))}</button>
+          <input type="file" id="commentImageFile" accept="image/*" hidden />
           <button class="task-btn primary" data-act="comment-send">${esc(t("task.comment.send"))}</button>
         </div>
       </div>`
@@ -996,15 +1072,25 @@ function wire(): void {
   app
     .querySelector<HTMLElement>('[data-act="comment-send"]')
     ?.addEventListener("click", sendComment);
+  wireImagePaste(app.querySelector<HTMLTextAreaElement>("#commentInput"));
+  app.querySelector<HTMLElement>('[data-act="comment-image"]')?.addEventListener("click", () => {
+    app.querySelector<HTMLInputElement>("#commentImageFile")?.click();
+  });
+  app.querySelector<HTMLInputElement>("#commentImageFile")?.addEventListener("change", (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    const ta = app.querySelector<HTMLTextAreaElement>("#commentInput");
+    if (file && ta) attachImageToTextarea(ta, file);
+    (e.target as HTMLInputElement).value = "";
+  });
   app.querySelector<HTMLElement>('[data-act="filter-toggle"]')?.addEventListener("click", () => {
     commentFilterOpen = !commentFilterOpen;
-    render();
+    renderPreservingScroll();
   });
   app.querySelectorAll<HTMLElement>("[data-filter-value]").forEach((el) => {
     el.addEventListener("click", () => {
       commentFilter = el.dataset.filterValue ?? "";
       commentFilterOpen = false;
-      render();
+      renderPreservingScroll();
     });
   });
   app.querySelector<HTMLInputElement>("#commentIncludeTask")?.addEventListener("change", (e) => {
@@ -1347,6 +1433,15 @@ async function gotoSourceRef(ref: SourceRef): Promise<void> {
   }).catch(() => taskNotify(t("task.source.jumpFail")));
 }
 
+type ForwardEntryView = {
+  sender_name: string;
+  created_at: number;
+  body: string;
+  kind: string;
+  file_name: string | null;
+  preview?: string | null;
+};
+
 /** Show a source message's detail (content + jump), like the chat-log dialog. */
 function showSourceDetail(ref: SourceRef): void {
   const kind = ref.kind || (ref.sender === "conversation" ? "direct" : ref.sender) || "direct";
@@ -1357,7 +1452,7 @@ function showSourceDetail(ref: SourceRef): void {
     <h3>${esc(label)}</h3>
     <div class="task-source-detail">
       <div class="task-source-line"><span class="task-pill tiny">${esc(kind === "group" ? t("task.chat.group") : t("task.chat.direct"))}</span><span>${esc(t("task.source.from"))} ${esc(nameOfFingerprint(ref.sender))}</span></div>
-      <div class="task-source-body">${esc(ref.preview || t("task.source.noContent"))}</div>
+      <div id="sourceEntries" class="forward-detail-list"><div class="task-muted">${esc(t("task.source.loading"))}</div></div>
     </div>
     <div class="task-dialog-actions">
       <button class="task-btn" data-src-close>${esc(t("task.action.cancel"))}</button>
@@ -1375,6 +1470,58 @@ function showSourceDetail(ref: SourceRef): void {
     overlay.remove();
     void gotoSourceRef(ref);
   });
+
+  // Render a chat-log card's entries (text / image / file) when the source is a
+  // forwarded conversation. Works even when the task executor is not friends
+  // with the original sender — the forwarded snapshot is stored locally.
+  const box = overlay.querySelector<HTMLElement>("#sourceEntries")!;
+  const paintPlain = () => {
+    box.innerHTML = `<div class="task-source-body">${esc(ref.preview || t("task.source.noContent"))}</div>`;
+  };
+  if (!isTauri()) {
+    paintPlain();
+    return;
+  }
+  void invoke<ForwardEntryView[]>("v1_forward_entries", { messageId: ref.messageId })
+    .then((entries) => {
+      if (!entries.length) {
+        paintPlain();
+        return;
+      }
+      box.innerHTML = "";
+      for (const entry of entries) {
+        const row = document.createElement("div");
+        row.className = "forward-detail-entry";
+        const meta = document.createElement("div");
+        meta.className = "task-source-line";
+        meta.textContent = `${entry.sender_name || nameOfFingerprint(ref.sender)} · ${formatTimeZh(entry.created_at)}`;
+        row.append(meta);
+        const isImage =
+          (entry.kind === "image" ||
+            (entry.preview && /\.(png|jpe?g|gif|webp|bmp)$/i.test(entry.file_name || ""))) &&
+          !!entry.preview;
+        if (isImage && entry.preview) {
+          const img = document.createElement("img");
+          img.className = "forward-detail-img";
+          img.src = entry.preview;
+          img.alt = entry.file_name || t("图片");
+          img.addEventListener("click", () => void showImage(img.src, img.alt));
+          row.append(img);
+        } else if (entry.file_name) {
+          const file = document.createElement("div");
+          file.className = "forward-detail-file";
+          file.textContent = `📎 ${entry.file_name}${entry.body ? ` · ${entry.body}` : ""}`;
+          row.append(file);
+        } else if (entry.body) {
+          const body = document.createElement("div");
+          body.className = "task-source-body";
+          body.textContent = entry.body;
+          row.append(body);
+        }
+        box.append(row);
+      }
+    })
+    .catch(() => paintPlain());
 }
 
 /** Detail view for a subtask (readable by every member, including executors). */
@@ -1393,7 +1540,7 @@ function showSubtaskDetail(sub: Subtask): void {
     <h3>${esc(sub.title)}</h3>
     <div class="task-subtask-detail">
       <div class="task-source-line"><span class="task-pill">${esc(t("task.subtask.assignee"))} ${esc(nameOfFingerprint(sub.assigneeFingerprint))}</span><span class="task-pill">${sub.done ? t("task.subtask.done") : t("task.subtask.open")}</span></div>
-      <div class="task-subtask-detail-body">${esc(sub.body || t("task.subtask.noBody"))}</div>
+      <div class="task-subtask-detail-body md-body">${sub.body ? renderMarkdown(sub.body) : esc(t("task.subtask.noBody"))}</div>
       ${sub.sourceRefs.length ? `<div class="task-sub-detail-sources"><div class="task-side-label">${esc(t("task.field.sourceChat"))}</div>${sourceRows}</div>` : ""}
     </div>
     <div class="task-dialog-actions"><button class="task-btn" data-sub-detail-close>${esc(t("task.action.cancel"))}</button></div>
@@ -1488,6 +1635,7 @@ async function addSubtask(): Promise<void> {
 
 /** Bind the source-message button inside a subtask dialog. */
 function wireSubSources(dialog: HTMLElement): void {
+  wireImagePaste(dialog.querySelector<HTMLTextAreaElement>("#subBody"));
   dialog.querySelector<HTMLElement>("#subSourcesBtn")?.addEventListener("click", () => {
     pickSourceMessages(subFormSources).then((picked) => {
       subFormSources = picked;
@@ -1558,6 +1706,12 @@ function renderComments(): void {
         c.scope === commentFilter || (commentIncludeTaskScope && (c.scope === "task" || !c.scope)),
     );
   }
+  // Visibility guard: executors never see comments on other people's subtasks.
+  const myRole = selectedId ? roleOf(selectedId) : null;
+  if (myRole === "executor") {
+    const allowed = new Set(visibleCommentSubtasks().map((s) => `subtask:${s.id}`));
+    visible = visible.filter((c) => !c.scope || c.scope === "task" || allowed.has(c.scope));
+  }
   if (visible.length === 0) {
     box.innerHTML = `<div class="task-muted">${esc(t("task.comment.empty"))}</div>`;
     return;
@@ -1569,14 +1723,19 @@ function renderComments(): void {
           ? `<div class="task-reply-ref">${esc(t("task.comment.reply"))} @${esc(nameOfFingerprint(c.replySender))}：${esc(c.replyPreview ?? "")}</div>`
           : "";
       const locked = TERMINAL.has(tasks.find((x) => x.id === c.taskId)?.group ?? "");
-      const scopeTag =
+      const scopeSub =
         c.scope && c.scope !== "task"
+          ? subtasksCache.find((s) => `subtask:${s.id}` === c.scope)
+          : null;
+      const scopeTag = scopeSub
+        ? `<span class="task-pill tiny">${esc(t("task.comment.filter.subtask"))}：${esc(scopeSub.title)}</span>`
+        : c.scope && c.scope !== "task"
           ? `<span class="task-pill tiny">${esc(t("task.comment.scopeSubtask"))}</span>`
           : "";
       return `<div class="task-comment" data-comment="${esc(c.id)}">
         <div class="task-comment-meta"><span>${esc(nameOfFingerprint(c.authorFingerprint))} ${scopeTag}</span><span class="task-comment-time">${formatTimeZh(c.createdAt)}${c.editedAt ? " · " : ""}</span></div>
         ${reply}
-        <div class="task-comment-body">${esc(c.body)}</div>
+        <div class="task-comment-body md-body">${renderMarkdown(c.body)}</div>
         ${locked ? "" : `<button class="task-btn ghost task-reply-btn" data-reply="${esc(c.id)}">${esc(t("task.comment.reply"))}</button>`}
       </div>`;
     })
@@ -1825,6 +1984,20 @@ async function openMemberManage(taskId: string): Promise<void> {
 async function openTask(id: string): Promise<void> {
   selectedId = id;
   render();
+  // Load per-task detail caches (subtasks, comments, members, links, events).
+  // Without this, a freshly opened task shows stale/empty subtasks (bug: first
+  // open never refreshed them).
+  if (isTauri()) {
+    void loadDetail(id).then(() => {
+      // Default comment scope: executors land on their own subtask, leaders on
+      // the whole task. Only apply once per task so manual switches persist.
+      if (commentFilterInitFor !== id) {
+        commentFilter = defaultCommentFilter();
+        commentFilterInitFor = id;
+        renderComments();
+      }
+    });
+  }
 }
 
 async function exportTasks(): Promise<void> {
@@ -2034,6 +2207,7 @@ async function openCreate(): Promise<void> {
   });
 
   readDue = wireDueField(dialog, null);
+  wireImagePaste(dialog.querySelector<HTMLTextAreaElement>("#newBody"));
   dialog.querySelector<HTMLElement>("#newChatBtn")?.addEventListener("click", () => {
     pickSourceMessages(chosenSources).then((picked) => {
       chosenSources = picked;
@@ -2089,6 +2263,7 @@ async function openEdit(): Promise<void> {
     },
   });
   readDue = wireDueField(dialog, task.dueAt);
+  wireImagePaste(dialog.querySelector<HTMLTextAreaElement>("#editBody"));
   dialog.querySelector<HTMLElement>("#editSourcesBtn")?.addEventListener("click", () => {
     pickSourceMessages(editSources).then((picked) => {
       editSources = picked;
@@ -2476,6 +2651,15 @@ async function confirmChange(): Promise<void> {
 }
 
 export async function runTaskCenter(): Promise<void> {
+  // One delegated handler for inline images in task bodies, comments and
+  // subtask details (all rendered as markdown).
+  app.addEventListener("click", (event) => {
+    const target = event.target as HTMLElement;
+    if (target?.classList?.contains("md-inline-image")) {
+      const img = target as HTMLImageElement;
+      void showImage(img.src, img.alt);
+    }
+  });
   await loadIdentity();
   await refresh();
   if (!isTauri()) return;

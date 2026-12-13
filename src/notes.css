@@ -736,3 +736,43 @@
   border-color: var(--accent);
   outline: none;
 }
+
+/* Capsule-style tags: separate chips instead of one comma input */
+.notes-tag-row {
+  flex-wrap: wrap;
+}
+.notes-tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1;
+  min-width: 120px;
+}
+.notes-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  background: var(--surface-warm);
+  border-radius: 14px;
+  padding: 3px 6px 3px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.notes-tag-chip-del {
+  border: none;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.notes-tag-chip-del:hover {
+  opacity: 0.6;
+}
+.notes-tag-input {
+  flex: 0 1 160px;
+  min-width: 120px;
+}
