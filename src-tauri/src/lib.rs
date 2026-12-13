@@ -4,7 +4,11 @@ pub mod avatar;
 pub mod base64;
 pub mod network_info;
 pub mod note_store;
+pub mod task_store;
+pub mod task_sync;
+pub mod task_sync_net;
 mod notes;
+mod tasks;
 mod notes_reminder;
 pub mod notice;
 mod titlebar;
@@ -309,6 +313,21 @@ pub fn run() {
                 }
             }
 
+            // Tasks are experimental and isolated like notes: a broken tasks.db
+            // disables only this feature instead of taking the chat app down.
+            match task_store::TaskStore::open_or_isolate(&dir) {
+                Ok(store) => {
+                    let shared = std::sync::Arc::new(std::sync::Mutex::new(store));
+                    task_sync_net::install(std::sync::Arc::clone(&shared), app.handle().clone());
+                    task_sync_net::spawn_flusher();
+                    app.manage(tasks::TaskState(Some(shared)));
+                }
+                Err(error) => {
+                    crate::log_error!("任务存储不可用: {error}");
+                    app.manage(tasks::TaskState(None));
+                }
+            }
+
             // Create the main window only after AppState is managed: the config-created
             // windows used to race with the frontend's first invoke (state() before
             // manage() panics), which is the release-build flash crash on slower disks.
@@ -398,6 +417,40 @@ pub fn run() {
             notes::v1_notes_close_sticky,
             notes::v1_notes_save_geometry,
             notes::v1_notes_goto_message,
+            tasks::v1_tasks_list,
+            tasks::v1_tasks_mine,
+            tasks::v1_tasks_get,
+            tasks::v1_tasks_create,
+            tasks::v1_tasks_update,
+            tasks::v1_tasks_delete,
+            tasks::v1_tasks_members,
+            tasks::v1_tasks_role,
+            tasks::v1_tasks_add_member,
+            tasks::v1_tasks_remove_member,
+            tasks::v1_tasks_events,
+            tasks::v1_tasks_receive_event,
+            tasks::v1_tasks_open_window,
+            tasks::v1_tasks_comment_add,
+            tasks::v1_tasks_comments,
+            tasks::v1_tasks_comment_edit,
+            tasks::v1_tasks_comment_delete,
+            tasks::v1_tasks_subtask_add,
+            tasks::v1_tasks_subtask_update,
+            tasks::v1_tasks_set_approver,
+            tasks::v1_tasks_subtasks,
+            tasks::v1_tasks_subtask_toggle,
+            tasks::v1_tasks_subtask_progress,
+            tasks::v1_tasks_link_add,
+            tasks::v1_tasks_links,
+            tasks::v1_tasks_link_remove,
+            tasks::v1_tasks_export,
+            tasks::v1_tasks_import,
+            tasks::v1_tasks_export_to,
+            tasks::v1_tasks_import_from,
+            tasks::v1_tasks_export_report,
+            tasks::v1_tasks_export_report_html,
+            tasks::v1_tasks_report_html,
+            tasks::v1_tasks_transfer,
             app_state::v1_scan_blacklist,
             app_state::v1_set_scan_blacklist,
             app_state::v1_scan_range,

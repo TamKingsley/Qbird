@@ -16,6 +16,8 @@ export default defineConfig({
         // Experimental notes/todos: center window + desktop sticky windows.
         notes: resolve(__dirname, "notes.html"),
         sticky: resolve(__dirname, "sticky.html"),
+        // Experimental collaborative task center.
+        tasks: resolve(__dirname, "tasks.html"),
       },
     },
   },

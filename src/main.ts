@@ -30,6 +30,7 @@ import { t, trError, getLang, setLang, syncLangToBackend, LANG_LABEL, type Lang 
 import { loadUntilFound } from './search_navigation';
 import { moreMenuHtml } from './more_menu';
 import { openNotesWindow, setNotesExperimentEnabled } from './notes_bridge';
+import { openTaskWindow } from './task_bridge';
 import { isComposerInput } from './emoji_panel';
 import { PendingBanner } from './pending_banner';
 import { initTheme, getPalette, getAppearance, setPalette, setAppearance } from './theme';
@@ -121,8 +122,8 @@ let avatarUrl: string | null = null;
 let avatarNotice = "";
 let avatarBusy = false;
 type ComposerSettings = { send_shortcut: string; rows: number };
-type ExperimentSettings = { group_file_quote: boolean; notes: boolean };
-let experiments: ExperimentSettings = { group_file_quote: false, notes: true };
+type ExperimentSettings = { group_file_quote: boolean; notes: boolean; tasks: boolean };
+let experiments: ExperimentSettings = { group_file_quote: false, notes: true, tasks: false };
 let experimentNotice = "";
 let composer: ComposerSettings = { send_shortcut: "enter", rows: 3 };
 let composerNotice = "";
@@ -533,6 +534,7 @@ const icons = {
     '<circle cx="9" cy="8" r="3"/><path d="M3.5 18c0-3 2.2-5 5.5-5s5.5 2 5.5 5M16 5.5a3 3 0 0 1 0 5.8M16.5 13.5c2.2.3 4 1.9 4 4.5"/>',
   discover: '<circle cx="12" cy="12" r="8.5"/><path d="m15.5 8.5-2.1 4.9-4.9 2.1 2.1-4.9z"/>',
   note: '<path d="M5.6 4.4h9.2l3.6 3.6v11.6H5.6z"/><path d="M14.8 4.4v3.6h3.6"/><path d="M8.4 11h7.2M8.4 14.4h5.4"/>',
+  todo: '<rect x="4.4" y="4.4" width="15.2" height="15.2" rx="2.4"/><path d="m7.6 11.4 2.1 2.1 3.9-4.1"/><path d="M7.8 16.6h8.4"/>',
   lock: '<rect x="5.5" y="10" width="13" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2.5"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   settings:
@@ -2413,7 +2415,14 @@ function experimentalSettingsHtml(): string {
   return `<div class="probe-box"><h3>${t("exp.title")}</h3>
       <p><label><input id="experiment-group-file-quote" type="checkbox" ${experiments.group_file_quote ? "checked" : ""}> ${t("exp.groupQuote")}</label></p>
       <p>${t("exp.groupQuoteDesc")}</p>
-      <div class="probe-row"><button class="outline" data-action="save-experiment">${t("exp.save")}</button></div>
+      <p><label><input id="experiment-notes" type="checkbox" ${experiments.notes ? "checked" : ""}> ${t("exp.notesRail")}</label></p>
+      <p><label><input id="experiment-tasks" type="checkbox" ${experiments.tasks ? "checked" : ""}> ${t("exp.tasksRail")}</label></p>
+      <p>${t("exp.tasksDesc")}</p>
+      <div class="probe-row exp-center-buttons">
+        <button class="outline" data-action="open-notes-exp">${t("exp.notesOpen")}</button>
+        <button class="outline" data-action="open-tasks-exp">${t("exp.tasksOpen")}</button>
+        <button class="outline" data-action="save-experiment">${t("exp.save")}</button>
+      </div>
       <p id="experiment-notice" role="status">${experimentNotice}</p>
       <small>${t("exp.agentNote")}</small>
     </div>`;
@@ -2856,10 +2865,15 @@ async function saveExperiments(): Promise<void> {
   if (!isTauri()) return;
   const enabled =
     app.querySelector<HTMLInputElement>("#experiment-group-file-quote")?.checked ?? false;
+  const notesEnabled =
+    app.querySelector<HTMLInputElement>("#experiment-notes")?.checked ?? experiments.notes;
+  const tasksEnabled =
+    app.querySelector<HTMLInputElement>("#experiment-tasks")?.checked ?? experiments.tasks;
   try {
     experiments = await invoke<ExperimentSettings>("v1_set_experiment_settings", {
       groupFileQuote: enabled,
-      notes: true,
+      notes: notesEnabled,
+      tasks: tasksEnabled,
     });
     setNotesExperimentEnabled(experiments.notes);
     experimentNotice = enabled ? t("status.quoteOn") : t("status.quoteOff");
@@ -4847,10 +4861,11 @@ async function saveContactPrivacy(): Promise<void> {
 }
 
 async function handleIncomingNotice(payload: {
-  kind: "direct" | "group" | "invite";
+  kind: "direct" | "group" | "invite" | "task";
   id: string;
   preview: string;
 }): Promise<void> {
+  if (payload.kind === "task") return; // task notices are handled by their own listener
   if (noticeSettings.mode === "off") return;
   if (payload.kind === "invite" && !noticeSettings.invite_notice) return;
   if (document.hasFocus()) return;
@@ -5396,7 +5411,8 @@ function render(): void {
           <button data-page="messages" class="${page === "messages" ? "active" : ""}" aria-label="${t("nav.messages")}" title="${t("nav.messages")}">${icon("messages")}</button>
           <button data-page="contacts" class="${page === "contacts" ? "active" : ""}" aria-label="${t("nav.contacts")}" title="${t("nav.contacts")}">${icon("contacts")}</button>
           <button data-page="discover" class="${page === "discover" ? "active" : ""}" aria-label="${t("nav.discover")}" title="${t("nav.discover")}">${icon("discover")}</button>
-          <button data-action="open-notes" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>
+          ${experiments.notes ? `<button data-action="open-notes" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>` : ""}
+          ${experiments.tasks ? `<button data-action="open-tasks" aria-label="${t("nav.tasks")}" title="${t("nav.tasks")}">${icon("todo")}</button>` : ""}
         </nav>
         <span class="rail-brand">Qbird</span>
         <button class="rail-bottom" data-action="lock-now" aria-label="${t("nav.lock")}" title="${t("nav.lock")}">${icon("lock")}</button>
@@ -6560,10 +6576,24 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action?.dataset.action === 'save-experiment') { void saveExperiments(); return; }
+  if (action?.dataset.action === 'open-tasks-exp') {
+    void openTaskWindow().catch((error) => workspace.notify(displayError(error)));
+    return;
+  }
+  if (action?.dataset.action === 'open-notes-exp') {
+    void openNotesWindow().catch((error) => workspace.notify(displayError(error)));
+    return;
+  }
   if (action?.dataset.action === 'open-notes') {
     menuOpen = false;
     render();
     void openNotesWindow().catch((error) => workspace.notify(displayError(error)));
+    return;
+  }
+  if (action?.dataset.action === 'open-tasks') {
+    menuOpen = false;
+    render();
+    void openTaskWindow().catch((error) => workspace.notify(displayError(error)));
     return;
   }
   if (action?.dataset.action === 'save-file-accept') { void saveFileAccept(); return; }
@@ -6926,9 +6956,17 @@ if (isTauri()) {
     else if (groupChat.groupId) await groupChat.stagePaths([path]);
   }).catch(() => undefined);
   // Incoming-message notices: the backend only forwards, the frontend applies settings.
-  void listen<{ kind: "direct" | "group" | "invite"; id: string; preview: string }>(
+  void listen<{ kind: "direct" | "group" | "invite" | "task"; id: string; preview: string }>(
     "qbird://notice",
     (event) => {
+      // Task changes are independent of chat conversations: show their popup
+      // directly instead of running the chat-only focus/mute/unread pipeline.
+      if (event.payload.kind === "task") {
+        if (noticeSettings.mode !== "off") {
+          void invoke("v1_show_notice", { payload: event.payload }).catch(() => undefined);
+        }
+        return;
+      }
       // Refresh the card index first so a freshly arrived chat-log renders as a
       // card on the repaint this notice triggers, not as plain text.
       void refreshForwardCards().finally(() => void handleIncomingNotice(event.payload));
@@ -6936,6 +6974,9 @@ if (isTauri()) {
   ).catch(() => undefined);
   void listen<{ kind: "direct" | "group" | "invite" | "note"; id: string }>("qbird://open-chat", (event) => {
     void openFromNotice(event.payload);
+  }).catch(() => undefined);
+  void listen<{ id: string }>("qbird://open-tasks", (event) => {
+    void openTaskWindow(event.payload.id).catch((error) => workspace.notify(displayError(error)));
   }).catch(() => undefined);
   // Window shakes: the backend already applied the receive switch and cooldown.
   // Here we only present the capsule and, for incoming shakes, raise the window

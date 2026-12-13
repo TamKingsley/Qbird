@@ -182,6 +182,12 @@ pub fn v1_main_window_in_background(app: tauri::AppHandle) -> bool {
 #[tauri::command]
 pub fn v1_open_notice(app: tauri::AppHandle, payload: serde_json::Value) {
     if let Some(window) = app.get_webview_window("notice") { let _ = window.hide(); }
+    // Task notifications open the task center at the given task instead of a chat.
+    if payload.get("kind").and_then(|v| v.as_str()) == Some("task") {
+        let task_id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let _ = app.emit_to("main", "qbird://open-tasks", serde_json::json!({ "id": task_id }));
+        return;
+    }
     crate::show_main_window(&app);
     let _ = app.emit_to("main", "qbird://open-chat", payload);
 }

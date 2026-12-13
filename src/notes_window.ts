@@ -39,6 +39,7 @@ type NoteItem = {
   nextFireAt: number | null;
   pinDesktop: boolean;
   color: string;
+  tags: string[];
   createdAt: number;
   updatedAt: number;
   images: NoteImage[];
@@ -340,7 +341,55 @@ function paintDetail(): void {
   pasteImage.addEventListener("click", () => void pasteImageFromClipboard(item));
   imageActions.append(addImage, pasteImage);
   imageBlock.append(imageActions);
-  detail.append(head, title, bodyBlock, imageBlock);
+  // Personal tags: capsule chips with add/remove, autosaved like the title.
+  const tagRow = document.createElement("div");
+  tagRow.className = "notes-tag-row";
+  const tagLabel = document.createElement("span");
+  tagLabel.textContent = t("标签");
+  const tagChips = document.createElement("div");
+  tagChips.className = "notes-tag-chips";
+  const paintChips = () => {
+    tagChips.innerHTML = "";
+    for (const tag of item.tags) {
+      const chip = document.createElement("span");
+      chip.className = "notes-tag-chip";
+      chip.append(document.createTextNode(tag));
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "notes-tag-chip-del";
+      del.textContent = "×";
+      del.title = t("删除标签");
+      del.addEventListener("click", () => {
+        item.tags = item.tags.filter((x) => x !== tag);
+        paintChips();
+        scheduleSave(item);
+      });
+      chip.append(del);
+      tagChips.append(chip);
+    }
+  };
+  const tagInput = document.createElement("input");
+  tagInput.className = "notes-tag-input";
+  tagInput.placeholder = t("标签提示");
+  const addTag = () => {
+    const value = tagInput.value.trim().replace(/^#/, "");
+    if (value && !item.tags.includes(value)) {
+      item.tags.push(value);
+      paintChips();
+      scheduleSave(item);
+    }
+    tagInput.value = "";
+  };
+  tagInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === "," || e.key === "，") {
+      e.preventDefault();
+      addTag();
+    }
+  });
+  tagInput.addEventListener("blur", addTag);
+  paintChips();
+  tagRow.append(tagLabel, tagChips, tagInput);
+  detail.append(head, title, tagRow, bodyBlock, imageBlock);
 
   // Source reference card: every ref line jumps to its own message.
   if (item.sourceKind && item.sourceId && item.sourceRefs.length) {
@@ -537,7 +586,7 @@ async function flushSave(item: NoteItem): Promise<void> {
   try {
     const updated = await invoke<NoteItem>("v1_notes_update", {
       id: item.id,
-      patch: { title: item.title, body: item.body },
+      patch: { title: item.title, body: item.body, tags: item.tags },
     });
     const index = items.findIndex((entry) => entry.id === item.id);
     if (index >= 0) items[index] = updated;

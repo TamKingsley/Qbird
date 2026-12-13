@@ -413,6 +413,14 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                     .reject_out_join_request(&self_id, &group_id)?;
                 acknowledge(&mut stream, &mut gate, &id)?;
             }
+            Payload::TaskEvent { id, to, event } => {
+                // Task events are control data: apply locally (idempotent), never
+                // touch chat history or unread counts. Ack so retries stop.
+                if to.is_empty() || to == self_id {
+                    let _ = crate::task_sync_net::handle_incoming(&event, &peer);
+                }
+                acknowledge(&mut stream, &mut gate, &id)?;
+            }
             _ => return Err(invalid("unexpected payload").into()),
         }
     }
@@ -1188,6 +1196,33 @@ pub fn announce_profile_now(identity: &Identity, store: &Mutex<Store>, peer: &st
     let announce = Payload::ProfileName { name: nickname };
     gate.outbound(&announce)?;
     protocol::write_frame(&mut stream, &announce)?;
+    Ok(())
+}
+
+/// Send one replicated collaborative-task event to a peer. Uses the same
+/// authenticated channel as control messages but carries no chat history row.
+pub fn send_task_event(
+    identity: &Identity,
+    peer: &str,
+    address: SocketAddr,
+    event_id: &str,
+    event_json: &str,
+) -> ChatResult<()> {
+    if address.port() == 0 || !crate::address::is_unicast(address.ip()) {
+        return Err(invalid("invalid address").into());
+    }
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
+    let payload = Payload::TaskEvent {
+        id: event_id.to_owned(), to: peer.to_owned(), event: event_json.to_owned(),
+    };
+    gate.outbound(&payload)?;
+    protocol::write_frame(&mut stream, &payload)?;
+    // Wait for the receiver's Ack so a dropped event can be retried.
+    let ack = protocol::read_frame(&mut stream)?;
+    gate.inbound(&ack)?;
+    if ack != (Payload::Ack { id: event_id.to_owned() }) {
+        return Err(invalid("task event not acknowledged").into());
+    }
     Ok(())
 }
 

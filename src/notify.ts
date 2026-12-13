@@ -7,7 +7,7 @@ import { initTheme } from "./theme";
 void initTheme();
 
 type Notice = {
-  kind: "direct" | "group" | "invite" | "note";
+  kind: "direct" | "group" | "invite" | "note" | "task";
   id: string;
   preview: string;
   ts: number;
@@ -43,7 +43,9 @@ function fallbackName(entry: Notice): string {
         ? t("群聊邀请")
         : entry.kind === "note"
           ? t("便签提醒")
-          : t("新的消息"))
+          : entry.kind === "task"
+            ? t("任务提醒")
+            : t("新的消息"))
   );
 }
 
