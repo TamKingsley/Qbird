@@ -515,15 +515,15 @@ function wireImagePaste(textarea: HTMLTextAreaElement | null): void {
   });
 }
 
-/** Re-render keeping the current scroll position (e.g. when toggling filters). */
+/** Alias kept for clarity: render() itself now preserves scroll. */
 function renderPreservingScroll(): void {
-  const prev = app.querySelector<HTMLElement>(".task-body")?.scrollTop ?? 0;
   render();
-  const body = app.querySelector<HTMLElement>(".task-body");
-  if (body) body.scrollTop = prev;
 }
 
 function render(): void {
+  // Preserve the scroll position across every re-render (comments, tasks-changed
+  // events, filter toggles). Without this the view jumps back to the top.
+  const prevScroll = app.querySelector<HTMLElement>(".task-body")?.scrollTop ?? 0;
   const detail = selectedId ? tasks.find((x) => x.id === selectedId) : null;
   app.innerHTML = `
     <div class="task-shell">
@@ -555,6 +555,18 @@ function render(): void {
       </div>
     </div>`;
   wire();
+  // A full render rebuilds the detail DOM (subtaskList / commentList are empty
+  // placeholders) — repaint them from cache so a tasks-changed refresh does not
+  // leave subtasks/comments blank until the next explicit load.
+  if (selectedId) {
+    renderSubtasks();
+    renderComments();
+    void loadMembers(selectedId);
+    void loadLinks(selectedId);
+    void loadEvents(selectedId);
+  }
+  const body = app.querySelector<HTMLElement>(".task-body");
+  if (body) body.scrollTop = prevScroll;
 }
 
 /** Tasks matching the current search box (title/body/member name). */
@@ -926,8 +938,6 @@ function renderDetail(task: Task): string {
         <textarea id="commentInput" rows="2" placeholder="${esc(t("task.comment.placeholder"))}"></textarea>
         <div class="task-comment-actions">
           <span class="task-scope-note" id="commentScopeNote">${esc(commentFilter.startsWith("subtask:") ? t("task.comment.scope.subtask") : t("task.comment.scope.task"))}</span>
-          <button class="task-btn tiny ghost" data-act="comment-image" title="${esc(t("task.comment.addImage"))}">▣ ${esc(t("task.comment.image"))}</button>
-          <input type="file" id="commentImageFile" accept="image/*" hidden />
           <button class="task-btn primary" data-act="comment-send">${esc(t("task.comment.send"))}</button>
         </div>
       </div>`
@@ -1073,15 +1083,6 @@ function wire(): void {
     .querySelector<HTMLElement>('[data-act="comment-send"]')
     ?.addEventListener("click", sendComment);
   wireImagePaste(app.querySelector<HTMLTextAreaElement>("#commentInput"));
-  app.querySelector<HTMLElement>('[data-act="comment-image"]')?.addEventListener("click", () => {
-    app.querySelector<HTMLInputElement>("#commentImageFile")?.click();
-  });
-  app.querySelector<HTMLInputElement>("#commentImageFile")?.addEventListener("change", (e) => {
-    const file = (e.target as HTMLInputElement).files?.[0];
-    const ta = app.querySelector<HTMLTextAreaElement>("#commentInput");
-    if (file && ta) attachImageToTextarea(ta, file);
-    (e.target as HTMLInputElement).value = "";
-  });
   app.querySelector<HTMLElement>('[data-act="filter-toggle"]')?.addEventListener("click", () => {
     commentFilterOpen = !commentFilterOpen;
     renderPreservingScroll();
