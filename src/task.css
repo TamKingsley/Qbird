@@ -875,3 +875,65 @@
   background: var(--surface);
   margin: 8px 0 14px;
 }
+
+/* Round 7: search, sort, dense board */
+.task-top {
+  gap: 12px;
+}
+.task-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 340px;
+  min-width: 180px;
+  position: relative;
+}
+.task-search input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.task-search-clear {
+  flex: none;
+  border: none;
+  background: none;
+  color: var(--text-3);
+  font-size: 18px;
+  cursor: pointer;
+  line-height: 1;
+  padding: 0 2px;
+  margin-left: -30px;
+  z-index: 1;
+}
+.task-search-clear:hover {
+  color: var(--text);
+}
+.task-sort {
+  flex: none;
+  max-width: 130px;
+  font-size: 12px;
+}
+.task-board-view .task-col-body {
+  max-height: 60vh;
+  min-height: 80px;
+  overflow-y: auto;
+}
+.task-board-view .task-col.empty {
+  opacity: 0.5;
+  border-style: dashed;
+}
+.task-board-view .task-col-body::-webkit-scrollbar {
+  width: 6px;
+}
+.task-board-view .task-col-body::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 3px;
+}
+@media (max-width: 900px) {
+  .task-search {
+    flex: 1 1 100%;
+    order: 3;
+  }
+  .task-top {
+    flex-wrap: wrap;
+  }
+}

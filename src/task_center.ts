@@ -96,9 +96,11 @@ let activityExpanded = false;
 let expandedEventId: string | null = null;
 let viewMode: "tasks" | "board" = "tasks";
 let boardMemberFilter = "";
+let taskSearch = "";
+let taskSort: "updated" | "due" | "title" = "updated";
 let conversationsCache: Array<{ id: string; kind: string; name: string }> = [];
 
-type PickContact = { fingerprint: string; displayName: string };
+type PickContact = { fingerprint: string; displayName: string; username?: string | null };
 
 /** Shared in-app modal shell — replaces ugly native prompt() dialogs. */
 function openDialog(opts: {
@@ -299,6 +301,19 @@ function render(): void {
     <div class="task-shell">
       <header class="task-top">
         <div class="task-brand"><span class="task-dot"></span>${esc(t("task.title"))}</div>
+        ${
+          !detail
+            ? `<div class="task-search">
+          <input id="taskSearch" type="text" placeholder="${esc(t("task.search.placeholder"))}" value="${esc(taskSearch)}" aria-label="${esc(t("task.search.placeholder"))}" />
+          ${taskSearch ? `<button class="task-search-clear" data-act="search-clear" title="${esc(t("task.search.clear"))}">×</button>` : ""}
+          <select id="taskSort" class="task-sort" aria-label="${esc(t("task.sort.label"))}">
+            <option value="updated" ${taskSort === "updated" ? "selected" : ""}>${esc(t("task.sort.updated"))}</option>
+            <option value="due" ${taskSort === "due" ? "selected" : ""}>${esc(t("task.sort.due"))}</option>
+            <option value="title" ${taskSort === "title" ? "selected" : ""}>${esc(t("task.sort.title"))}</option>
+          </select>
+        </div>`
+            : ""
+        }
         <div class="task-top-actions">
           <button class="task-btn ${viewMode === "tasks" ? "primary" : ""}" data-act="view-tasks">${esc(t("task.view.list"))}</button>
           <button class="task-btn ${viewMode === "board" ? "primary" : ""}" data-act="view-board">${esc(t("task.view.board"))}</button>
@@ -326,10 +341,64 @@ function render(): void {
   wire();
 }
 
+/** Tasks matching the current search box (title/body/member name). */
+function searchMatched(): Task[] {
+  const q = taskSearch.trim().toLowerCase();
+  if (!q) return tasks;
+  return tasks.filter((x) => {
+    if (x.title.toLowerCase().includes(q) || x.body.toLowerCase().includes(q)) return true;
+    return (membersCache.get(x.id) ?? []).some((m) =>
+      nameOfFingerprint(m.fingerprint).toLowerCase().includes(q),
+    );
+  });
+}
+
+/** Apply member filter + sort to the searched set. */
+function filteredTasks(): Task[] {
+  let list = searchMatched();
+  if (boardMemberFilter) {
+    list = list.filter(
+      (x) =>
+        (membersCache.get(x.id) ?? []).some((m) => m.fingerprint === boardMemberFilter) ||
+        x.ownerFingerprint === boardMemberFilter,
+    );
+  }
+  const sorted = [...list];
+  if (taskSort === "due") {
+    sorted.sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity));
+  } else if (taskSort === "title") {
+    sorted.sort((a, b) => a.title.localeCompare(b.title));
+  } else {
+    sorted.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+  return sorted;
+}
+
+/** Repaint only the task area (keeps the search input focused while typing). */
+function repaintBody(): void {
+  const body = document.querySelector<HTMLElement>(".task-body");
+  if (!body) return;
+  body.innerHTML = viewMode === "board" ? renderTaskBoard() : renderBoard();
+  body.querySelectorAll<HTMLElement>("[data-open]").forEach((el) => {
+    el.addEventListener("click", () => openTask(el.dataset.open!));
+    el.addEventListener("keydown", (e) => {
+      if ((e as KeyboardEvent).key === "Enter") openTask(el.dataset.open!);
+    });
+  });
+  body.querySelectorAll<HTMLElement>("[data-member-filter]").forEach((el) => {
+    el.addEventListener("click", () => {
+      boardMemberFilter = el.dataset.memberFilter ?? "";
+      repaintBody();
+    });
+  });
+}
+
 function renderBoard(): string {
   if (tasks.length === 0) return `<div class="task-empty">${esc(t("task.empty"))}</div>`;
+  const list = filteredTasks();
+  if (list.length === 0) return `<div class="task-empty">${esc(t("task.search.empty"))}</div>`;
   return `<div class="task-board">${GROUPS.map((g) => {
-    const items = tasks.filter((x) => x.group === g);
+    const items = list.filter((x) => x.group === g);
     return `<section class="task-col" data-group="${g}">
       <div class="task-col-head"><span>${esc(groupLabel(g))}</span><span class="task-count">${items.length}</span></div>
       <div class="task-col-body">
@@ -337,7 +406,7 @@ function renderBoard(): string {
           .map(
             (x) => `<article class="task-card" data-open="${esc(x.id)}" tabindex="0">
           <div class="task-card-title">${esc(x.title)}</div>
-          <div class="task-card-meta">${x.dueAt ? `<span class="task-pill">${esc(t("task.field.due"))} ${esc(formatDueZh(x.dueAt))}</span>` : ""}</div>
+          <div class="task-card-meta">${x.dueAt ? `<span class="task-pill">${esc(formatDueZh(x.dueAt))}</span>` : ""}</div>
         </article>`,
           )
           .join("")}
@@ -366,13 +435,7 @@ function renderTaskBoard(): string {
   const active = tasks.filter((x) => x.group === "in_progress" || x.group === "review").length;
   const overdue = tasks.filter((x) => overdueDays(x.dueAt) > 0 && !TERMINAL.has(x.group)).length;
   const people = boardPeople();
-  const visible = (x: Task) => {
-    if (!boardMemberFilter) return true;
-    return (
-      (membersCache.get(x.id) ?? []).some((m) => m.fingerprint === boardMemberFilter) ||
-      x.ownerFingerprint === boardMemberFilter
-    );
-  };
+  const list = filteredTasks();
   return `<div class="task-board-view">
     <div class="task-board-stats">
       <div class="task-board-stat"><div class="task-board-stat-num">${tasks.length}</div><div class="task-board-stat-label">${esc(t("task.board.total"))}</div></div>
@@ -396,8 +459,8 @@ function renderTaskBoard(): string {
     </div>
     <div class="task-board">
       ${GROUPS.map((g) => {
-        const items = tasks.filter((x) => x.group === g && visible(x));
-        return `<section class="task-col" data-group="${g}">
+        const items = list.filter((x) => x.group === g);
+        return `<section class="task-col ${items.length === 0 ? "empty" : ""}" data-group="${g}">
           <div class="task-col-head"><span>${esc(groupLabel(g))}</span><span class="task-count">${items.length}</span></div>
           <div class="task-col-body">
             ${
@@ -570,6 +633,35 @@ function wire(): void {
     el.addEventListener("keydown", (e) => {
       if ((e as KeyboardEvent).key === "Enter") openTask(el.dataset.open!);
     });
+  });
+  app.querySelector<HTMLInputElement>("#taskSearch")?.addEventListener("input", (e) => {
+    taskSearch = (e.target as HTMLInputElement).value;
+    repaintBody();
+    // Toggle the clear button without rebuilding the header (keeps focus).
+    const searchBox = app.querySelector<HTMLElement>(".task-search")!;
+    const hasClear = !!searchBox.querySelector('[data-act="search-clear"]');
+    if (taskSearch && !hasClear) {
+      const btn = document.createElement("button");
+      btn.className = "task-search-clear";
+      btn.dataset.act = "search-clear";
+      btn.textContent = "×";
+      btn.title = t("task.search.clear");
+      btn.addEventListener("click", () => {
+        taskSearch = "";
+        render();
+      });
+      searchBox.insertBefore(btn, searchBox.querySelector("#taskSort"));
+    } else if (!taskSearch && hasClear) {
+      searchBox.querySelector('[data-act="search-clear"]')?.remove();
+    }
+  });
+  app.querySelector<HTMLElement>('[data-act="search-clear"]')?.addEventListener("click", () => {
+    taskSearch = "";
+    render();
+  });
+  app.querySelector<HTMLSelectElement>("#taskSort")?.addEventListener("change", (e) => {
+    taskSort = (e.target as HTMLSelectElement).value as typeof taskSort;
+    repaintBody();
   });
   app.querySelector<HTMLElement>('[data-act="view-tasks"]')?.addEventListener("click", () => {
     viewMode = "tasks";
@@ -1260,20 +1352,24 @@ async function exportTasks(): Promise<void> {
 async function transferOwnership(): Promise<void> {
   if (!selectedId) return;
   const taskId = selectedId;
-  // Prefer picking an existing member; allow manual fingerprint as fallback.
-  const members = membersCache.get(taskId) ?? [];
-  const options = members
-    .filter((m) => m.fingerprint !== myFingerprint)
+  // Pick from already-added contacts (display name), not raw fingerprints.
+  const contacts = await loadContacts();
+  const options = contacts
+    .filter((c) => c.fingerprint !== myFingerprint)
     .map(
-      (m) =>
-        `<option value="${esc(m.fingerprint)}">${esc(m.fingerprint.slice(0, 8))} · ${esc(t(`task.role.${m.role}`))}</option>`,
+      (c) =>
+        `<option value="${esc(c.fingerprint)}">${esc(c.displayName)}${c.username ? ` · ${esc(c.username)}` : ""}</option>`,
     )
     .join("");
   openDialog({
     title: t("task.transfer"),
-    bodyHtml: `<label class="task-label" for="transferTarget">${esc(t("task.transfer.hint"))}</label>
-      <select id="transferTarget">${options}</select>
-      <input id="transferManual" type="text" placeholder="${esc(t("task.transfer.hint"))}" />`,
+    bodyHtml: `<label class="task-label" for="transferTarget">${esc(t("task.transfer.pick"))}</label>
+      <select id="transferTarget">
+        <option value="">${esc(t("task.field.none"))}</option>
+        ${options || `<option value="" disabled>${esc(t("task.transfer.noContacts"))}</option>`}
+      </select>
+      <label class="task-label" for="transferManual">${esc(t("task.transfer.manual"))}</label>
+      <input id="transferManual" type="text" placeholder="${esc(t("task.transfer.manualHint"))}" />`,
     onConfirm: async (root) => {
       const picked = root.querySelector<HTMLSelectElement>("#transferTarget")!.value;
       const manual = root.querySelector<HTMLInputElement>("#transferManual")!.value.trim();
