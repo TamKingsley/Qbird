@@ -69,6 +69,7 @@ let subtasksCache: Subtask[] = [];
 let commentFilter = "";
 // When filtering a single subtask, include whole-task comments for context.
 let commentIncludeTaskScope = true;
+let commentFilterOpen = false;
 let progress: [number, number] = [0, 0];
 type TaskLink = {
   id: string;
@@ -98,6 +99,7 @@ let viewMode: "tasks" | "board" = "tasks";
 let boardMemberFilter = "";
 let taskSearch = "";
 let taskSort: "updated" | "due" | "title" = "updated";
+let membersExpanded = false;
 let conversationsCache: Array<{ id: string; kind: string; name: string }> = [];
 
 type PickContact = { fingerprint: string; displayName: string; username?: string | null };
@@ -203,8 +205,30 @@ function displayTaskError(error: unknown): string {
   return typeof error === "string" ? error : String(error);
 }
 
+/** In-app toast — unified themed notification instead of native alert(). */
 function taskNotify(message: string): void {
-  window.alert(message);
+  const host = document.querySelector<HTMLElement>(".task-shell") ?? document.body;
+  let stack = host.querySelector<HTMLElement>(".task-toast-stack");
+  if (!stack) {
+    stack = document.createElement("div");
+    stack.className = "task-toast-stack";
+    host.appendChild(stack);
+  }
+  const el = document.createElement("div");
+  el.className = "task-toast";
+  el.setAttribute("role", "status");
+  el.textContent = message;
+  stack.appendChild(el);
+  requestAnimationFrame(() => el.classList.add("on"));
+  const remove = () => {
+    el.classList.remove("on");
+    setTimeout(() => el.remove(), 220);
+  };
+  const timer = setTimeout(remove, 3600);
+  el.addEventListener("click", () => {
+    clearTimeout(timer);
+    remove();
+  });
 }
 
 let contactsCache: PickContact[] = [];
@@ -317,8 +341,8 @@ function render(): void {
         <div class="task-top-actions">
           <button class="task-btn ${viewMode === "tasks" ? "primary" : ""}" data-act="view-tasks">${esc(t("task.view.list"))}</button>
           <button class="task-btn ${viewMode === "board" ? "primary" : ""}" data-act="view-board">${esc(t("task.view.board"))}</button>
-          <button class="task-btn" data-act="export">${esc(t("task.export"))}</button>
-          <button class="task-btn" data-act="import">${esc(t("task.import"))}</button>
+          <button class="task-btn" data-act="export" title="${esc(t("task.export.hint"))}">${esc(t("task.export"))}</button>
+          <button class="task-btn" data-act="import" title="${esc(t("task.import.hint"))}">${esc(t("task.import"))}</button>
           <button class="task-btn primary" data-act="new">＋ ${esc(t("task.new"))}</button>
         </div>
       </header>
@@ -327,9 +351,9 @@ function render(): void {
       </div>
       <div class="task-modal" id="confirmModal" aria-hidden="true">
         <div class="task-dialog">
-          <h3>${esc(t("task.confirm.title"))}</h3>
+          <h3 id="confirmTitle">${esc(t("task.confirm.title"))}</h3>
           <p id="confirmFlow" class="task-flow"></p>
-          <label class="task-label" for="confirmReason">${esc(t("task.confirm.reason"))}</label>
+          <label class="task-label" for="confirmReason" id="confirmReasonLabel">${esc(t("task.confirm.reason"))}</label>
           <textarea id="confirmReason" rows="3" placeholder="${esc(t("task.confirm.reasonHint"))}"></textarea>
           <div class="task-dialog-actions">
             <button class="task-btn" data-act="cancel-change">${esc(t("task.action.cancel"))}</button>
@@ -504,6 +528,14 @@ function renderStepper(task: Task): string {
   </div>`;
 }
 
+/** Label shown on the comment-filter dropdown trigger. */
+function commentFilterLabel(): string {
+  if (commentFilter === "") return t("task.comment.filter.all");
+  if (commentFilter === "task") return t("task.comment.filter.task");
+  const sub = subtasksCache.find((s) => `subtask:${s.id}` === commentFilter);
+  return sub ? `${t("task.comment.filter.subtask")}：${sub.title}` : t("task.comment.filter.all");
+}
+
 function renderDetail(task: Task): string {
   const role = roleOf(task.id);
   const locked = TERMINAL.has(task.group);
@@ -598,16 +630,25 @@ function renderDetail(task: Task): string {
     <section class="task-comments">
       <h3 class="task-section-title">${esc(t("task.comments"))}</h3>
       <div class="task-comment-filter">
-        <select id="commentFilter" aria-label="${esc(t("task.comment.filter"))}">
-          <option value="" ${commentFilter === "" ? "selected" : ""}>${esc(t("task.comment.filter.all"))}</option>
-          <option value="task" ${commentFilter === "task" ? "selected" : ""}>${esc(t("task.comment.filter.task"))}</option>
-          ${subtasksCache
-            .map(
-              (s) =>
-                `<option value="subtask:${esc(s.id)}" ${commentFilter === `subtask:${s.id}` ? "selected" : ""}>${esc(t("task.comment.filter.subtask"))}：${esc(s.title)}</option>`,
-            )
-            .join("")}
-        </select>
+        <div class="task-filter-dropdown">
+          <button type="button" class="task-filter-trigger" data-act="filter-toggle" aria-expanded="${commentFilterOpen}">
+            <span>${esc(commentFilterLabel())}</span><span class="task-chevron ${commentFilterOpen ? "open" : ""}">›</span>
+          </button>
+          ${
+            commentFilterOpen
+              ? `<div class="task-filter-menu">
+                  <button class="task-filter-item ${commentFilter === "" ? "on" : ""}" data-filter-value="">${esc(t("task.comment.filter.all"))}</button>
+                  <button class="task-filter-item ${commentFilter === "task" ? "on" : ""}" data-filter-value="task">${esc(t("task.comment.filter.task"))}</button>
+                  ${subtasksCache
+                    .map(
+                      (s) =>
+                        `<button class="task-filter-item ${commentFilter === `subtask:${s.id}` ? "on" : ""}" data-filter-value="subtask:${esc(s.id)}">${esc(t("task.comment.filter.subtask"))}：${esc(s.title)}</button>`,
+                    )
+                    .join("")}
+                </div>`
+              : ""
+          }
+        </div>
         ${commentFilter.startsWith("subtask:") ? `<label class="task-filter-inc"><input type="checkbox" id="commentIncludeTask" ${commentIncludeTaskScope ? "checked" : ""}> ${esc(t("task.comment.filter.includeTask"))}</label>` : ""}
       </div>
       <div id="commentList" class="task-comment-list"></div>
@@ -723,9 +764,16 @@ function wire(): void {
   app
     .querySelector<HTMLElement>('[data-act="comment-send"]')
     ?.addEventListener("click", sendComment);
-  app.querySelector<HTMLSelectElement>("#commentFilter")?.addEventListener("change", (e) => {
-    commentFilter = (e.target as HTMLSelectElement).value;
+  app.querySelector<HTMLElement>('[data-act="filter-toggle"]')?.addEventListener("click", () => {
+    commentFilterOpen = !commentFilterOpen;
     render();
+  });
+  app.querySelectorAll<HTMLElement>("[data-filter-value]").forEach((el) => {
+    el.addEventListener("click", () => {
+      commentFilter = el.dataset.filterValue ?? "";
+      commentFilterOpen = false;
+      render();
+    });
   });
   app.querySelector<HTMLInputElement>("#commentIncludeTask")?.addEventListener("change", (e) => {
     commentIncludeTaskScope = (e.target as HTMLInputElement).checked;
@@ -952,6 +1000,9 @@ async function loadSubtasks(taskId: string): Promise<void> {
     invoke<[number, number]>("v1_tasks_subtask_progress", { taskId }),
   ]);
   renderSubtasks();
+  // Subtask assignees also show in the people panel; refresh it once loaded.
+  const mbox = document.getElementById("memberList");
+  if (mbox) void loadMembers(taskId);
 }
 
 function renderSubtasks(): void {
@@ -1254,13 +1305,43 @@ async function loadMembers(taskId: string): Promise<void> {
   const box = document.getElementById("memberList");
   if (!box) return;
   const members = membersCache.get(taskId) ?? [];
-  box.innerHTML =
-    members
-      .map(
-        (m) =>
-          `<div class="task-member"><span>${esc(m.fingerprint.slice(0, 8))}</span><span class="task-role">${esc(t(`task.role.${m.role}`))}</span></div>`,
-      )
-      .join("") || `<div class="task-muted">—</div>`;
+  if (members.length === 0) {
+    box.innerHTML = `<div class="task-muted">—</div>`;
+    return;
+  }
+  const shown = membersExpanded ? members : members.slice(0, 4);
+  const avatar = (m: Member) => {
+    const name = nameOfFingerprint(m.fingerprint);
+    return `<span class="task-member-avatar" title="${esc(name)} · ${esc(t(`task.role.${m.role}`))}">${esc(name.slice(0, 2))}</span>`;
+  };
+  const more =
+    members.length > 4 && !membersExpanded
+      ? `<button class="task-member-more" data-act="members-expand">+${members.length - 4}</button>`
+      : membersExpanded && members.length > 4
+        ? `<button class="task-member-more" data-act="members-collapse">−</button>`
+        : "";
+  // Subtask assignees (deduped, excluding those already shown as task members).
+  const taskFps = new Set(members.map((m) => m.fingerprint));
+  const subFps = [...new Set(subtasksCache.map((s) => s.assigneeFingerprint))].filter(
+    (fp) => !taskFps.has(fp),
+  );
+  const subLine = subFps.length
+    ? `<div class="task-subassignees"><span class="task-subassignees-label">${esc(t("task.subassignees"))}</span>${subFps
+        .map(
+          (fp) =>
+            `<span class="task-member-avatar sm" title="${esc(nameOfFingerprint(fp))}">${esc(nameOfFingerprint(fp).slice(0, 2))}</span>`,
+        )
+        .join("")}</div>`
+    : "";
+  box.innerHTML = `<div class="task-member-avatars">${shown.map(avatar).join("")}${more}</div>${subLine}`;
+  box.querySelector<HTMLElement>('[data-act="members-expand"]')?.addEventListener("click", () => {
+    membersExpanded = true;
+    loadMembers(taskId);
+  });
+  box.querySelector<HTMLElement>('[data-act="members-collapse"]')?.addEventListener("click", () => {
+    membersExpanded = false;
+    loadMembers(taskId);
+  });
 }
 
 async function openMemberPicker(): Promise<void> {
@@ -1635,7 +1716,13 @@ async function submitForReview(): Promise<void> {
   const task = tasks.find((x) => x.id === taskId);
   if (!task) return;
   if (progress[1] > 0 && progress[0] < progress[1]) {
-    taskNotify(t("task.review.subtasksPending", { done: progress[0], total: progress[1] }));
+    taskNotify(
+      t("task.review.subtasksPending", {
+        pending: progress[1] - progress[0],
+        done: progress[0],
+        total: progress[1],
+      }),
+    );
     return;
   }
   const contacts = await loadContacts();
@@ -1746,12 +1833,20 @@ function showConfirm(to: string, op: string): void {
   pendingChange = { id: selectedId, to, op };
   const modal = document.getElementById("confirmModal")!;
   const from = tasks.find((x) => x.id === selectedId)?.group ?? "";
+  const claiming = op === "advance";
   modal.querySelector<HTMLElement>("#confirmFlow")!.textContent =
     `${groupLabel(from)} → ${groupLabel(to)}`;
-  modal.querySelector<HTMLTextAreaElement>("#confirmReason")!.value = "";
+  const title = modal.querySelector<HTMLElement>("#confirmTitle");
+  if (title) title.textContent = claiming ? t("task.confirm.claimTitle") : t("task.confirm.title");
+  const label = modal.querySelector<HTMLElement>("#confirmReasonLabel");
+  if (label)
+    label.textContent = claiming ? t("task.confirm.claimReason") : t("task.confirm.reason");
+  const input = modal.querySelector<HTMLTextAreaElement>("#confirmReason")!;
+  input.value = "";
+  input.placeholder = claiming ? t("task.confirm.claimHint") : t("task.confirm.reasonHint");
   modal.classList.add("on");
   modal.setAttribute("aria-hidden", "false");
-  setTimeout(() => modal.querySelector<HTMLTextAreaElement>("#confirmReason")?.focus(), 0);
+  setTimeout(() => input.focus(), 0);
 }
 
 function hideConfirm(): void {
@@ -1763,12 +1858,15 @@ function hideConfirm(): void {
 
 async function confirmChange(): Promise<void> {
   if (!pendingChange) return;
-  const reason = document.querySelector<HTMLTextAreaElement>("#confirmReason")?.value.trim() ?? "";
-  if (!reason) {
+  let reason = document.querySelector<HTMLTextAreaElement>("#confirmReason")?.value.trim() ?? "";
+  const { id, to, op } = pendingChange;
+  // Starting/claiming a task (todo → in_progress) needs no reason; other
+  // transitions keep a reason so the activity log stays meaningful.
+  if (!reason && op !== "advance") {
     document.querySelector<HTMLTextAreaElement>("#confirmReason")?.focus();
     return;
   }
-  const { id, to, op } = pendingChange;
+  if (!reason) reason = t("task.confirm.autoReason");
   // Status changes reuse the update command with group + status + reason; the
   // backend appends a TASK_EVENT carrying the reason for the activity log.
   await invoke("v1_tasks_update", {
