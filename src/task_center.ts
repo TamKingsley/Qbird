@@ -22,6 +22,7 @@ type Task = {
   status: string;
   dueAt: number | null;
   sourceRefs: SourceRef[];
+  approver: string;
   lamport: number;
   createdAt: number;
   updatedAt: number;
@@ -93,6 +94,8 @@ type TaskEvent = {
 let eventsCache: TaskEvent[] = [];
 let activityExpanded = false;
 let expandedEventId: string | null = null;
+let viewMode: "tasks" | "board" = "tasks";
+let boardMemberFilter = "";
 let conversationsCache: Array<{ id: string; kind: string; name: string }> = [];
 
 type PickContact = { fingerprint: string; displayName: string };
@@ -130,22 +133,28 @@ function openDialog(opts: {
 }
 
 /** Local datetime input value (YYYY-MM-DDTHH:mm) from an epoch second. */
-function toLocalInputValue(epochSec: number | null): string {
-  if (epochSec == null) return "";
+/** Split an epoch into locale-independent YYYY-MM-DD + HH:mm strings. */
+function toDateParts(epochSec: number | null): { date: string; time: string } {
+  if (epochSec == null) return { date: "", time: "" };
   const d = new Date(epochSec * 1000);
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  return {
+    date: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`,
+    time: `${p(d.getHours())}:${p(d.getMinutes())}`,
+  };
 }
 
-/** Epoch second from a datetime-local value (local time). */
-function fromLocalInputValue(value: string): number | null {
-  if (!value) return null;
-  const ms = new Date(value).getTime();
+/** Epoch from plain YYYY-MM-DD + HH:mm text (never browser-localised). */
+function fromDateParts(date: string, time: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) return null;
+  const hhmm = /^\d{2}:\d{2}$/.test(time.trim()) ? time.trim() : "23:59";
+  const ms = new Date(`${date.trim()}T${hhmm}:00`).getTime();
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
 }
 
-/** Shared due-date field: quick presets + a free datetime-local input. */
+/** Shared due-date field: presets + plain text date/time (uniform, no locale mixing). */
 function dueFieldHtml(initial: number | null): string {
+  const parts = toDateParts(initial);
   return `<label class="task-label">${esc(t("task.field.due"))}</label>
     <div class="task-due-row">
       <button type="button" class="task-btn tiny" data-due="today">${esc(t("task.due.today"))}</button>
@@ -153,27 +162,39 @@ function dueFieldHtml(initial: number | null): string {
       <button type="button" class="task-btn tiny" data-due="nextweek">${esc(t("task.due.nextweek"))}</button>
       <button type="button" class="task-btn tiny ghost" data-due="clear">${esc(t("task.action.cancel"))}</button>
     </div>
-    <input id="dueCustom" type="datetime-local" lang="zh-CN" value="${esc(toLocalInputValue(initial))}" />
+    <div class="task-due-input-row">
+      <input id="dueDate" type="text" inputmode="numeric" placeholder="YYYY-MM-DD" maxlength="10" value="${esc(parts.date)}" aria-label="${esc(t("task.due.dateLabel"))}" />
+      <input id="dueTime" type="text" inputmode="numeric" placeholder="HH:mm" maxlength="5" value="${esc(parts.time)}" aria-label="${esc(t("task.due.timeLabel"))}" />
+    </div>
     <div id="duePreview" class="task-due-preview">${initial ? esc(formatDueZh(initial)) : esc(t("task.due.placeholder"))}</div>`;
 }
 
 /** Wire the shared due field; returns a reader for the current value. */
 function wireDueField(root: HTMLElement, initial: number | null): () => number | null {
-  const custom = root.querySelector<HTMLInputElement>("#dueCustom")!;
+  const dateInput = root.querySelector<HTMLInputElement>("#dueDate")!;
+  const timeInput = root.querySelector<HTMLInputElement>("#dueTime")!;
   const preview = root.querySelector<HTMLElement>("#duePreview")!;
+  const read = () => fromDateParts(dateInput.value, timeInput.value);
   const paint = (epoch: number | null) => {
-    preview.textContent = epoch ? formatDueZh(epoch) : t("task.due.placeholder");
+    preview.textContent = epoch
+      ? formatDueZh(epoch)
+      : dateInput.value.trim()
+        ? t("task.due.invalid")
+        : t("task.due.placeholder");
   };
   root.querySelectorAll<HTMLElement>("[data-due]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const kind = btn.dataset.due!;
       const epoch = kind === "clear" ? null : duePreset(kind as "today" | "tomorrow" | "nextweek");
-      custom.value = toLocalInputValue(epoch);
+      const parts = toDateParts(epoch);
+      dateInput.value = parts.date;
+      timeInput.value = parts.time;
       paint(epoch);
     });
   });
-  custom.addEventListener("input", () => paint(fromLocalInputValue(custom.value)));
-  return () => fromLocalInputValue(custom.value) ?? initial;
+  dateInput.addEventListener("input", () => paint(read()));
+  timeInput.addEventListener("input", () => paint(read()));
+  return () => read() ?? (dateInput.value.trim() ? initial : null);
 }
 
 function displayTaskError(error: unknown): string {
@@ -184,9 +205,19 @@ function taskNotify(message: string): void {
   window.alert(message);
 }
 
+let contactsCache: PickContact[] = [];
+
 async function loadContacts(): Promise<PickContact[]> {
-  if (!isTauri()) return [];
-  return invoke<PickContact[]>("v1_list_contacts");
+  if (!isTauri()) return contactsCache;
+  contactsCache = await invoke<PickContact[]>("v1_list_contacts");
+  return contactsCache;
+}
+
+/** Best-effort display name for a fingerprint (falls back to short id). */
+function nameOfFingerprint(fp: string): string {
+  if (!fp) return t("task.field.none");
+  if (fp === myFingerprint) return t("task.me");
+  return contactsCache.find((c) => c.fingerprint === fp)?.displayName || fp.slice(0, 8);
 }
 
 /** HTML for a contact multi-select with a role dropdown per contact. */
@@ -269,13 +300,15 @@ function render(): void {
       <header class="task-top">
         <div class="task-brand"><span class="task-dot"></span>${esc(t("task.title"))}</div>
         <div class="task-top-actions">
+          <button class="task-btn ${viewMode === "tasks" ? "primary" : ""}" data-act="view-tasks">${esc(t("task.view.list"))}</button>
+          <button class="task-btn ${viewMode === "board" ? "primary" : ""}" data-act="view-board">${esc(t("task.view.board"))}</button>
           <button class="task-btn" data-act="export">${esc(t("task.export"))}</button>
           <button class="task-btn" data-act="import">${esc(t("task.import"))}</button>
           <button class="task-btn primary" data-act="new">＋ ${esc(t("task.new"))}</button>
         </div>
       </header>
       <div class="task-body">
-        ${detail ? renderDetail(detail) : renderBoard()}
+        ${viewMode === "board" ? renderTaskBoard() : detail ? renderDetail(detail) : renderBoard()}
       </div>
       <div class="task-modal" id="confirmModal" aria-hidden="true">
         <div class="task-dialog">
@@ -304,13 +337,108 @@ function renderBoard(): string {
           .map(
             (x) => `<article class="task-card" data-open="${esc(x.id)}" tabindex="0">
           <div class="task-card-title">${esc(x.title)}</div>
-          <div class="task-card-meta">${x.dueAt ? `<span class="task-pill">${esc(t("task.field.due"))} ${new Date(x.dueAt * 1000).toLocaleDateString()}</span>` : ""}</div>
+          <div class="task-card-meta">${x.dueAt ? `<span class="task-pill">${esc(t("task.field.due"))} ${esc(formatDueZh(x.dueAt))}</span>` : ""}</div>
         </article>`,
           )
           .join("")}
       </div>
     </section>`;
   }).join("")}</div>`;
+}
+
+/** Load contacts + every task's roster so the board can show per-member data. */
+async function loadBoardData(): Promise<void> {
+  await loadContacts();
+  await Promise.all(tasks.map((x) => ensureMembers(x.id)));
+}
+
+/** People to show as filter chips (self first, then contacts appearing in tasks). */
+function boardPeople(): string[] {
+  const ids = new Set<string>([myFingerprint]);
+  tasks.forEach((x) => (membersCache.get(x.id) ?? []).forEach((m) => ids.add(m.fingerprint)));
+  return [...ids].filter(Boolean);
+}
+
+/** Full board: stats + per-member filter + status columns. */
+function renderTaskBoard(): string {
+  if (tasks.length === 0) return `<div class="task-empty">${esc(t("task.empty"))}</div>`;
+  const done = tasks.filter((x) => x.group === "done").length;
+  const active = tasks.filter((x) => x.group === "in_progress" || x.group === "review").length;
+  const overdue = tasks.filter((x) => overdueDays(x.dueAt) > 0 && !TERMINAL.has(x.group)).length;
+  const people = boardPeople();
+  const visible = (x: Task) => {
+    if (!boardMemberFilter) return true;
+    return (
+      (membersCache.get(x.id) ?? []).some((m) => m.fingerprint === boardMemberFilter) ||
+      x.ownerFingerprint === boardMemberFilter
+    );
+  };
+  return `<div class="task-board-view">
+    <div class="task-board-stats">
+      <div class="task-board-stat"><div class="task-board-stat-num">${tasks.length}</div><div class="task-board-stat-label">${esc(t("task.board.total"))}</div></div>
+      <div class="task-board-stat"><div class="task-board-stat-num">${active}</div><div class="task-board-stat-label">${esc(t("task.board.active"))}</div></div>
+      <div class="task-board-stat"><div class="task-board-stat-num">${done}</div><div class="task-board-stat-label">${esc(t("task.board.done"))}</div></div>
+      <div class="task-board-stat"><div class="task-board-stat-num">${overdue}</div><div class="task-board-stat-label">${esc(t("task.board.overdue"))}</div></div>
+    </div>
+    <div class="task-member-filters">
+      <button class="task-member-chip ${boardMemberFilter === "" ? "on" : ""}" data-member-filter="">${esc(t("task.board.all"))}</button>
+      ${people
+        .map((fp) => {
+          const mine = tasks.filter(
+            (x) =>
+              (membersCache.get(x.id) ?? []).some((m) => m.fingerprint === fp) ||
+              x.ownerFingerprint === fp,
+          );
+          const d = mine.filter((x) => x.group === "done").length;
+          return `<button class="task-member-chip ${boardMemberFilter === fp ? "on" : ""}" data-member-filter="${esc(fp)}">${esc(nameOfFingerprint(fp))} <span class="task-member-chip-count">${d}/${mine.length}</span></button>`;
+        })
+        .join("")}
+    </div>
+    <div class="task-board">
+      ${GROUPS.map((g) => {
+        const items = tasks.filter((x) => x.group === g && visible(x));
+        return `<section class="task-col" data-group="${g}">
+          <div class="task-col-head"><span>${esc(groupLabel(g))}</span><span class="task-count">${items.length}</span></div>
+          <div class="task-col-body">
+            ${
+              items
+                .map((x) => {
+                  const assignees = (membersCache.get(x.id) ?? [])
+                    .filter((m) => m.role !== "initiator")
+                    .map((m) => nameOfFingerprint(m.fingerprint));
+                  return `<article class="task-card" data-open="${esc(x.id)}" tabindex="0">
+                  <div class="task-card-title">${esc(x.title)}</div>
+                  <div class="task-card-meta">
+                    ${x.dueAt ? `<span class="task-pill">${esc(formatDueZh(x.dueAt))}</span>` : ""}
+                    ${assignees.length ? `<span class="task-pill">${esc(assignees.slice(0, 2).join("、"))}</span>` : ""}
+                  </div>
+                </article>`;
+                })
+                .join("") || `<div class="task-muted">—</div>`
+            }
+          </div>
+        </section>`;
+      }).join("")}
+    </div>
+  </div>`;
+}
+
+/** Circular stepper: done=check, current=dot, future=hollow. */
+function renderStepper(task: Task): string {
+  const steps = ["todo", "in_progress", "review", "done"];
+  const current = steps.indexOf(task.group); // -1 for terminated
+  return `<div class="task-stepper" aria-label="${esc(t("task.progress.label"))}">
+    ${steps
+      .map((g, i) => {
+        const state = i < current ? "done" : i === current ? "current" : "future";
+        return `<div class="task-step ${state}">
+          <div class="task-step-line ${i === 0 ? "lead" : i <= current ? "filled" : ""}"></div>
+          <div class="task-step-dot">${state === "done" ? "✓" : state === "current" ? "" : ""}</div>
+          <span class="task-step-label">${esc(groupLabel(g))}</span>
+        </div>`;
+      })
+      .join("")}
+  </div>`;
 }
 
 function renderDetail(task: Task): string {
@@ -328,15 +456,14 @@ function renderDetail(task: Task): string {
   }
   if (!locked && task.group === "in_progress" && isMember) {
     actions.push(
-      `<button class="task-btn" data-act="advance" data-to="review" data-op="review">${esc(t("task.action.submitReview"))}</button>`,
+      `<button class="task-btn" data-act="submit-review">${esc(t("task.action.submitReview"))}</button>`,
     );
   }
-  if (!locked && task.group === "review" && isManager) {
+  // The designated approver (notification target) or any manager can review;
+  // the task creator is always an initiator and therefore always can.
+  if (!locked && task.group === "review" && (isManager || task.approver === myFingerprint)) {
     actions.push(
-      `<button class="task-btn primary" data-act="advance" data-to="done" data-op="done">${esc(t("task.action.approve"))}</button>`,
-    );
-    actions.push(
-      `<button class="task-btn" data-act="advance" data-to="in_progress" data-op="regress">${esc(t("task.action.reject"))}</button>`,
+      `<button class="task-btn primary" data-act="open-approve">${esc(t("task.action.approve"))}</button>`,
     );
   }
   if (!locked && isManager) {
@@ -351,7 +478,8 @@ function renderDetail(task: Task): string {
   }
   if (locked) {
     actions.push(
-      `<button class="task-btn" data-act="archive-export">${esc(t("task.archive.export"))}</button>`,
+      `<button class="task-btn primary" data-act="report-preview">${esc(t("task.report.preview"))}</button>`,
+      `<button class="task-btn" data-act="archive-export">${esc(t("task.report.download"))}</button>`,
     );
   }
   if (role === "initiator") {
@@ -365,6 +493,7 @@ function renderDetail(task: Task): string {
       <button class="task-btn ghost" data-act="back">‹ ${esc(t("task.all"))}</button>
       <div class="task-detail-actions">${actions.join("")}</div>
     </div>
+    ${renderStepper(task)}
     ${locked ? `<div class="task-lock">${esc(t("task.locked"))}</div>` : ""}
     <div class="task-detail-grid">
       <div class="task-detail-main">
@@ -442,6 +571,23 @@ function wire(): void {
       if ((e as KeyboardEvent).key === "Enter") openTask(el.dataset.open!);
     });
   });
+  app.querySelector<HTMLElement>('[data-act="view-tasks"]')?.addEventListener("click", () => {
+    viewMode = "tasks";
+    selectedId = null;
+    render();
+  });
+  app.querySelector<HTMLElement>('[data-act="view-board"]')?.addEventListener("click", () => {
+    viewMode = "board";
+    selectedId = null;
+    render();
+    void loadBoardData().then(() => render());
+  });
+  app.querySelectorAll<HTMLElement>("[data-member-filter]").forEach((el) => {
+    el.addEventListener("click", () => {
+      boardMemberFilter = el.dataset.memberFilter ?? "";
+      render();
+    });
+  });
   app.querySelector<HTMLElement>('[data-act="new"]')?.addEventListener("click", openCreate);
   app.querySelector<HTMLElement>('[data-act="task-edit"]')?.addEventListener("click", () => {
     void openEdit().catch((e) => taskNotify(displayTaskError(e)));
@@ -452,6 +598,12 @@ function wire(): void {
     .querySelector<HTMLElement>('[data-act="archive-export"]')
     ?.addEventListener("click", exportReport);
   app
+    .querySelector<HTMLElement>('[data-act="report-preview"]')
+    ?.addEventListener(
+      "click",
+      () => void previewReport().catch((e) => taskNotify(displayTaskError(e))),
+    );
+  app
     .querySelector<HTMLElement>('[data-act="transfer"]')
     ?.addEventListener("click", transferOwnership);
   app.querySelector<HTMLElement>('[data-act="back"]')?.addEventListener("click", () => {
@@ -460,6 +612,15 @@ function wire(): void {
   });
   app.querySelectorAll<HTMLElement>('[data-act="advance"]').forEach((el) => {
     el.addEventListener("click", () => showConfirm(el.dataset.to!, el.dataset.op!));
+  });
+  app
+    .querySelector<HTMLElement>('[data-act="submit-review"]')
+    ?.addEventListener(
+      "click",
+      () => void submitForReview().catch((e) => taskNotify(displayTaskError(e))),
+    );
+  app.querySelector<HTMLElement>('[data-act="open-approve"]')?.addEventListener("click", () => {
+    void openApprove().catch((e) => taskNotify(displayTaskError(e)));
   });
   app
     .querySelector<HTMLElement>('[data-act="cancel-change"]')
@@ -487,13 +648,18 @@ function wire(): void {
     activityExpanded = !activityExpanded;
     render();
   });
-  if (selectedId) {
-    void loadMembers(selectedId);
-    void loadComments(selectedId);
-    void loadSubtasks(selectedId);
-    void loadLinks(selectedId);
-    void loadEvents(selectedId);
-  }
+  if (selectedId) void loadDetail(selectedId);
+}
+
+/** Load every per-task detail cache in parallel. */
+async function loadDetail(taskId: string): Promise<void> {
+  await Promise.all([
+    loadMembers(taskId),
+    loadComments(taskId),
+    loadSubtasks(taskId),
+    loadLinks(taskId),
+    loadEvents(taskId),
+  ]);
 }
 
 const KEY_OPS = new Set([
@@ -614,8 +780,11 @@ async function openTaskPreview(id: string): Promise<void> {
         ${task.dueAt ? `<span class="task-pill">${esc(t("task.field.due"))} ${esc(formatDueZh(task.dueAt))}</span>` : ""}
       </div>
     </div>`,
-    onConfirm: () => {
+    onConfirm: async () => {
       dialog.remove();
+      // Ensure the linked task is in the local list before selecting it;
+      // otherwise render() falls back to the board (looks like "no jump").
+      if (!tasks.some((x) => x.id === id)) await refresh();
       selectedId = id;
       render();
     },
@@ -1121,6 +1290,37 @@ async function transferOwnership(): Promise<void> {
   });
 }
 
+/** Preview the full HTML report in-app (no download required). */
+async function previewReport(): Promise<void> {
+  if (!selectedId || !isTauri()) return;
+  const html = await invoke<string>("v1_tasks_report_html", { id: selectedId });
+  const overlay = document.createElement("div");
+  overlay.className = "task-modal";
+  overlay.innerHTML = `<div class="task-dialog task-report-dialog">
+    <h3>${esc(t("task.report.preview"))}</h3>
+    <iframe class="task-report-frame" title="${esc(t("task.report.preview"))}"></iframe>
+    <div class="task-dialog-actions">
+      <button class="task-btn" data-report-close>${esc(t("task.action.cancel"))}</button>
+      <button class="task-btn primary" data-report-download>${esc(t("task.report.download"))}</button>
+    </div>
+  </div>`;
+  app.appendChild(overlay);
+  overlay.classList.add("on");
+  const frame = overlay.querySelector<HTMLIFrameElement>("iframe")!;
+  // srcdoc set via property avoids attribute-escaping issues with the HTML body.
+  frame.srcdoc = html;
+  overlay
+    .querySelector<HTMLElement>("[data-report-close]")
+    ?.addEventListener("click", () => overlay.remove());
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) overlay.remove();
+  });
+  overlay.querySelector<HTMLElement>("[data-report-download]")?.addEventListener("click", () => {
+    overlay.remove();
+    void exportReport();
+  });
+}
+
 async function exportReport(): Promise<void> {
   if (!selectedId || !isTauri()) return;
   const { save } = await import("@tauri-apps/plugin-dialog");
@@ -1319,6 +1519,130 @@ function conversationOptions(
       return `<option value="${esc(c.id)}" data-name="${esc(c.name || label)}" data-kind="${esc(c.kind)}">${esc(String(kind))} · ${esc(label)}</option>`;
     })
     .join("");
+}
+
+/** Who should approve by default: creator if no subtasks, else the subtask creator. */
+function defaultApprover(taskId: string, task: Task): string {
+  if (subtasksCache.length === 0) return task.ownerFingerprint;
+  // Prefer the actor who created the first subtask (from the event history).
+  const evt = [...eventsCache]
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .find((e) => e.op === "subtask_add");
+  if (evt?.actorFingerprint) return evt.actorFingerprint;
+  return subtasksCache[0]?.assigneeFingerprint || task.ownerFingerprint;
+}
+
+/** Submit for review: require all subtasks done, then pick an approver. */
+async function submitForReview(): Promise<void> {
+  if (!selectedId) return;
+  const taskId = selectedId;
+  const task = tasks.find((x) => x.id === taskId);
+  if (!task) return;
+  if (progress[1] > 0 && progress[0] < progress[1]) {
+    taskNotify(t("task.review.subtasksPending", { done: progress[0], total: progress[1] }));
+    return;
+  }
+  const contacts = await loadContacts();
+  const approver = defaultApprover(taskId, task);
+  const nameOf = (fp: string) =>
+    contacts.find((c) => c.fingerprint === fp)?.displayName || fp.slice(0, 8);
+  const approverOptions = contacts
+    .filter((c) => c.fingerprint !== myFingerprint)
+    .map(
+      (c) =>
+        `<option value="${esc(c.fingerprint)}" ${c.fingerprint === approver ? "selected" : ""}>${esc(c.displayName)}</option>`,
+    )
+    .join("");
+  const dialog = openDialog({
+    title: t("task.review.submitTitle"),
+    confirmLabel: t("task.action.submitReview"),
+    bodyHtml: `<label class="task-label" for="reviewApprover">${esc(t("task.review.approver"))}</label>
+      <select id="reviewApprover">
+        <option value="${esc(approver)}" selected>${esc(nameOf(approver))} · ${esc(t("task.review.default"))}</option>
+        ${approverOptions}
+      </select>
+      <p class="task-pick-hint">${esc(t("task.review.approverHint"))}</p>
+      <label class="task-label" for="reviewNote">${esc(t("task.review.note"))}</label>
+      <textarea id="reviewNote" rows="2" placeholder="${esc(t("task.review.noteHint"))}"></textarea>`,
+    onConfirm: async (root) => {
+      const chosen = root.querySelector<HTMLSelectElement>("#reviewApprover")!.value || approver;
+      const note = root.querySelector<HTMLTextAreaElement>("#reviewNote")!.value.trim();
+      await invoke("v1_tasks_set_approver", {
+        id: taskId,
+        approver: chosen,
+        actor: myFingerprint || "local",
+      });
+      await invoke("v1_tasks_update", {
+        id: taskId,
+        actor: myFingerprint || "local",
+        input: { group: "review", status: "review", reason: note || t("task.review.submitted") },
+      });
+      dialog.remove();
+      await refresh();
+    },
+  });
+}
+
+/** Approve / reject dialog: dropdown choice + optional reason + optional approver reassignment. */
+async function openApprove(): Promise<void> {
+  if (!selectedId) return;
+  const taskId = selectedId;
+  const task = tasks.find((x) => x.id === taskId);
+  if (!task) return;
+  const contacts = await loadContacts();
+  const nameOf = (fp: string) =>
+    contacts.find((c) => c.fingerprint === fp)?.displayName ||
+    fp.slice(0, 8) ||
+    t("task.field.none");
+  const approverOptions = contacts
+    .map(
+      (c) =>
+        `<option value="${esc(c.fingerprint)}" ${c.fingerprint === task.approver ? "selected" : ""}>${esc(c.displayName)}</option>`,
+    )
+    .join("");
+  openDialog({
+    title: t("task.review.approveTitle"),
+    confirmLabel: t("task.action.confirm"),
+    bodyHtml: `<label class="task-label" for="approvalDecision">${esc(t("task.review.decision"))}</label>
+      <select id="approvalDecision">
+        <option value="approve">${esc(t("task.review.agree"))}</option>
+        <option value="reject">${esc(t("task.review.reject"))}</option>
+      </select>
+      <p class="task-pick-hint" id="approvalHint">${esc(t("task.review.approveHint"))}</p>
+      <label class="task-label" for="approvalReason">${esc(t("task.review.reason"))}</label>
+      <textarea id="approvalReason" rows="2" placeholder="${esc(t("task.review.reasonHint"))}"></textarea>
+      ${
+        task.approver
+          ? `<label class="task-label" for="approvalApprover">${esc(t("task.review.nextApprover"))}</label>
+      <select id="approvalApprover"><option value="">${esc(t("task.field.none"))}</option>${approverOptions}</select>`
+          : ""
+      }`,
+    onConfirm: async (root) => {
+      const decision = root.querySelector<HTMLSelectElement>("#approvalDecision")!.value;
+      const reason = root.querySelector<HTMLTextAreaElement>("#approvalReason")!.value.trim();
+      const nextApprover = root.querySelector<HTMLSelectElement>("#approvalApprover")?.value;
+      if (nextApprover) {
+        await invoke("v1_tasks_set_approver", {
+          id: taskId,
+          approver: nextApprover,
+          actor: myFingerprint || "local",
+        });
+      }
+      await invoke("v1_tasks_update", {
+        id: taskId,
+        actor: myFingerprint || "local",
+        input: {
+          group: decision === "approve" ? "done" : "in_progress",
+          status: decision,
+          reason:
+            reason ||
+            (decision === "approve" ? t("task.review.approved") : t("task.review.rejected")),
+        },
+      });
+      root.closest(".task-modal")?.remove();
+      await refresh();
+    },
+  });
 }
 
 function showConfirm(to: string, op: string): void {

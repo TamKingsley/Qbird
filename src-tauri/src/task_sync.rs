@@ -27,6 +27,7 @@ pub fn op_label(op: &str) -> &'static str {
         "link_add" => "关联任务",
         "member_add" => "添加成员",
         "member_remove" => "移除成员",
+        "set_approver" => "设置审批人",
         "transfer" => "转移归属",
         _ => "操作",
     }

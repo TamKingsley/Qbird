@@ -477,6 +477,28 @@ pub fn v1_tasks_subtask_update(
     Ok(sub)
 }
 
+/// Set the designated approver for a task (notification only, no permission gate).
+#[tauri::command]
+pub fn v1_tasks_set_approver(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    approver: String,
+    actor: String,
+) -> Result<crate::task_store::Task, String> {
+    let mut s = store(&state)?;
+    let task = s.set_approver(&id, &approver)?;
+    let payload = serde_json::json!({ "_kind": "approver", "_data": approver }).to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
+        task_id: id, actor_fingerprint: actor, op: "set_approver".into(),
+        payload, reason: None, before: None, after: None, signature: None,
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    drop(s);
+    crate::task_sync_net::flush_outbox();
+    Ok(task)
+}
+
 #[tauri::command]
 pub fn v1_tasks_subtasks(
     state: tauri::State<'_, TaskState>,
@@ -608,6 +630,15 @@ pub fn v1_tasks_export_report(
     file.write_all(report.as_bytes())
         .map_err(|e| format!("写入报告失败: {e}"))?;
     Ok(())
+}
+
+/// Return the full HTML report as a string (for in-app preview without saving).
+#[tauri::command]
+pub fn v1_tasks_report_html(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+) -> Result<String, String> {
+    store(&state)?.export_report_html(&id)
 }
 
 /// Export a full task report as a self-contained HTML file (details, members,

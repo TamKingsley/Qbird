@@ -715,3 +715,163 @@
   flex-wrap: wrap;
   justify-content: flex-end;
 }
+
+/* Round 6: stepper, filter polish, date text inputs, board */
+.task-stepper {
+  display: flex;
+  align-items: flex-start;
+  margin: 18px 0 8px;
+  padding: 14px 10px 6px;
+}
+.task-step {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.task-step-line {
+  position: absolute;
+  top: 11px;
+  left: -50%;
+  width: 100%;
+  height: 2px;
+  background: var(--line);
+  z-index: 0;
+}
+.task-step-line.lead {
+  display: none;
+}
+.task-step-line.filled {
+  background: var(--accent);
+}
+.task-step-dot {
+  position: relative;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--surface);
+}
+.task-step.done .task-step-dot {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.task-step.current .task-step-dot {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 5px var(--surface);
+}
+.task-step-label {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.task-step.done .task-step-label,
+.task-step.current .task-step-label {
+  color: var(--text);
+}
+.task-step.current .task-step-label {
+  font-weight: 600;
+}
+.task-comment-filter {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--surface-warm);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.task-comment-filter select {
+  flex: 0 1 240px;
+  min-width: 160px;
+}
+.task-filter-inc {
+  font-size: 12px;
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.task-due-input-row {
+  display: flex;
+  gap: 8px;
+}
+.task-due-input-row input {
+  flex: 1;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.task-board-view {
+  padding: 4px 0;
+}
+.task-board-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.task-board-stat {
+  background: var(--surface-warm);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+.task-board-stat-num {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text);
+}
+.task-board-stat-label {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+.task-member-filters {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.task-member-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+}
+.task-member-chip.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.task-member-chip-count {
+  color: var(--text-3);
+}
+
+.task-report-dialog {
+  max-width: 860px;
+  width: 90vw;
+}
+.task-report-frame {
+  width: 100%;
+  height: 62vh;
+  min-height: 360px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  margin: 8px 0 14px;
+}

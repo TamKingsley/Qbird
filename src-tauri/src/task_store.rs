@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Bump whenever the schema changes. Kept in `meta` as `schema_version`.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub fn now_secs() -> i64 {
     SystemTime::now()
@@ -123,6 +123,8 @@ pub struct Task {
     /// Per-field stamps for conflict-free merging of concurrent edits.
     /// Keys mirror task columns (`title` / `body` / `group` / `status` / `due_at`).
     pub field_lamports: std::collections::HashMap<String, FieldStamp>,
+    /// Fingerprint of the designated approver (notification only).
+    pub approver: String,
 }
 
 /// A field's last-write stamp: Lamport counter plus the writer's fingerprint.
@@ -342,7 +344,8 @@ impl TaskStore {
                     lamport INTEGER NOT NULL DEFAULT 0,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
-                    field_lamports TEXT NOT NULL DEFAULT '{}'
+                    field_lamports TEXT NOT NULL DEFAULT '{}',
+                    approver TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner_fingerprint);
                 CREATE TABLE IF NOT EXISTS task_members (
@@ -465,6 +468,24 @@ impl TaskStore {
                 .execute("ALTER TABLE task_subtasks ADD COLUMN source_refs TEXT NOT NULL DEFAULT '[]'", [])
                 .map_err(|e| format!("子任务来源迁移失败: {e}"))?;
         }
+        // Approver field (v4), guarded by table_info for idempotency.
+        let has_approver = {
+            let mut stmt = self
+                .conn
+                .prepare("PRAGMA table_info(tasks)")
+                .map_err(|e| format!("任务表结构读取失败: {e}"))?;
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| format!("任务表结构读取失败: {e}"))?
+                .filter_map(Result::ok)
+                .collect();
+            names.iter().any(|name| name == "approver")
+        };
+        if !has_approver {
+            self.conn
+                .execute("ALTER TABLE tasks ADD COLUMN approver TEXT NOT NULL DEFAULT ''", [])
+                .map_err(|e| format!("审批人字段迁移失败: {e}"))?;
+        }
         // Idempotent version bump: later code may add columns guarded by
         // PRAGMA table_info; this stores the current schema level only.
         self.conn
@@ -503,6 +524,7 @@ impl TaskStore {
         let due_reminders: String = row.get(7)?;
         let source_refs: String = row.get(9)?;
         let field_lamports: String = row.get(13)?;
+        let approver: String = row.get(14)?;
         Ok(Task {
             id: row.get(0)?,
             title: row.get(1)?,
@@ -518,12 +540,13 @@ impl TaskStore {
             created_at: row.get(11)?,
             updated_at: row.get(12)?,
             field_lamports: serde_json::from_str(&field_lamports).unwrap_or_default(),
+            approver,
         })
     }
 
     const TASK_COLS: &'static str =
         "id, title, body, grp, owner_fingerprint, status, due_at, due_reminders,
-         remind_at, source_refs, lamport, created_at, updated_at, field_lamports";
+         remind_at, source_refs, lamport, created_at, updated_at, field_lamports, approver";
 
     pub fn create(&mut self, input: &NewTask) -> Result<Task, String> {
         if input.title.trim().is_empty() {
@@ -845,6 +868,15 @@ impl TaskStore {
             .map_err(|e| format!("接入远端事件失败: {e}"))?;
         self.observe_lamport(event.lamport)?;
         Ok(true)
+    }
+
+    /// Set the designated approver (notification only, no permission gate).
+    pub fn set_approver(&mut self, id: &str, approver: &str) -> Result<Task, String> {
+        self.conn
+            .execute("UPDATE tasks SET approver=?2, updated_at=?3 WHERE id=?1",
+                params![id, approver, now_secs()])
+            .map_err(|e| format!("设置审批人失败: {e}"))?;
+        self.get(id)?.ok_or_else(|| "任务不存在".to_owned())
     }
 
     /// Replays event `op` onto the task entity using field-level LWW: a field
@@ -1591,6 +1623,11 @@ impl TaskStore {
             s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
                 .replace('"', "&quot;").replace('\n', "<br>")
         }
+        // Show a short, human-friendly id instead of a full 64-char fingerprint.
+        fn who(s: &str) -> String {
+            if s.is_empty() { return "-".to_owned(); }
+            if s.len() > 10 { format!("{}", &s[..8]) } else { s.to_owned() }
+        }
         let task = self.get(task_id)?.ok_or_else(|| "任务不存在".to_owned())?;
         let fmt = |ts: i64| -> String {
             chrono::DateTime::from_timestamp(ts, 0)
@@ -1601,7 +1638,7 @@ impl TaskStore {
         body.push_str(&format!("<h1>{}</h1>", h(&task.title)));
         body.push_str(&format!(
             "<p class=meta>状态：{} · 发起人：{} · 创建：{}</p>",
-            h(&task.group), h(&task.owner_fingerprint), fmt(task.created_at)
+            h(&task.group), h(&who(&task.owner_fingerprint)), fmt(task.created_at)
         ));
         if let Some(due) = task.due_at {
             body.push_str(&format!("<p class=meta>期限：{}</p>", fmt(due)));
@@ -1610,7 +1647,7 @@ impl TaskStore {
         body.push_str(&format!("<div class=box>{}</div>", h(&task.body)));
         body.push_str("<h2>成员</h2><ul>");
         for m in self.members(task_id)? {
-            body.push_str(&format!("<li>{}（{}）</li>", h(&m.fingerprint), h(m.role.as_str())));
+            body.push_str(&format!("<li>{}（{}）</li>", h(&who(&m.fingerprint)), h(m.role.as_str())));
         }
         body.push_str("</ul>");
         let subs = self.subtasks_for(task_id, &task.owner_fingerprint).unwrap_or_default();
@@ -1619,7 +1656,7 @@ impl TaskStore {
             for s in subs {
                 body.push_str(&format!(
                     "<li>{} [{}] · 执行人 {}</li>",
-                    h(&s.title), if s.done { "已完成" } else { "未完成" }, h(&s.assignee_fingerprint)
+                    h(&s.title), if s.done { "已完成" } else { "未完成" }, h(&who(&s.assignee_fingerprint))
                 ));
             }
             body.push_str("</ul>");
@@ -1633,7 +1670,7 @@ impl TaskStore {
             for c in comments {
                 body.push_str(&format!(
                     "<div class=comment><span class=who>{}</span><span class=when>{}</span><div>{}</div></div>",
-                    h(&c.author_fingerprint), fmt(c.created_at), h(&c.body)
+                    h(&who(&c.author_fingerprint)), fmt(c.created_at), h(&c.body)
                 ));
             }
             body.push_str("</div>");
@@ -1643,7 +1680,7 @@ impl TaskStore {
             let op = crate::task_sync::op_label(&e.op);
             body.push_str(&format!(
                 "<div class=node><span class=when>{}</span> <b>{}</b> · {} {}</div>",
-                fmt(e.created_at), h(op), h(&e.actor_fingerprint),
+                fmt(e.created_at), h(op), h(&who(&e.actor_fingerprint)),
                 if e.reason.is_empty() { String::new() } else { format!("— {}", h(&e.reason)) }
             ));
         }
@@ -1654,9 +1691,9 @@ body{{font:14px/1.6 system-ui,sans-serif;max-width:820px;margin:32px auto;paddin
 h1{{font-size:24px}} h2{{font-size:16px;margin-top:28px;border-bottom:1px solid #ddd;padding-bottom:6px}}
 .meta,.when{{color:#888;font-size:12px}} .box{{background:#f6f6f6;padding:12px;border-radius:8px;white-space:pre-wrap}}
 ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;margin:8px 0}}
-.who{{font-weight:600;margin-right:8px}} .timeline{{border-left:2px solid #ddd;padding-left:16px}}
-.node{{position:relative;margin:10px 0}} .node b{{color:#a24}}
-@media(prefers-color-scheme:dark){{body{{color:#ddd}} h2{{border-color:#444}} .box{{background:#2a2a2a}} .timeline{{border-color:#555}}}}
+.who{{font-weight:600;margin-right:8px}} .timeline{{border-left:2px solid #ddd;padding-left:20px;margin-left:6px}}
+.node{{position:relative;margin:12px 0}} .node:before{{content:'';position:absolute;left:-26px;top:4px;width:9px;height:9px;border-radius:50%;background:#a24;box-shadow:0 0 0 3px #fff}} .node b{{color:#a24}}
+@media(prefers-color-scheme:dark){{body{{color:#ddd}} h2{{border-color:#444}} .box{{background:#2a2a2a}} .timeline{{border-color:#555}} .node:before{{box-shadow:0 0 0 3px #1e1e1e}}}}
 </style></head><body>{}</body></html>",
             h(&task.title), body
         ))
@@ -1731,6 +1768,10 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
             }
             "comment" => self.upsert_remote_comment(&data),
             "subtask" => self.upsert_remote_subtask(&data),
+            "approver" => {
+                let fp = data.as_str().unwrap_or("");
+                self.set_approver(&event.task_id, fp).map(|_| ())
+            }
             "link" => self.upsert_remote_link(&data),
             "member_add" => {
                 // Materialise the carried task snapshot first (idempotent), so a
@@ -1783,15 +1824,16 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
         let stamps = data.get("fieldLamports").cloned().unwrap_or(serde_json::json!({})).to_string();
         self.conn.execute(
             "INSERT OR IGNORE INTO tasks (id, title, body, grp, owner_fingerprint, status, due_at,
-                due_reminders, remind_at, source_refs, lamport, created_at, updated_at, field_lamports)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                due_reminders, remind_at, source_refs, lamport, created_at, updated_at, field_lamports, approver)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
             params![get_str("id"), get_str("title"), get_str("body"), get_str("group"),
                 get_str("ownerFingerprint"), get_str("status"),
                 data.get("dueAt").and_then(|v| v.as_i64()),
                 due_reminders, data.get("remindAt").and_then(|v| v.as_i64()), source_refs,
                 data.get("lamport").and_then(|v| v.as_i64()).unwrap_or(0),
                 data.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0),
-                data.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0), stamps],
+                data.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0), stamps,
+                get_str("approver")],
         ).map_err(|e| format!("远端任务落库失败: {e}"))?;
         Ok(())
     }
@@ -2369,6 +2411,25 @@ mod tests {
         assert!(html.contains("时间线"));
         assert!(html.contains("class=timeline"));
         assert!(html.contains("<style>"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn approver_round_trips_and_survives_reopen() {
+        let dir = temp_dir("approver");
+        {
+            let mut store = TaskStore::open(&dir).unwrap();
+            let task = store.create(&NewTask {
+                title: "审批人测试".into(), owner_fingerprint: "fp-a".into(), ..Default::default()
+            }).unwrap();
+            assert_eq!(task.approver, "");
+            let updated = store.set_approver(&task.id, "fp-b").unwrap();
+            assert_eq!(updated.approver, "fp-b");
+        }
+        // Reopen to prove it is persisted, not just in-memory.
+        let store = TaskStore::open(&dir).unwrap();
+        let task = store.get(&store.list().unwrap()[0].id).unwrap().unwrap();
+        assert_eq!(task.approver, "fp-b");
         let _ = fs::remove_dir_all(&dir);
     }
 }
