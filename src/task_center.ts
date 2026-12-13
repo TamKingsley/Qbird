@@ -893,14 +893,18 @@ function renderDetail(task: Task): string {
       <div id="linkList" class="task-link-list"></div>
       ${locked || role === "executor" ? "" : `<button class="task-btn ghost" data-act="link-add">${esc(t("task.link.add"))}</button>`}
     </section>
-    <section class="task-activity-sec">
+    ${
+      role === "executor"
+        ? ""
+        : `<section class="task-activity-sec">
       <h3 class="task-section-title task-collapse-head" data-act="activity-toggle">
         <span class="task-chevron ${activityExpanded ? "open" : ""}">›</span>
         ${esc(t("task.activity"))}
         <span class="task-muted">${activityExpanded ? esc(t("task.activity.collapse")) : esc(t("task.activity.expand"))}</span>
       </h3>
       <div id="activityList" class="task-activity-list ${activityExpanded ? "" : "collapsed"}"></div>
-    </section>
+    </section>`
+    }
     <section class="task-comments">
       <h3 class="task-section-title">${esc(t("task.comments"))}</h3>
       <div class="task-comment-filter">
@@ -1982,6 +1986,10 @@ async function openMemberManage(taskId: string): Promise<void> {
 
 async function openTask(id: string): Promise<void> {
   selectedId = id;
+  // Load members BEFORE the first render: roleOf() reads membersCache, so a
+  // missing cache makes an executor look like a leader and leaks management
+  // buttons (add subtask / link) until a manual refresh.
+  if (isTauri()) await ensureMembers(id);
   render();
   // Load per-task detail caches (subtasks, comments, members, links, events).
   // Without this, a freshly opened task shows stale/empty subtasks (bug: first
@@ -2664,7 +2672,12 @@ export async function runTaskCenter(): Promise<void> {
   if (!isTauri()) return;
   await listen<{ id: string }>("qbird://tasks-select", (event) => {
     selectedId = event.payload.id;
-    void refresh();
+    // Ensure members are loaded before rendering so executor permissions are
+    // correct on the very first paint (no leaked manager buttons).
+    void (async () => {
+      if (isTauri()) await ensureMembers(selectedId);
+      await refresh();
+    })();
   });
   // Any task mutation (local or from a peer) refreshes open task centers.
   // Skip while a dialog is open so in-progress editing is not lost.
