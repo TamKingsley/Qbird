@@ -883,15 +883,11 @@ function renderDetail(task: Task): string {
         ${role === "initiator" && !locked ? `<button class="task-btn ghost task-member-add" data-act="member-add">＋ ${esc(t("task.member.add"))}</button>` : ""}
       </aside>
     </div>
-    ${
-      progress[1] > 0 || role === "initiator" || role === "manager"
-        ? `<section class="task-subtasks">
-      <h3 class="task-section-title">${esc(t("task.subtasks"))} <span class="task-pill">${esc(t("task.subtask.progress"))} ${progress[0]}/${progress[1]}</span></h3>
+    <section class="task-subtasks">
+      <h3 class="task-section-title">${esc(t("task.subtasks"))} <span class="task-pill" id="subtaskProgressPill">${esc(t("task.subtask.progress"))} ${progress[0]}/${progress[1]}</span></h3>
       <div id="subtaskList" class="task-subtask-list"></div>
       ${locked || role === "executor" ? "" : `<button class="task-btn ghost" data-act="subtask-add">${esc(t("task.subtask.add"))}</button>`}
-    </section>`
-        : ""
-    }
+    </section>
     <section class="task-links-sec">
       <h3 class="task-section-title">${esc(t("task.links"))}</h3>
       <div id="linkList" class="task-link-list"></div>
@@ -1328,6 +1324,8 @@ async function loadSubtasks(taskId: string): Promise<void> {
 }
 
 function renderSubtasks(): void {
+  const pill = document.getElementById("subtaskProgressPill");
+  if (pill) pill.textContent = `${t("task.subtask.progress")} ${progress[0]}/${progress[1]}`;
   const box = document.getElementById("subtaskList");
   if (!box) return;
   box.innerHTML = subtasksCache
