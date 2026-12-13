@@ -9,6 +9,29 @@
 
 use crate::task_store::{TaskEvent, TaskRole, TaskStore};
 
+/// Human-readable label for an event op code (used by HTML reports).
+pub fn op_label(op: &str) -> &'static str {
+    match op {
+        "create" => "创建任务",
+        "update" => "编辑任务",
+        "advance" => "推进阶段",
+        "regress" => "回退阶段",
+        "done" => "标记完成",
+        "terminate" => "终止任务",
+        "restart" => "重启任务",
+        "comment_add" => "发表评论",
+        "subtask_add" => "添加子任务",
+        "subtask_edit" => "编辑子任务",
+        "subtask_done" => "完成子任务",
+        "subtask_reopen" => "重开子任务",
+        "link_add" => "关联任务",
+        "member_add" => "添加成员",
+        "member_remove" => "移除成员",
+        "transfer" => "转移归属",
+        _ => "操作",
+    }
+}
+
 /// Ops that mutate membership or ownership — must be signed by the initiator.
 const PERMISSION_OPS: &[&str] = &[
     "member_add",

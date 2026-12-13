@@ -427,16 +427,47 @@ pub fn v1_tasks_subtask_add(
     state: tauri::State<'_, TaskState>,
     task_id: String,
     title: String,
+    body: Option<String>,
+    source_refs: Option<Vec<crate::task_store::SourceRef>>,
     assignee: String,
     actor: String,
 ) -> Result<crate::task_store::TaskSubtask, String> {
     let mut s = store(&state)?;
     let sub = s.add_subtask(&crate::task_store::NewSubtask {
-        parent_task_id: task_id.clone(), title, assignee_fingerprint: assignee,
+        parent_task_id: task_id.clone(), title,
+        body: body.unwrap_or_default(),
+        source_refs: source_refs.unwrap_or_default(),
+        assignee_fingerprint: assignee,
     })?;
     let payload = serde_json::json!({ "_kind": "subtask", "_data": sub.clone() }).to_string();
     if let Ok(event) = s.append_event(&NewEvent {
         task_id, actor_fingerprint: actor, op: "subtask_add".into(),
+        payload, reason: None, before: None, after: None, signature: None,
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    drop(s);
+    crate::task_sync_net::flush_outbox();
+    Ok(sub)
+}
+
+#[tauri::command]
+pub fn v1_tasks_subtask_update(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    task_id: String,
+    title: String,
+    body: Option<String>,
+    source_refs: Option<Vec<crate::task_store::SourceRef>>,
+    assignee: String,
+    actor: String,
+) -> Result<crate::task_store::TaskSubtask, String> {
+    let mut s = store(&state)?;
+    let sub = s.update_subtask(&id, &title, body.as_deref().unwrap_or(""), &assignee,
+        source_refs.as_deref().unwrap_or(&[]))?;
+    let payload = serde_json::json!({ "_kind": "subtask", "_data": sub.clone() }).to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
+        task_id, actor_fingerprint: actor, op: "subtask_edit".into(),
         payload, reason: None, before: None, after: None, signature: None,
     }) {
         crate::task_sync_net::broadcast_event(&event, &s);
@@ -576,6 +607,22 @@ pub fn v1_tasks_export_report(
     let mut file = std::fs::File::create(&path).map_err(|e| format!("创建报告失败: {e}"))?;
     file.write_all(report.as_bytes())
         .map_err(|e| format!("写入报告失败: {e}"))?;
+    Ok(())
+}
+
+/// Export a full task report as a self-contained HTML file (details, members,
+/// subtasks, comments and an event timeline).
+#[tauri::command]
+pub fn v1_tasks_export_report_html(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    path: String,
+) -> Result<(), String> {
+    use std::io::Write as _;
+    let report = store(&state)?.export_report_html(&id)?;
+    let mut file = std::fs::File::create(&path).map_err(|e| format!("创建 HTML 报告失败: {e}"))?;
+    file.write_all(report.as_bytes())
+        .map_err(|e| format!("写入 HTML 报告失败: {e}"))?;
     Ok(())
 }
 

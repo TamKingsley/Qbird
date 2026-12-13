@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Bump whenever the schema changes. Kept in `meta` as `schema_version`.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 pub fn now_secs() -> i64 {
     SystemTime::now()
@@ -235,16 +235,20 @@ pub struct TaskSubtask {
     pub id: String,
     pub parent_task_id: String,
     pub title: String,
+    pub body: String,
+    pub source_refs: Vec<SourceRef>,
     pub assignee_fingerprint: String,
     pub done: bool,
     pub done_at: Option<i64>,
     pub sort_order: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NewSubtask {
     pub parent_task_id: String,
     pub title: String,
+    pub body: String,
+    pub source_refs: Vec<SourceRef>,
     pub assignee_fingerprint: String,
 }
 
@@ -367,6 +371,8 @@ impl TaskStore {
                     id TEXT PRIMARY KEY,
                     parent_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
                     title TEXT NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',
+                    source_refs TEXT NOT NULL DEFAULT '[]',
                     assignee_fingerprint TEXT NOT NULL,
                     done INTEGER NOT NULL DEFAULT 0,
                     done_at INTEGER,
@@ -422,6 +428,42 @@ impl TaskStore {
             self.conn
                 .execute("ALTER TABLE tasks ADD COLUMN field_lamports TEXT NOT NULL DEFAULT '{}'", [])
                 .map_err(|e| format!("任务字段时钟迁移失败: {e}"))?;
+        }
+        // Subtask body + source refs (v3). Both guarded by table_info so a
+        // rolled-back user_version with existing columns stays idempotent.
+        let has_sub_body = {
+            let mut stmt = self
+                .conn
+                .prepare("PRAGMA table_info(task_subtasks)")
+                .map_err(|e| format!("子任务表结构读取失败: {e}"))?;
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| format!("子任务表结构读取失败: {e}"))?
+                .filter_map(Result::ok)
+                .collect();
+            names.iter().any(|name| name == "body")
+        };
+        if !has_sub_body {
+            self.conn
+                .execute("ALTER TABLE task_subtasks ADD COLUMN body TEXT NOT NULL DEFAULT ''", [])
+                .map_err(|e| format!("子任务内容迁移失败: {e}"))?;
+        }
+        let has_sub_refs = {
+            let mut stmt = self
+                .conn
+                .prepare("PRAGMA table_info(task_subtasks)")
+                .map_err(|e| format!("子任务表结构读取失败: {e}"))?;
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| format!("子任务表结构读取失败: {e}"))?
+                .filter_map(Result::ok)
+                .collect();
+            names.iter().any(|name| name == "source_refs")
+        };
+        if !has_sub_refs {
+            self.conn
+                .execute("ALTER TABLE task_subtasks ADD COLUMN source_refs TEXT NOT NULL DEFAULT '[]'", [])
+                .map_err(|e| format!("子任务来源迁移失败: {e}"))?;
         }
         // Idempotent version bump: later code may add columns guarded by
         // PRAGMA table_info; this stores the current schema level only.
@@ -1097,34 +1139,44 @@ impl TaskStore {
                 |row| row.get(0),
             )
             .unwrap_or(0);
+        let refs = serde_json::to_string(&input.source_refs).unwrap_or_else(|_| "[]".to_owned());
         self.conn
             .execute(
-                "INSERT INTO task_subtasks (id, parent_task_id, title, assignee_fingerprint, sort_order)
-                 VALUES (?1,?2,?3,?4,?5)",
-                params![id, input.parent_task_id, input.title.trim(), input.assignee_fingerprint, order],
+                "INSERT INTO task_subtasks (id, parent_task_id, title, body, source_refs, assignee_fingerprint, sort_order)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![id, input.parent_task_id, input.title.trim(), input.body, refs,
+                    input.assignee_fingerprint, order],
             )
             .map_err(|e| format!("添加子任务失败: {e}"))?;
         self.get_subtask(&id)?
             .ok_or_else(|| "子任务写入后读取失败".to_owned())
     }
 
+    const SUBTASK_COLS: &'static str =
+        "id, parent_task_id, title, body, source_refs, assignee_fingerprint, done, done_at, sort_order";
+
+    fn subtask_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSubtask> {
+        let refs: String = row.get(4)?;
+        let source_refs: Vec<SourceRef> = serde_json::from_str(&refs).unwrap_or_default();
+        Ok(TaskSubtask {
+            id: row.get(0)?,
+            parent_task_id: row.get(1)?,
+            title: row.get(2)?,
+            body: row.get(3)?,
+            source_refs,
+            assignee_fingerprint: row.get(5)?,
+            done: row.get::<_, i64>(6)? != 0,
+            done_at: row.get(7)?,
+            sort_order: row.get(8)?,
+        })
+    }
+
     fn get_subtask(&self, id: &str) -> Result<Option<TaskSubtask>, String> {
         self.conn
             .query_row(
-                "SELECT id, parent_task_id, title, assignee_fingerprint, done, done_at, sort_order
-                 FROM task_subtasks WHERE id=?1",
+                &format!("SELECT {} FROM task_subtasks WHERE id=?1", Self::SUBTASK_COLS),
                 params![id],
-                |row| {
-                    Ok(TaskSubtask {
-                        id: row.get(0)?,
-                        parent_task_id: row.get(1)?,
-                        title: row.get(2)?,
-                        assignee_fingerprint: row.get(3)?,
-                        done: row.get::<_, i64>(4)? != 0,
-                        done_at: row.get(5)?,
-                        sort_order: row.get(6)?,
-                    })
-                },
+                Self::subtask_from_row,
             )
             .optional()
             .map_err(|e| e.to_string())
@@ -1137,23 +1189,13 @@ impl TaskStore {
         let is_leader = matches!(role.as_deref(), Some("initiator") | Some("manager"));
         let mut stmt = self
             .conn
-            .prepare(
-                "SELECT id, parent_task_id, title, assignee_fingerprint, done, done_at, sort_order
-                 FROM task_subtasks WHERE parent_task_id=?1 ORDER BY sort_order ASC",
-            )
+            .prepare(&format!(
+                "SELECT {} FROM task_subtasks WHERE parent_task_id=?1 ORDER BY sort_order ASC",
+                Self::SUBTASK_COLS
+            ))
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map(params![parent_task_id], |row| {
-                Ok(TaskSubtask {
-                    id: row.get(0)?,
-                    parent_task_id: row.get(1)?,
-                    title: row.get(2)?,
-                    assignee_fingerprint: row.get(3)?,
-                    done: row.get::<_, i64>(4)? != 0,
-                    done_at: row.get(5)?,
-                    sort_order: row.get(6)?,
-                })
-            })
+            .query_map(params![parent_task_id], Self::subtask_from_row)
             .map_err(|e| e.to_string())?;
         let mut result = Vec::new();
         for row in rows {
@@ -1174,6 +1216,29 @@ impl TaskStore {
                 params![id, if done { 1 } else { 0 }, done_at],
             )
             .map_err(|e| e.to_string())?;
+        self.get_subtask(id)?.ok_or_else(|| "子任务不存在".to_owned())
+    }
+
+    /// Edit a subtask's title/body/assignee/source refs.
+    pub fn update_subtask(
+        &mut self,
+        id: &str,
+        title: &str,
+        body: &str,
+        assignee: &str,
+        source_refs: &[SourceRef],
+    ) -> Result<TaskSubtask, String> {
+        if title.trim().is_empty() {
+            return Err("子任务标题不能为空".to_owned());
+        }
+        let refs = serde_json::to_string(source_refs).unwrap_or_else(|_| "[]".to_owned());
+        self.conn
+            .execute(
+                "UPDATE task_subtasks SET title=?2, body=?3, assignee_fingerprint=?4, source_refs=?5
+                 WHERE id=?1",
+                params![id, title.trim(), body, assignee, refs],
+            )
+            .map_err(|e| format!("更新子任务失败: {e}"))?;
         self.get_subtask(id)?.ok_or_else(|| "子任务不存在".to_owned())
     }
 
@@ -1519,6 +1584,84 @@ impl TaskStore {
         Ok(out)
     }
 
+    /// Self-contained HTML report of a task: details, members, subtasks,
+    /// comments and a chronological timeline of key events.
+    pub fn export_report_html(&self, task_id: &str) -> Result<String, String> {
+        fn h(s: &str) -> String {
+            s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+                .replace('"', "&quot;").replace('\n', "<br>")
+        }
+        let task = self.get(task_id)?.ok_or_else(|| "任务不存在".to_owned())?;
+        let fmt = |ts: i64| -> String {
+            chrono::DateTime::from_timestamp(ts, 0)
+                .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+                .unwrap_or_else(|| ts.to_string())
+        };
+        let mut body = String::new();
+        body.push_str(&format!("<h1>{}</h1>", h(&task.title)));
+        body.push_str(&format!(
+            "<p class=meta>状态：{} · 发起人：{} · 创建：{}</p>",
+            h(&task.group), h(&task.owner_fingerprint), fmt(task.created_at)
+        ));
+        if let Some(due) = task.due_at {
+            body.push_str(&format!("<p class=meta>期限：{}</p>", fmt(due)));
+        }
+        body.push_str("<h2>正文</h2>");
+        body.push_str(&format!("<div class=box>{}</div>", h(&task.body)));
+        body.push_str("<h2>成员</h2><ul>");
+        for m in self.members(task_id)? {
+            body.push_str(&format!("<li>{}（{}）</li>", h(&m.fingerprint), h(m.role.as_str())));
+        }
+        body.push_str("</ul>");
+        let subs = self.subtasks_for(task_id, &task.owner_fingerprint).unwrap_or_default();
+        if !subs.is_empty() {
+            body.push_str("<h2>子任务</h2><ul>");
+            for s in subs {
+                body.push_str(&format!(
+                    "<li>{} [{}] · 执行人 {}</li>",
+                    h(&s.title), if s.done { "已完成" } else { "未完成" }, h(&s.assignee_fingerprint)
+                ));
+            }
+            body.push_str("</ul>");
+        }
+        let comments = self.comments_for(task_id, &task.owner_fingerprint).unwrap_or_default();
+        body.push_str("<h2>评论</h2>");
+        if comments.is_empty() {
+            body.push_str("<p class=meta>（无评论）</p>");
+        } else {
+            body.push_str("<div class=comments>");
+            for c in comments {
+                body.push_str(&format!(
+                    "<div class=comment><span class=who>{}</span><span class=when>{}</span><div>{}</div></div>",
+                    h(&c.author_fingerprint), fmt(c.created_at), h(&c.body)
+                ));
+            }
+            body.push_str("</div>");
+        }
+        body.push_str("<h2>时间线</h2><div class=timeline>");
+        for e in self.events(task_id)? {
+            let op = crate::task_sync::op_label(&e.op);
+            body.push_str(&format!(
+                "<div class=node><span class=when>{}</span> <b>{}</b> · {} {}</div>",
+                fmt(e.created_at), h(op), h(&e.actor_fingerprint),
+                if e.reason.is_empty() { String::new() } else { format!("— {}", h(&e.reason)) }
+            ));
+        }
+        body.push_str("</div>");
+        Ok(format!(
+            "<!doctype html><html lang=zh><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>{} · 任务报告</title><style>
+body{{font:14px/1.6 system-ui,sans-serif;max-width:820px;margin:32px auto;padding:0 20px;color:#222}}
+h1{{font-size:24px}} h2{{font-size:16px;margin-top:28px;border-bottom:1px solid #ddd;padding-bottom:6px}}
+.meta,.when{{color:#888;font-size:12px}} .box{{background:#f6f6f6;padding:12px;border-radius:8px;white-space:pre-wrap}}
+ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;margin:8px 0}}
+.who{{font-weight:600;margin-right:8px}} .timeline{{border-left:2px solid #ddd;padding-left:16px}}
+.node{{position:relative;margin:10px 0}} .node b{{color:#a24}}
+@media(prefers-color-scheme:dark){{body{{color:#ddd}} h2{{border-color:#444}} .box{{background:#2a2a2a}} .timeline{{border-color:#555}}}}
+</style></head><body>{}</body></html>",
+            h(&task.title), body
+        ))
+    }
+
     // ---- Sync outbox -----------------------------------------------------
 
     /// Apply a fully remote event: temporarily relax foreign keys so an entity
@@ -1673,11 +1816,15 @@ impl TaskStore {
 
     fn upsert_remote_subtask(&mut self, data: &serde_json::Value) -> Result<(), String> {
         let get_str = |k: &str| data.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let refs = data.get("sourceRefs").map(|v| v.to_string()).unwrap_or_else(|| "[]".to_owned());
         self.conn.execute(
-            "INSERT INTO task_subtasks (id, parent_task_id, title, assignee_fingerprint, done, done_at, sort_order)
-             VALUES (?1,?2,?3,?4,?5,?6,?7)
-             ON CONFLICT(id) DO UPDATE SET title=excluded.title, done=excluded.done, done_at=excluded.done_at",
-            params![get_str("id"), get_str("parentTaskId"), get_str("title"), get_str("assigneeFingerprint"),
+            "INSERT INTO task_subtasks (id, parent_task_id, title, body, source_refs, assignee_fingerprint, done, done_at, sort_order)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             ON CONFLICT(id) DO UPDATE SET title=excluded.title, body=excluded.body,
+                source_refs=excluded.source_refs, assignee_fingerprint=excluded.assignee_fingerprint,
+                done=excluded.done, done_at=excluded.done_at",
+            params![get_str("id"), get_str("parentTaskId"), get_str("title"), get_str("body"),
+                refs, get_str("assigneeFingerprint"),
                 data.get("done").and_then(|v| v.as_bool()).unwrap_or(false) as i64,
                 data.get("doneAt").and_then(|v| v.as_i64()),
                 data.get("sortOrder").and_then(|v| v.as_i64()).unwrap_or(0)],
@@ -1996,12 +2143,15 @@ mod tests {
         store.add_member(&task.id, "fp-b", TaskRole::Executor).unwrap();
         let s1 = store.add_subtask(&NewSubtask {
             parent_task_id: task.id.clone(), title: "甲的活".into(), assignee_fingerprint: "fp-a".into(),
+            ..Default::default()
         }).unwrap();
         let s2 = store.add_subtask(&NewSubtask {
             parent_task_id: task.id.clone(), title: "乙的活".into(), assignee_fingerprint: "fp-b".into(),
+            ..Default::default()
         }).unwrap();
         store.add_subtask(&NewSubtask {
             parent_task_id: task.id.clone(), title: "丙的活".into(), assignee_fingerprint: "fp-c".into(),
+            ..Default::default()
         }).unwrap();
         // Executor sees only their own subtask.
         assert_eq!(store.subtasks_for(&task.id, "fp-a").unwrap().len(), 1);
@@ -2070,6 +2220,7 @@ mod tests {
         }).unwrap();
         a.add_subtask(&NewSubtask {
             parent_task_id: t.id.clone(), title: "子项".into(), assignee_fingerprint: "fp-b".into(),
+            ..Default::default()
         }).unwrap();
         a.append_event(&NewEvent {
             task_id: t.id.clone(), actor_fingerprint: "fp-a".into(), op: "advance".into(),
@@ -2194,6 +2345,30 @@ mod tests {
         let comments = store.comments_for("task-not-yet", "fp-a").unwrap();
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].body, "hello");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn html_report_is_self_contained_with_timeline() {
+        let dir = temp_dir("html-report");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store.create(&NewTask {
+            title: "报告测试任务".into(), body: Some("正文内容".into()),
+            owner_fingerprint: "fp-a".into(), ..Default::default()
+        }).unwrap();
+        store.add_member(&task.id, "fp-a", TaskRole::Initiator).unwrap();
+        store.add_comment(&NewComment {
+            task_id: task.id.clone(), author_fingerprint: "fp-a".into(),
+            body: "评论内容".into(), scope: Some("task".into()),
+            parent_id: None, source_refs: vec![],
+        }).unwrap();
+        let html = store.export_report_html(&task.id).unwrap();
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains("报告测试任务"));
+        assert!(html.contains("评论内容"));
+        assert!(html.contains("时间线"));
+        assert!(html.contains("class=timeline"));
+        assert!(html.contains("<style>"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

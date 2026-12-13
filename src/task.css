@@ -558,3 +558,160 @@
 .task-dialog select {
   margin-bottom: 4px;
 }
+
+/* Round 4: editable subtasks, comment filter, task preview */
+.task-detail-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.task-detail-title-row .task-btn {
+  flex: none;
+}
+#dueCustom {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 4px;
+}
+.task-subtask {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.task-subtask-main {
+  flex: 1;
+  min-width: 0;
+}
+.task-subtask-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.task-subtask-brief {
+  display: block;
+  font-size: 11px;
+  color: var(--text-3);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-subtask-src,
+.task-subtask-edit {
+  flex: none;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text-2);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 6px;
+  line-height: 1.4;
+}
+.task-subtask-src:hover,
+.task-subtask-edit:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.task-comment-filter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.task-comment-filter select {
+  max-width: 260px;
+}
+.task-filter-inc {
+  font-size: 12px;
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.task-pill.tiny {
+  font-size: 10px;
+  padding: 1px 5px;
+  margin-left: 4px;
+}
+.task-preview-card {
+  padding: 4px 2px;
+}
+.task-preview-title {
+  font-size: 18px;
+  margin: 6px 0 10px;
+}
+.task-preview-body {
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  color: var(--text-2);
+  margin-bottom: 12px;
+}
+.task-preview-meta {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Round 5: timeline, flow actions */
+.task-timeline-node {
+  position: relative;
+  padding: 6px 0 6px 14px;
+  border-left: 2px solid var(--line);
+}
+.task-timeline-node.key {
+  border-left-color: var(--accent);
+}
+.task-timeline-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text);
+  text-align: left;
+  padding: 0;
+  font-size: 13px;
+}
+.task-timeline-icon {
+  display: inline-flex;
+  width: 20px;
+  justify-content: center;
+  color: var(--accent);
+  font-weight: 600;
+}
+.task-timeline-label {
+  font-weight: 600;
+}
+.task-timeline-time {
+  font-size: 11px;
+  color: var(--text-3);
+  margin-left: 6px;
+}
+.task-timeline-actor {
+  font-size: 11px;
+  color: var(--text-3);
+  margin-left: 28px;
+}
+.task-timeline-detail {
+  margin: 6px 0 2px 28px;
+  padding: 8px 10px;
+  background: var(--surface-warm);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.task-detail-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
