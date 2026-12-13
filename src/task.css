@@ -1080,3 +1080,152 @@
   background: var(--accent-soft);
   color: var(--accent);
 }
+
+/* Round 9: sort segmented control + calendar picker */
+.task-sort-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px;
+  background: var(--surface-warm);
+}
+.task-sort-label {
+  font-size: 11px;
+  color: var(--text-3);
+  padding: 0 6px;
+}
+.task-sort-btn {
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.task-sort-btn:hover {
+  color: var(--text);
+}
+.task-sort-btn.on {
+  background: var(--accent);
+  color: var(--surface);
+}
+.task-due-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text-2);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.task-due-picker.set {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.task-due-picker .task-due-picker-icon {
+  color: var(--accent);
+}
+.task-due-picker .task-chevron {
+  margin-left: auto;
+  transform: rotate(90deg);
+  color: var(--text-3);
+}
+.task-due-panel {
+  position: relative;
+  z-index: 60;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+.task-cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.task-cal-nav {
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: 18px;
+  cursor: pointer;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+.task-cal-nav:hover {
+  background: var(--surface-warm);
+}
+.task-cal-week,
+.task-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+.task-cal-week span {
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-3);
+  padding: 4px 0;
+}
+.task-cal-cell {
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  padding: 7px 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.task-cal-cell:hover {
+  background: var(--surface-warm);
+}
+.task-cal-cell.blank {
+  cursor: default;
+}
+.task-cal-cell.today {
+  color: var(--accent);
+  font-weight: 600;
+}
+.task-cal-cell.selected {
+  background: var(--accent);
+  color: var(--surface);
+}
+.task-cal-time {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.task-cal-time select {
+  flex: none;
+}
+.task-cal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+@media (max-width: 900px) {
+  .task-sort-group {
+    order: 4;
+  }
+}

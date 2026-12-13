@@ -863,6 +863,7 @@ const dict: Record<string, Entry> = {
   'task.confirm.claimHint': { zh: '认领任务无需填写，直接确认即可', tw: '認領任務無需填寫，直接確認即可', en: 'No reason needed to claim — just confirm' },
   'task.confirm.autoReason': { zh: '认领并开始处理', tw: '認領並開始處理', en: 'Claimed and started' },
   'task.subassignees': { zh: '子任务负责人', tw: '子任務負責人', en: 'Subtask assignees' },
+  'task.cal.weekdays': { zh: '日,一,二,三,四,五,六', tw: '日,一,二,三,四,五,六', en: 'Su,Mo,Tu,We,Th,Fr,Sa' },
   '任务报告': { zh: '任务报告', tw: '任務報告', en: 'Task report' },
   '标签': { zh: '标签', tw: '標籤', en: 'Tags' },
   '标签提示': { zh: '用逗号分隔，如：灵感, 待读', tw: '用逗號分隔，如：靈感, 待讀', en: 'Comma-separated, e.g. ideas, read-later' },

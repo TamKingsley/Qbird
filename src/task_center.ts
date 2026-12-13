@@ -137,28 +137,30 @@ function openDialog(opts: {
 }
 
 /** Local datetime input value (YYYY-MM-DDTHH:mm) from an epoch second. */
+const p2 = (n: number) => String(n).padStart(2, "0");
+
 /** Split an epoch into locale-independent YYYY-MM-DD + HH:mm strings. */
 function toDateParts(epochSec: number | null): { date: string; time: string } {
   if (epochSec == null) return { date: "", time: "" };
   const d = new Date(epochSec * 1000);
-  const p = (n: number) => String(n).padStart(2, "0");
   return {
-    date: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`,
-    time: `${p(d.getHours())}:${p(d.getMinutes())}`,
+    date: `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`,
+    time: `${p2(d.getHours())}:${p2(d.getMinutes())}`,
   };
 }
 
-/** Epoch from plain YYYY-MM-DD + HH:mm text (never browser-localised). */
+/** Epoch from a validated YYYY-MM-DD + HH:mm (produced only by the picker). */
 function fromDateParts(date: string, time: string): number | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) return null;
-  const hhmm = /^\d{2}:\d{2}$/.test(time.trim()) ? time.trim() : "23:59";
-  const ms = new Date(`${date.trim()}T${hhmm}:00`).getTime();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const hhmm = /^\d{2}:\d{2}$/.test(time) ? time : "23:59";
+  const ms = new Date(`${date}T${hhmm}:00`).getTime();
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
 }
 
-/** Shared due-date field: presets + plain text date/time (uniform, no locale mixing). */
+/** Shared due-date field: presets + a click-to-pick calendar (no free typing). */
 function dueFieldHtml(initial: number | null): string {
   const parts = toDateParts(initial);
+  const label = initial ? `${parts.date} ${parts.time}` : t("task.due.placeholder");
   return `<label class="task-label">${esc(t("task.field.due"))}</label>
     <div class="task-due-row">
       <button type="button" class="task-btn tiny" data-due="today">${esc(t("task.due.today"))}</button>
@@ -166,39 +168,151 @@ function dueFieldHtml(initial: number | null): string {
       <button type="button" class="task-btn tiny" data-due="nextweek">${esc(t("task.due.nextweek"))}</button>
       <button type="button" class="task-btn tiny ghost" data-due="clear">${esc(t("task.action.cancel"))}</button>
     </div>
-    <div class="task-due-input-row">
-      <input id="dueDate" type="text" inputmode="numeric" placeholder="YYYY-MM-DD" maxlength="10" value="${esc(parts.date)}" aria-label="${esc(t("task.due.dateLabel"))}" />
-      <input id="dueTime" type="text" inputmode="numeric" placeholder="HH:mm" maxlength="5" value="${esc(parts.time)}" aria-label="${esc(t("task.due.timeLabel"))}" />
-    </div>
-    <div id="duePreview" class="task-due-preview">${initial ? esc(formatDueZh(initial)) : esc(t("task.due.placeholder"))}</div>`;
+    <button type="button" id="duePickerBtn" class="task-due-picker ${initial ? "set" : ""}">
+      <span class="task-due-picker-icon">▦</span>
+      <span id="duePickerLabel">${esc(label)}</span>
+      <span class="task-chevron">›</span>
+    </button>
+    <div id="duePanel" class="task-due-panel" hidden></div>`;
 }
 
-/** Wire the shared due field; returns a reader for the current value. */
+/** Wire the calendar picker; returns a reader for the chosen epoch. */
 function wireDueField(root: HTMLElement, initial: number | null): () => number | null {
-  const dateInput = root.querySelector<HTMLInputElement>("#dueDate")!;
-  const timeInput = root.querySelector<HTMLInputElement>("#dueTime")!;
-  const preview = root.querySelector<HTMLElement>("#duePreview")!;
-  const read = () => fromDateParts(dateInput.value, timeInput.value);
-  const paint = (epoch: number | null) => {
-    preview.textContent = epoch
-      ? formatDueZh(epoch)
-      : dateInput.value.trim()
-        ? t("task.due.invalid")
-        : t("task.due.placeholder");
+  const btn = root.querySelector<HTMLButtonElement>("#duePickerBtn")!;
+  const labelEl = root.querySelector<HTMLElement>("#duePickerLabel")!;
+  const panel = root.querySelector<HTMLElement>("#duePanel")!;
+  const initParts = toDateParts(initial);
+  let draftDate = initParts.date;
+  let draftTime = initParts.time || "23:59";
+  const now = new Date();
+  let viewY = draftDate ? Number(draftDate.slice(0, 4)) : now.getFullYear();
+  let viewM = draftDate ? Number(draftDate.slice(5, 7)) - 1 : now.getMonth();
+
+  const currentEpoch = () => (draftDate ? fromDateParts(draftDate, draftTime) : null);
+  const paintLabel = () => {
+    const ep = currentEpoch();
+    labelEl.textContent = ep ? `${draftDate} ${draftTime}` : t("task.due.placeholder");
+    btn.classList.toggle("set", !!ep);
   };
-  root.querySelectorAll<HTMLElement>("[data-due]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const kind = btn.dataset.due!;
+
+  const renderPanel = () => {
+    const first = new Date(viewY, viewM, 1);
+    const startDow = first.getDay();
+    const days = new Date(viewY, viewM + 1, 0).getDate();
+    const today = new Date();
+    const todayStr = `${today.getFullYear()}-${p2(today.getMonth() + 1)}-${p2(today.getDate())}`;
+    const cells: string[] = [];
+    for (let i = 0; i < startDow; i++) cells.push(`<span class="task-cal-cell blank"></span>`);
+    for (let d = 1; d <= days; d++) {
+      const ds = `${viewY}-${p2(viewM + 1)}-${p2(d)}`;
+      const cls = [
+        "task-cal-cell",
+        ds === draftDate ? "selected" : "",
+        ds === todayStr ? "today" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      cells.push(`<button type="button" class="${cls}" data-cal-date="${ds}">${d}</button>`);
+    }
+    const hourOpts = Array.from(
+      { length: 24 },
+      (_, h) =>
+        `<option value="${p2(h)}" ${p2(h) === draftTime.slice(0, 2) ? "selected" : ""}>${p2(h)}</option>`,
+    ).join("");
+    const minOpts = Array.from({ length: 12 }, (_, i) => p2(i * 5))
+      .concat(draftTime.slice(3) === p2(59) ? [] : [draftTime.slice(3)])
+      .filter((v, i, a) => a.indexOf(v) === i)
+      .map(
+        (m) => `<option value="${m}" ${m === draftTime.slice(3) ? "selected" : ""}>${m}</option>`,
+      )
+      .join("");
+    panel.innerHTML = `<div class="task-cal-head">
+        <button type="button" class="task-cal-nav" data-cal-month="-1">‹</button>
+        <span>${viewY} 年 ${viewM + 1} 月</span>
+        <button type="button" class="task-cal-nav" data-cal-month="1">›</button>
+      </div>
+      <div class="task-cal-week">${t("task.cal.weekdays")
+        .split(",")
+        .map((w) => `<span>${w}</span>`)
+        .join("")}</div>
+      <div class="task-cal-grid">${cells.join("")}</div>
+      <div class="task-cal-time">
+        <span>${esc(t("task.due.timeLabel"))}</span>
+        <select id="dueHour">${hourOpts}</select>:<select id="dueMinute">${minOpts}</select>
+      </div>
+      <div class="task-cal-actions">
+        <button type="button" class="task-btn tiny ghost" data-cal-clear>${esc(t("task.action.cancel"))}</button>
+        <button type="button" class="task-btn tiny primary" data-cal-ok>${esc(t("task.action.confirm"))}</button>
+      </div>`;
+    panel.querySelectorAll<HTMLElement>("[data-cal-date]").forEach((el) => {
+      el.addEventListener("click", () => {
+        draftDate = el.dataset.calDate!;
+        panel.querySelectorAll("[data-cal-date]").forEach((c) => c.classList.remove("selected"));
+        el.classList.add("selected");
+        readTimeSelects();
+        paintLabel();
+      });
+    });
+    panel.querySelectorAll<HTMLElement>("[data-cal-month]").forEach((el) => {
+      el.addEventListener("click", () => {
+        viewM += Number(el.dataset.calMonth);
+        if (viewM < 0) {
+          viewM = 11;
+          viewY--;
+        }
+        if (viewM > 11) {
+          viewM = 0;
+          viewY++;
+        }
+        renderPanel();
+      });
+    });
+    const readTimeSelects = () => {
+      const h = panel.querySelector<HTMLSelectElement>("#dueHour")?.value ?? "23";
+      const m = panel.querySelector<HTMLSelectElement>("#dueMinute")?.value ?? "59";
+      draftTime = `${h}:${m}`;
+      paintLabel();
+    };
+    panel.querySelector<HTMLSelectElement>("#dueHour")?.addEventListener("change", readTimeSelects);
+    panel
+      .querySelector<HTMLSelectElement>("#dueMinute")
+      ?.addEventListener("change", readTimeSelects);
+    panel.querySelector<HTMLElement>("[data-cal-clear]")?.addEventListener("click", () => {
+      draftDate = "";
+      draftTime = "23:59";
+      paintLabel();
+      panel.hidden = true;
+    });
+    panel.querySelector<HTMLElement>("[data-cal-ok]")?.addEventListener("click", () => {
+      panel.hidden = true;
+    });
+  };
+
+  btn.addEventListener("click", () => {
+    if (panel.hidden) {
+      if (draftDate) {
+        viewY = Number(draftDate.slice(0, 4));
+        viewM = Number(draftDate.slice(5, 7)) - 1;
+      }
+      renderPanel();
+      panel.hidden = false;
+    } else {
+      panel.hidden = true;
+    }
+  });
+  root.querySelectorAll<HTMLElement>("[data-due]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const kind = b.dataset.due!;
       const epoch = kind === "clear" ? null : duePreset(kind as "today" | "tomorrow" | "nextweek");
       const parts = toDateParts(epoch);
-      dateInput.value = parts.date;
-      timeInput.value = parts.time;
-      paint(epoch);
+      draftDate = parts.date;
+      draftTime = parts.time || "23:59";
+      panel.hidden = true;
+      paintLabel();
     });
   });
-  dateInput.addEventListener("input", () => paint(read()));
-  timeInput.addEventListener("input", () => paint(read()));
-  return () => read() ?? (dateInput.value.trim() ? initial : null);
+  paintLabel();
+  return () => currentEpoch();
 }
 
 function displayTaskError(error: unknown): string {
@@ -330,11 +444,12 @@ function render(): void {
             ? `<div class="task-search">
           <input id="taskSearch" type="text" placeholder="${esc(t("task.search.placeholder"))}" value="${esc(taskSearch)}" aria-label="${esc(t("task.search.placeholder"))}" />
           ${taskSearch ? `<button class="task-search-clear" data-act="search-clear" title="${esc(t("task.search.clear"))}">×</button>` : ""}
-          <select id="taskSort" class="task-sort" aria-label="${esc(t("task.sort.label"))}">
-            <option value="updated" ${taskSort === "updated" ? "selected" : ""}>${esc(t("task.sort.updated"))}</option>
-            <option value="due" ${taskSort === "due" ? "selected" : ""}>${esc(t("task.sort.due"))}</option>
-            <option value="title" ${taskSort === "title" ? "selected" : ""}>${esc(t("task.sort.title"))}</option>
-          </select>
+        </div>
+        <div class="task-sort-group" role="group" aria-label="${esc(t("task.sort.label"))}">
+          <span class="task-sort-label">${esc(t("task.sort.label"))}</span>
+          <button class="task-sort-btn ${taskSort === "updated" ? "on" : ""}" data-sort="updated">${esc(t("task.sort.updated"))}</button>
+          <button class="task-sort-btn ${taskSort === "due" ? "on" : ""}" data-sort="due">${esc(t("task.sort.due"))}</button>
+          <button class="task-sort-btn ${taskSort === "title" ? "on" : ""}" data-sort="title">${esc(t("task.sort.title"))}</button>
         </div>`
             : ""
         }
@@ -691,7 +806,7 @@ function wire(): void {
         taskSearch = "";
         render();
       });
-      searchBox.insertBefore(btn, searchBox.querySelector("#taskSort"));
+      searchBox.appendChild(btn);
     } else if (!taskSearch && hasClear) {
       searchBox.querySelector('[data-act="search-clear"]')?.remove();
     }
@@ -700,9 +815,14 @@ function wire(): void {
     taskSearch = "";
     render();
   });
-  app.querySelector<HTMLSelectElement>("#taskSort")?.addEventListener("change", (e) => {
-    taskSort = (e.target as HTMLSelectElement).value as typeof taskSort;
-    repaintBody();
+  app.querySelectorAll<HTMLElement>("[data-sort]").forEach((el) => {
+    el.addEventListener("click", () => {
+      taskSort = el.dataset.sort as typeof taskSort;
+      app
+        .querySelectorAll<HTMLElement>("[data-sort]")
+        .forEach((b) => b.classList.toggle("on", b.dataset.sort === taskSort));
+      repaintBody();
+    });
   });
   app.querySelector<HTMLElement>('[data-act="view-tasks"]')?.addEventListener("click", () => {
     viewMode = "tasks";
