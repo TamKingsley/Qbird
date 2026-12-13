@@ -878,6 +878,8 @@ const dict: Record<string, Entry> = {
   'task.source.loading': { zh: '加载来源内容…', tw: '載入來源內容…', en: 'Loading source…' },
   'task.comment.image': { zh: '图片', tw: '圖片', en: 'Image' },
   'task.comment.addImage': { zh: '添加图片（也可直接粘贴）', tw: '新增圖片（也可直接貼上）', en: 'Add image (or paste directly)' },
+  'task.review.autoSubmitted': { zh: '全部子任务已完成，自动提交审核', tw: '全部子任務已完成，自動提交審核', en: 'All subtasks done, auto-submitted for review' },
+  'task.review.autoSubmittedNotice': { zh: '子任务全部完成，任务已自动提交审核', tw: '子任務全部完成，任務已自動提交審核', en: 'All subtasks done — task auto-submitted for review' },
   'task.subtask.view': { zh: '查看详情', tw: '查看詳情', en: 'View details' },
   'task.subtask.done': { zh: '已完成', tw: '已完成', en: 'Done' },
   'task.subtask.open': { zh: '未完成', tw: '未完成', en: 'Open' },

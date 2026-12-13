@@ -817,7 +817,9 @@ function renderDetail(task: Task): string {
   // Flow: todo → in_progress → review (submit) → done (approved) | terminated.
   // Executors can submit for review; only managers approve / reject.
   const actions: string[] = [];
-  if (!locked && task.group === "todo" && isManager) {
+  // Any member (including executors) can start a task — the person actually
+  // doing the work should drive it to in_progress, not just managers.
+  if (!locked && task.group === "todo" && isMember) {
     actions.push(
       `<button class="task-btn" data-act="advance" data-to="in_progress" data-op="advance">${esc(t("task.action.start"))}</button>`,
     );
@@ -1419,8 +1421,38 @@ async function confirmSubtaskToggle(sub: Subtask, done: boolean): Promise<void> 
       }
       root.closest(".task-modal")?.remove();
       await loadSubtasks(taskId);
+      // When the last subtask is ticked, move the whole task to review
+      // automatically (like mainstream task tools). Silent: default approver,
+      // no dialog. Only from in_progress, only when all subtasks are done.
+      if (done) await autoSubmitForReview(taskId);
     },
   });
+}
+
+/** Auto-advance an in_progress task to review once every subtask is done. */
+async function autoSubmitForReview(taskId: string): Promise<void> {
+  const task = tasks.find((x) => x.id === taskId);
+  if (!task || task.group !== "in_progress") return;
+  if (progress[1] === 0 || progress[0] !== progress[1]) return;
+  const approver = defaultApprover(taskId, task);
+  if (approver) {
+    await invoke("v1_tasks_set_approver", {
+      id: taskId,
+      approver,
+      actor: myFingerprint || "local",
+    }).catch(() => undefined);
+  }
+  await invoke("v1_tasks_update", {
+    id: taskId,
+    actor: myFingerprint || "local",
+    input: {
+      group: "review",
+      status: "review",
+      reason: t("task.review.autoSubmitted"),
+    },
+  });
+  taskNotify(t("task.review.autoSubmittedNotice"));
+  await refresh();
 }
 
 /** Jump to the conversation a source ref points at (snapshot stays even if deleted). */
