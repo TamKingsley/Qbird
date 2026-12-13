@@ -1632,16 +1632,23 @@ impl TaskStore {
 
     /// Self-contained HTML report of a task: details, members, subtasks,
     /// comments and a chronological timeline of key events.
-    pub fn export_report_html(&self, task_id: &str) -> Result<String, String> {
+    pub fn export_report_html(
+        &self,
+        task_id: &str,
+        names: &std::collections::HashMap<String, String>,
+    ) -> Result<String, String> {
         fn h(s: &str) -> String {
             s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
                 .replace('"', "&quot;").replace('\n', "<br>")
         }
-        // Show a short, human-friendly id instead of a full 64-char fingerprint.
-        fn who(s: &str) -> String {
+        // Prefer the contact's display name; fall back to a short fingerprint.
+        let who = |s: &str| -> String {
             if s.is_empty() { return "-".to_owned(); }
-            if s.len() > 10 { format!("{}", &s[..8]) } else { s.to_owned() }
-        }
+            if let Some(name) = names.get(s) {
+                if !name.trim().is_empty() { return name.clone(); }
+            }
+            if s.len() > 10 { s[..8].to_owned() } else { s.to_owned() }
+        };
         let task = self.get(task_id)?.ok_or_else(|| "任务不存在".to_owned())?;
         let fmt = |ts: i64| -> String {
             chrono::DateTime::from_timestamp(ts, 0)
@@ -2418,7 +2425,7 @@ mod tests {
             body: "评论内容".into(), scope: Some("task".into()),
             parent_id: None, source_refs: vec![],
         }).unwrap();
-        let html = store.export_report_html(&task.id).unwrap();
+        let html = store.export_report_html(&task.id, &std::collections::HashMap::new()).unwrap();
         assert!(html.starts_with("<!doctype html>"));
         assert!(html.contains("报告测试任务"));
         assert!(html.contains("评论内容"));

@@ -2088,9 +2088,21 @@ async function transferOwnership(): Promise<void> {
 }
 
 /** Preview the full HTML report in-app (no download required). */
+/** Fingerprint → display name map passed to the report generator. */
+function reportNames(): Record<string, string> {
+  const names: Record<string, string> = {};
+  for (const c of contactsCache) {
+    if (c.displayName) names[c.fingerprint] = c.displayName;
+  }
+  return names;
+}
+
 async function previewReport(): Promise<void> {
   if (!selectedId || !isTauri()) return;
-  const html = await invoke<string>("v1_tasks_report_html", { id: selectedId });
+  const html = await invoke<string>("v1_tasks_report_html", {
+    id: selectedId,
+    names: reportNames(),
+  });
   const overlay = document.createElement("div");
   overlay.className = "task-modal";
   overlay.innerHTML = `<div class="task-dialog task-report-dialog">
@@ -2130,10 +2142,15 @@ async function exportReport(): Promise<void> {
   });
   if (!path) return;
   const isHtml = path.toLowerCase().endsWith(".html") || path.toLowerCase().endsWith(".htm");
-  await invoke(isHtml ? "v1_tasks_export_report_html" : "v1_tasks_export_report", {
-    id: selectedId,
-    path,
-  });
+  if (isHtml) {
+    await invoke("v1_tasks_export_report_html", {
+      id: selectedId,
+      path,
+      names: reportNames(),
+    });
+  } else {
+    await invoke("v1_tasks_export_report", { id: selectedId, path });
+  }
   taskNotify(t("task.archive.exported"));
 }
 

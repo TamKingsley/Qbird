@@ -656,8 +656,10 @@ pub fn v1_tasks_export_report(
 pub fn v1_tasks_report_html(
     state: tauri::State<'_, TaskState>,
     id: String,
+    names: Option<std::collections::HashMap<String, String>>,
 ) -> Result<String, String> {
-    store(&state)?.export_report_html(&id)
+    let names = names.unwrap_or_default();
+    store(&state)?.export_report_html(&id, &names)
 }
 
 /// Export a full task report as a self-contained HTML file (details, members,
@@ -667,9 +669,11 @@ pub fn v1_tasks_export_report_html(
     state: tauri::State<'_, TaskState>,
     id: String,
     path: String,
+    names: Option<std::collections::HashMap<String, String>>,
 ) -> Result<(), String> {
     use std::io::Write as _;
-    let report = store(&state)?.export_report_html(&id)?;
+    let names = names.unwrap_or_default();
+    let report = store(&state)?.export_report_html(&id, &names)?;
     let mut file = std::fs::File::create(&path).map_err(|e| format!("创建 HTML 报告失败: {e}"))?;
     file.write_all(report.as_bytes())
         .map_err(|e| format!("写入 HTML 报告失败: {e}"))?;
