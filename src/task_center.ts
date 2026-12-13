@@ -12,7 +12,14 @@ import { listen } from "@tauri-apps/api/event";
 import { t } from "./i18n";
 
 type Role = "initiator" | "manager" | "executor";
-type SourceRef = { messageId: string; sender: string; ts: number; preview: string };
+type SourceRef = {
+  messageId: string;
+  sender: string;
+  ts: number;
+  preview: string;
+  kind?: string;
+  conversationId?: string;
+};
 type Task = {
   id: string;
   title: string;
@@ -100,6 +107,7 @@ let boardMemberFilter = "";
 let taskSearch = "";
 let taskSort: "updated" | "due" | "title" = "updated";
 let membersExpanded = false;
+let subFormSources: SourceRef[] = [];
 let conversationsCache: Array<{ id: string; kind: string; name: string; last_body: string }> = [];
 
 type PickContact = {
@@ -356,15 +364,14 @@ async function loadContacts(): Promise<PickContact[]> {
   if (!isTauri()) return contactsCache;
   // Backend Contact uses snake_case `display_name`; normalise once so every
   // renderer can use displayName, with remark (local alias) taking priority.
-  const raw =
-    await invoke<
-      Array<{
-        fingerprint: string;
-        display_name?: string;
-        username?: string | null;
-        remark?: string | null;
-      }>
-    >("v1_list_contacts");
+  const raw = await invoke<
+    Array<{
+      fingerprint: string;
+      display_name?: string;
+      username?: string | null;
+      remark?: string | null;
+    }>
+  >("v1_list_contacts");
   contactsCache = raw.map((c) => ({
     fingerprint: c.fingerprint,
     displayName: c.remark || c.display_name || c.username || "",
@@ -925,7 +932,7 @@ function wire(): void {
       el.addEventListener("click", () => {
         const ref = task.sourceRefs[Number(el.dataset.gotoSource)];
         overlay.remove();
-        if (ref) void gotoSourceRef(ref);
+        if (ref) showSourceDetail(ref);
       });
     });
   });
@@ -1248,7 +1255,7 @@ function renderSubtasks(): void {
         <input type="checkbox" data-subtoggle="${esc(s.id)}" ${s.done ? "checked" : ""} aria-label="${esc(s.title)}" />
         <div class="task-subtask-main">
           <div class="task-subtask-line">
-            <span class="task-subtask-title">${esc(s.title)}</span>
+            <button class="task-subtask-title task-subtask-view" data-sub-view="${esc(s.id)}" title="${esc(t("task.subtask.view"))}">${esc(s.title)}</button>
             <span class="task-subtask-assignee">${esc(nameOfFingerprint(s.assigneeFingerprint))}</span>
           </div>
           ${brief}
@@ -1275,6 +1282,12 @@ function renderSubtasks(): void {
     el.addEventListener("click", () => {
       const sub = subtasksCache.find((x) => x.id === el.dataset.subEdit);
       if (sub) void openSubtaskEdit(sub).catch((e) => taskNotify(displayTaskError(e)));
+    });
+  });
+  box.querySelectorAll<HTMLElement>("[data-sub-view]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const sub = subtasksCache.find((x) => x.id === el.dataset.subView);
+      if (sub) showSubtaskDetail(sub);
     });
   });
   box.querySelectorAll<HTMLElement>("[data-sub-src]").forEach((el) => {
@@ -1324,13 +1337,81 @@ async function confirmSubtaskToggle(sub: Subtask, done: boolean): Promise<void> 
 /** Jump to the conversation a source ref points at (snapshot stays even if deleted). */
 async function gotoSourceRef(ref: SourceRef): Promise<void> {
   if (!isTauri()) return;
-  const kind = ref.sender || "direct";
+  const kind = ref.kind || (ref.sender === "conversation" ? "direct" : ref.sender) || "direct";
+  const conversationId = ref.conversationId || ref.messageId;
   await invoke("v1_notes_goto_message", {
     kind,
-    id: ref.messageId,
-    messageId: "",
+    id: conversationId,
+    messageId: ref.kind ? ref.messageId : "",
     name: ref.preview || "",
   }).catch(() => taskNotify(t("task.source.jumpFail")));
+}
+
+/** Show a source message's detail (content + jump), like the chat-log dialog. */
+function showSourceDetail(ref: SourceRef): void {
+  const kind = ref.kind || (ref.sender === "conversation" ? "direct" : ref.sender) || "direct";
+  const label = ref.preview || t("task.field.sourceChat");
+  const overlay = document.createElement("div");
+  overlay.className = "task-modal on";
+  overlay.innerHTML = `<div class="task-dialog">
+    <h3>${esc(label)}</h3>
+    <div class="task-source-detail">
+      <div class="task-source-line"><span class="task-pill tiny">${esc(kind === "group" ? t("task.chat.group") : t("task.chat.direct"))}</span><span>${esc(t("task.source.from"))} ${esc(nameOfFingerprint(ref.sender))}</span></div>
+      <div class="task-source-body">${esc(ref.preview || t("task.source.noContent"))}</div>
+    </div>
+    <div class="task-dialog-actions">
+      <button class="task-btn" data-src-close>${esc(t("task.action.cancel"))}</button>
+      <button class="task-btn primary" data-src-jump>${esc(t("task.source.jump"))}</button>
+    </div>
+  </div>`;
+  app.appendChild(overlay);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) overlay.remove();
+  });
+  overlay
+    .querySelector<HTMLElement>("[data-src-close]")
+    ?.addEventListener("click", () => overlay.remove());
+  overlay.querySelector<HTMLElement>("[data-src-jump]")?.addEventListener("click", () => {
+    overlay.remove();
+    void gotoSourceRef(ref);
+  });
+}
+
+/** Detail view for a subtask (readable by every member, including executors). */
+function showSubtaskDetail(sub: Subtask): void {
+  const sourceRows = sub.sourceRefs
+    .map(
+      (r, i) => `<button class="task-conv-row" data-view-source="${i}">
+      <span class="task-pill tiny">${esc(r.kind === "group" ? t("task.chat.group") : t("task.chat.direct"))}</span>
+      <span>${esc(r.preview || t("task.source.noContent"))}</span>
+    </button>`,
+    )
+    .join("");
+  const overlay = document.createElement("div");
+  overlay.className = "task-modal on";
+  overlay.innerHTML = `<div class="task-dialog">
+    <h3>${esc(sub.title)}</h3>
+    <div class="task-subtask-detail">
+      <div class="task-source-line"><span class="task-pill">${esc(t("task.subtask.assignee"))} ${esc(nameOfFingerprint(sub.assigneeFingerprint))}</span><span class="task-pill">${sub.done ? t("task.subtask.done") : t("task.subtask.open")}</span></div>
+      <div class="task-subtask-detail-body">${esc(sub.body || t("task.subtask.noBody"))}</div>
+      ${sub.sourceRefs.length ? `<div class="task-sub-detail-sources"><div class="task-side-label">${esc(t("task.field.sourceChat"))}</div>${sourceRows}</div>` : ""}
+    </div>
+    <div class="task-dialog-actions"><button class="task-btn" data-sub-detail-close>${esc(t("task.action.cancel"))}</button></div>
+  </div>`;
+  app.appendChild(overlay);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) overlay.remove();
+  });
+  overlay
+    .querySelector<HTMLElement>("[data-sub-detail-close]")
+    ?.addEventListener("click", () => overlay.remove());
+  overlay.querySelectorAll<HTMLElement>("[data-view-source]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const ref = sub.sourceRefs[Number(el.dataset.viewSource)];
+      overlay.remove();
+      if (ref) showSourceDetail(ref);
+    });
+  });
 }
 
 /** Shared subtask form body (title / body / assignee / source chat). */
@@ -1345,18 +1426,17 @@ function subtaskFormHtml(
         `<option value="${esc(m.fingerprint)}" ${m.fingerprint === (sub?.assigneeFingerprint ?? myFingerprint) ? "selected" : ""}>${esc(nameOfFingerprint(m.fingerprint))} · ${esc(t(`task.role.${m.role}`))}</option>`,
     )
     .join("");
-  const currentSrc = sub?.sourceRefs[0];
-  const chatOptions =
-    `<option value="">${esc(t("task.field.none"))}</option>` + conversationOptions(conversations);
+  const srcLabel = subFormSources.length
+    ? subFormSources.map((r) => r.preview.slice(0, 12)).join("、")
+    : t("task.field.none");
   return `<label class="task-label" for="subTitle">${esc(t("task.field.title"))}</label>
     <input id="subTitle" type="text" value="${esc(sub?.title ?? "")}" autofocus />
     <label class="task-label" for="subBody">${esc(t("task.field.body"))}</label>
     <textarea id="subBody" rows="3">${esc(sub?.body ?? "")}</textarea>
     <label class="task-label" for="subAssignee">${esc(t("task.subtask.assignee"))}</label>
     <select id="subAssignee">${assigneeOptions || `<option value="${esc(myFingerprint || "local")}">${esc(t("task.field.none"))}</option>`}</select>
-    <label class="task-label" for="subChat">${esc(t("task.subtask.sourceChat"))}</label>
-    <select id="subChat">${chatOptions}</select>
-    ${currentSrc ? `<p class="task-pick-hint">${esc(t("task.subtask.sourceCurrent"))}：${esc(currentSrc.preview || currentSrc.messageId)}</p>` : ""}`;
+    <label class="task-label">${esc(t("task.subtask.sourceChat"))}</label>
+    <button type="button" class="task-pick-trigger" id="subSourcesBtn">${esc(srcLabel)}</button>`;
 }
 
 /** Read the shared subtask form into fields; source refs rebuilt from chat pick. */
@@ -1373,19 +1453,12 @@ function readSubtaskForm(
   if (!title) return null;
   const body = root.querySelector<HTMLTextAreaElement>("#subBody")!.value;
   const assignee = root.querySelector<HTMLSelectElement>("#subAssignee")!.value;
-  const chatId = root.querySelector<HTMLSelectElement>("#subChat")!.value;
-  const conv = conversations.find((c) => c.id === chatId);
-  const sourceRefs: SourceRef[] = conv
-    ? [
-        {
-          messageId: conv.id,
-          sender: conv.kind,
-          ts: Math.floor(Date.now() / 1000),
-          preview: conv.name || conv.last_body.slice(0, 60),
-        },
-      ]
-    : [];
-  return { title, body, assignee: assignee || myFingerprint || "local", sourceRefs };
+  return {
+    title,
+    body,
+    assignee: assignee || myFingerprint || "local",
+    sourceRefs: subFormSources,
+  };
 }
 
 async function addSubtask(): Promise<void> {
@@ -1393,7 +1466,8 @@ async function addSubtask(): Promise<void> {
   const taskId = selectedId;
   const [conversations] = await Promise.all([loadConversations()]);
   const members = membersCache.get(taskId) ?? [];
-  openDialog({
+  subFormSources = [];
+  const dialog = openDialog({
     title: t("task.subtask.add"),
     confirmLabel: t("task.action.create"),
     bodyHtml: subtaskFormHtml(members, conversations),
@@ -1409,6 +1483,22 @@ async function addSubtask(): Promise<void> {
       await loadSubtasks(taskId);
     },
   });
+  wireSubSources(dialog);
+}
+
+/** Bind the source-message button inside a subtask dialog. */
+function wireSubSources(dialog: HTMLElement): void {
+  dialog.querySelector<HTMLElement>("#subSourcesBtn")?.addEventListener("click", () => {
+    pickSourceMessages(subFormSources).then((picked) => {
+      subFormSources = picked;
+      const btn = dialog.querySelector<HTMLElement>("#subSourcesBtn");
+      if (btn) {
+        btn.textContent = picked.length
+          ? picked.map((r) => r.preview.slice(0, 12)).join("、")
+          : t("task.field.none");
+      }
+    });
+  });
 }
 
 async function openSubtaskEdit(sub: Subtask): Promise<void> {
@@ -1416,26 +1506,25 @@ async function openSubtaskEdit(sub: Subtask): Promise<void> {
   const taskId = selectedId;
   const conversations = await loadConversations();
   const members = membersCache.get(taskId) ?? [];
-  openDialog({
+  subFormSources = [...sub.sourceRefs];
+  const dialog = openDialog({
     title: t("task.subtask.edit"),
     confirmLabel: t("task.action.save"),
     bodyHtml: subtaskFormHtml(members, conversations, sub),
     onConfirm: async (root) => {
       const fields = readSubtaskForm(root, conversations);
       if (!fields) return;
-      // Keep the existing snapshot if no new chat was picked.
-      const sourceRefs = fields.sourceRefs.length ? fields.sourceRefs : sub.sourceRefs;
       await invoke("v1_tasks_subtask_update", {
         id: sub.id,
         taskId,
         ...fields,
-        sourceRefs,
         actor: myFingerprint || "local",
       });
       root.closest(".task-modal")?.remove();
       await loadSubtasks(taskId);
     },
   });
+  wireSubSources(dialog);
 }
 
 async function loadComments(taskId: string): Promise<void> {
@@ -1880,7 +1969,7 @@ async function openCreate(): Promise<void> {
   void chatOptions;
 
   let readDue: () => number | null = () => null;
-  let chosenChats: Array<{ id: string; kind: string; name: string; last_body: string }> = [];
+  let chosenSources: SourceRef[] = [];
   let chosenChatLabel = t("task.field.none");
   const dialog = openDialog({
     title: t("task.new"),
@@ -1918,14 +2007,7 @@ async function openCreate(): Promise<void> {
           (_, i) => root.querySelector<HTMLInputElement>(`input[data-pick="create-${i}"]`)?.checked,
         )
         .map((c) => ({ fingerprint: c.fingerprint, role: "executor" }));
-      // Each chosen conversation becomes a SourceRef (message_id = conversation id).
-      const now = Math.floor(Date.now() / 1000);
-      const sourceRefs = chosenChats.map((c) => ({
-        messageId: c.id,
-        sender: "conversation",
-        ts: now,
-        preview: c.name || "",
-      }));
+      const sourceRefs = chosenSources;
       const created = await invoke<{ id: string }>("v1_tasks_create", {
         input: {
           title,
@@ -1953,10 +2035,10 @@ async function openCreate(): Promise<void> {
 
   readDue = wireDueField(dialog, null);
   dialog.querySelector<HTMLElement>("#newChatBtn")?.addEventListener("click", () => {
-    pickConversations(chosenChats).then((picked) => {
-      chosenChats = picked;
+    pickSourceMessages(chosenSources).then((picked) => {
+      chosenSources = picked;
       chosenChatLabel = picked.length
-        ? picked.map((c) => c.name || c.id.slice(0, 8)).join("、")
+        ? picked.map((r) => r.preview.slice(0, 12)).join("、")
         : t("task.field.none");
       const btn = dialog.querySelector<HTMLElement>("#newChatBtn");
       if (btn) btn.textContent = chosenChatLabel;
@@ -1971,6 +2053,10 @@ async function openEdit(): Promise<void> {
   if (!task) return;
   const taskId = selectedId;
   let readDue: () => number | null = () => null;
+  let editSources: SourceRef[] = [...task.sourceRefs];
+  let editSourcesLabel = editSources.length
+    ? editSources.map((r) => r.preview.slice(0, 12)).join("、")
+    : t("task.field.none");
   const dialog = openDialog({
     title: t("task.action.edit"),
     confirmLabel: t("task.action.save"),
@@ -1978,7 +2064,9 @@ async function openEdit(): Promise<void> {
       <input id="editTitle" type="text" value="${esc(task.title)}" autofocus />
       <label class="task-label" for="editBody">${esc(t("task.field.body"))}</label>
       <textarea id="editBody" rows="4">${esc(task.body)}</textarea>
-      ${dueFieldHtml(task.dueAt)}`,
+      ${dueFieldHtml(task.dueAt)}
+      <label class="task-label">${esc(t("task.field.sourceChat"))}</label>
+      <button type="button" class="task-pick-trigger" id="editSourcesBtn">${esc(editSourcesLabel)}</button>`,
     onConfirm: async (root) => {
       const title = root.querySelector<HTMLInputElement>("#editTitle")!.value.trim();
       if (!title) return;
@@ -1993,6 +2081,7 @@ async function openEdit(): Promise<void> {
           dueAt,
           clearDueAt: dueAt == null,
           reason: "edit",
+          sourceRefs: editSources,
         },
       });
       root.closest(".task-modal")?.remove();
@@ -2000,6 +2089,16 @@ async function openEdit(): Promise<void> {
     },
   });
   readDue = wireDueField(dialog, task.dueAt);
+  dialog.querySelector<HTMLElement>("#editSourcesBtn")?.addEventListener("click", () => {
+    pickSourceMessages(editSources).then((picked) => {
+      editSources = picked;
+      editSourcesLabel = picked.length
+        ? picked.map((r) => r.preview.slice(0, 12)).join("、")
+        : t("task.field.none");
+      const btn = dialog.querySelector<HTMLElement>("#editSourcesBtn");
+      if (btn) btn.textContent = editSourcesLabel;
+    });
+  });
 }
 
 /** Load conversations for the "source chat" picker (id/kind/name/last_body). */
@@ -2007,9 +2106,34 @@ async function loadConversations(): Promise<
   Array<{ id: string; kind: string; name: string; last_body: string }>
 > {
   if (!isTauri()) return conversationsCache;
-  conversationsCache = await invoke<
-    Array<{ id: string; kind: string; name: string; last_body: string }>
-  >("v1_list_conversations").catch(() => []);
+  // Conversation rows carry no name: resolve direct peers via contacts and
+  // groups via the group list (same approach as the forward flow).
+  const [rows, contacts, groups] = await Promise.all([
+    invoke<Array<{ id: string; kind: string; last_body: string }>>("v1_list_conversations").catch(
+      () => [] as Array<{ id: string; kind: string; last_body: string }>,
+    ),
+    invoke<Array<{ fingerprint: string; display_name: string; remark: string | null }>>(
+      "v1_list_contacts",
+    ).catch(
+      () => [] as Array<{ fingerprint: string; display_name: string; remark: string | null }>,
+    ),
+    invoke<Array<{ id: string; name: string }>>("v1_list_groups").catch(
+      () => [] as Array<{ id: string; name: string }>,
+    ),
+  ]);
+  const directNames = new Map(contacts.map((c) => [c.fingerprint, c.remark || c.display_name]));
+  const groupNames = new Map(groups.map((g) => [g.id, g.name]));
+  conversationsCache = rows
+    .filter((c) => c.kind === "direct" || c.kind === "group")
+    .map((c) => ({
+      id: c.id,
+      kind: c.kind,
+      last_body: c.last_body,
+      name:
+        (c.kind === "group" ? groupNames.get(c.id) : directNames.get(c.id)) ||
+        c.last_body ||
+        c.id.slice(0, 8),
+    }));
   return conversationsCache;
 }
 
@@ -2039,78 +2163,135 @@ function conversationOptions(
 
 /** Conversation picker (转发-style): pick any conversation, not only recent. */
 /** Source-conversation picker (转发-style): grouped + multi-select. */
-function pickConversations(
-  current: Array<{ id: string; kind: string; name: string; last_body?: string }>,
-): Promise<Array<{ id: string; kind: string; name: string; last_body: string }>> {
-  const conversations = loadConversationsCache();
-  const list = conversations.filter((c) => c.kind !== "self");
-  const selected = new Set(current.map((c) => c.id));
-  const group = (kind: string, title: string) => {
+/** Read recent messages of one conversation for source selection. */
+async function fetchConvMessages(conv: {
+  id: string;
+  kind: string;
+}): Promise<Array<{ id: string; body: string; sender: string; ts: number }>> {
+  if (!isTauri()) return [];
+  try {
+    if (conv.kind === "group") {
+      const rows = await invoke<
+        Array<{ id: string; body: string; sender_fingerprint?: string; created_at: number }>
+      >("v1_list_group", { groupId: conv.id, limit: 40, before: null });
+      return rows.map((m) => ({
+        id: m.id,
+        body: m.body,
+        sender: m.sender_fingerprint || "",
+        ts: m.created_at,
+      }));
+    }
+    const rows = await invoke<
+      Array<{ id: string; body: string; direction: string; created_at: number }>
+    >("v1_list_messages", { peer: conv.id, limit: 40, offset: 0 });
+    return rows.map((m) => ({
+      id: m.id,
+      body: m.body,
+      sender: m.direction === "in" ? conv.id : myFingerprint,
+      ts: m.created_at,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+/** Two-step source picker: pick a friend/group, then tick concrete messages. */
+function pickSourceMessages(current: SourceRef[]): Promise<SourceRef[]> {
+  const list = loadConversationsCache().filter((c) => c.kind !== "self");
+  const picked = new Map<string, SourceRef>();
+  current.filter((r) => r.kind).forEach((r) => picked.set(r.messageId, r));
+
+  const overlay = document.createElement("div");
+  overlay.className = "task-modal on";
+  const convRows = (kind: string, title: string) => {
     const rows = list
       .filter((c) => c.kind === kind)
-      .map((c) => {
-        const label = c.name || c.last_body.trim().slice(0, 30) || c.id.slice(0, 8);
-        return `<label class="task-conv-row ${selected.has(c.id) ? "on" : ""}" data-conv="${esc(c.id)}">
-          <input type="checkbox" ${selected.has(c.id) ? "checked" : ""} />
-          <span>${esc(label)}</span>
-        </label>`;
-      })
+      .map(
+        (
+          c,
+        ) => `<button class="task-conv-row" data-pick-conv="${esc(c.id)}" data-kind="${esc(c.kind)}">
+        <span class="task-pill tiny">${esc(kind === "group" ? t("task.chat.group") : t("task.chat.direct"))}</span>
+        <span>${esc(c.name || c.id.slice(0, 8))}</span><span class="task-chevron">›</span>
+      </button>`,
+      )
       .join("");
     return rows
       ? `<div class="task-conv-group"><div class="task-conv-group-title">${esc(title)}</div>${rows}</div>`
       : "";
   };
-  const overlay = document.createElement("div");
-  overlay.className = "task-modal on";
+  const paintList = () => {
+    const box = overlay.querySelector<HTMLElement>("#sourceConvList")!;
+    box.innerHTML =
+      convRows("direct", t("task.chat.direct")) +
+      convRows("group", t("task.chat.group")) +
+      (list.length ? "" : `<div class="task-muted">${esc(t("task.conversation.none"))}</div>`);
+    box.querySelectorAll<HTMLElement>("[data-pick-conv]").forEach((el) => {
+      el.addEventListener("click", () => void openMessages(el.dataset.pickConv!, el.dataset.kind!));
+    });
+  };
+  const openMessages = async (id: string, kind: string) => {
+    const conv = list.find((c) => c.id === id);
+    const label = conv?.name || id.slice(0, 8);
+    const msgs = await fetchConvMessages({ id, kind });
+    const box = overlay.querySelector<HTMLElement>("#sourceConvList")!;
+    box.innerHTML = `<div class="task-source-step">
+      <button class="task-btn tiny ghost" data-back-conv>‹ ${esc(t("task.source.back"))}</button>
+      <strong>${esc(label)}</strong>
+      <div class="task-msg-list">
+        ${
+          msgs
+            .map((m) => {
+              const ref = picked.get(m.id);
+              return `<label class="task-msg-row ${ref ? "on" : ""}">
+              <input type="checkbox" data-msg="${esc(m.id)}" ${ref ? "checked" : ""} />
+              <span class="task-msg-body">${esc(m.body.trim().slice(0, 60) || t("task.source.noContent"))}</span>
+            </label>`;
+            })
+            .join("") || `<div class="task-muted">${esc(t("task.source.noMessages"))}</div>`
+        }
+      </div>
+    </div>`;
+    box.querySelector<HTMLElement>("[data-back-conv]")?.addEventListener("click", paintList);
+    box.querySelectorAll<HTMLInputElement>("[data-msg]").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const msg = msgs.find((m) => m.id === cb.dataset.msg)!;
+        const row = cb.closest<HTMLElement>(".task-msg-row")!;
+        row.classList.toggle("on", cb.checked);
+        if (cb.checked) {
+          picked.set(msg.id, {
+            messageId: msg.id,
+            sender: msg.sender || id,
+            ts: msg.ts,
+            preview: msg.body.trim().slice(0, 120),
+            kind,
+            conversationId: id,
+          });
+        } else {
+          picked.delete(msg.id);
+        }
+      });
+    });
+  };
   overlay.innerHTML = `<div class="task-dialog">
     <h3>${esc(t("task.field.sourceChat"))}</h3>
-    <input id="convSearch" type="text" placeholder="${esc(t("task.search.placeholder"))}" />
-    <div class="task-conv-list">
-      ${group("direct", t("task.chat.direct"))}
-      ${group("group", t("task.chat.group"))}
-      ${list.length ? "" : `<div class="task-muted">${esc(t("task.conversation.none"))}</div>`}
-    </div>
+    <div id="sourceConvList" class="task-conv-list"></div>
     <div class="task-dialog-actions">
       <button class="task-btn" data-conv-close>${esc(t("task.action.cancel"))}</button>
       <button class="task-btn primary" data-conv-ok>${esc(t("task.action.confirm"))}</button>
     </div>
   </div>`;
   app.appendChild(overlay);
+  paintList();
   overlay.addEventListener("click", (e) => {
     if (e.target === overlay) overlay.remove();
   });
-  const search = overlay.querySelector<HTMLInputElement>("#convSearch")!;
-  search.addEventListener("input", () => {
-    const q = search.value.trim().toLowerCase();
-    overlay.querySelectorAll<HTMLElement>("[data-conv]").forEach((el) => {
-      el.style.display = el.textContent?.toLowerCase().includes(q) ? "" : "none";
-    });
-  });
   return new Promise((resolve) => {
-    const close = (value: Array<{ id: string; kind: string; name: string; last_body: string }>) => {
+    const close = () => {
       overlay.remove();
-      resolve(value);
+      resolve([...picked.values()]);
     };
-    overlay
-      .querySelector<HTMLElement>("[data-conv-close]")
-      ?.addEventListener("click", () =>
-        close(current.map((c) => ({ ...c, last_body: c.last_body ?? "" }))),
-      );
-    overlay.querySelector<HTMLElement>("[data-conv-ok]")?.addEventListener("click", () => {
-      const picked = list
-        .filter((c) => selected.has(c.id))
-        .map((c) => ({ id: c.id, kind: c.kind, name: c.name, last_body: c.last_body }));
-      close(picked);
-    });
-    overlay.querySelectorAll<HTMLElement>("[data-conv]").forEach((el) => {
-      const cb = el.querySelector<HTMLInputElement>("input")!;
-      cb.addEventListener("change", () => {
-        const id = el.dataset.conv!;
-        if (cb.checked) selected.add(id);
-        else selected.delete(id);
-        el.classList.toggle("on", cb.checked);
-      });
-    });
+    overlay.querySelector<HTMLElement>("[data-conv-close]")?.addEventListener("click", close);
+    overlay.querySelector<HTMLElement>("[data-conv-ok]")?.addEventListener("click", close);
   });
 }
 

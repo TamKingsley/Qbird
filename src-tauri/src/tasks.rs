@@ -53,6 +53,7 @@ pub struct UpdateTaskInput {
     pub clear_due_at: Option<bool>,
     pub remind_at: Option<i64>,
     pub clear_remind_at: Option<bool>,
+    pub source_refs: Option<Vec<crate::task_store::SourceRef>>,
     pub reason: Option<String>,
 }
 
@@ -153,6 +154,10 @@ pub fn v1_tasks_update(
     if let Some(v) = &patch.body { fields.insert("body".into(), serde_json::json!(v)); }
     if let Some(v) = &patch.group { fields.insert("group".into(), serde_json::json!(v)); }
     if let Some(v) = &patch.status { fields.insert("status".into(), serde_json::json!(v)); }
+    // Source refs are stored separately from the normal patch fields.
+    if let Some(refs) = input.source_refs.as_ref() {
+        s.set_source_refs(&id, refs)?;
+    }
     let task = s.update(&id, &patch, &actor)?;
     let mut payload = serde_json::Value::Object(fields);
     if let Some(obj) = payload.as_object_mut() {

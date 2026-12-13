@@ -628,6 +628,20 @@ impl TaskStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
+    /// Replace a task's source references (used when editing a task).
+    pub fn set_source_refs(&mut self, id: &str, refs: &[SourceRef]) -> Result<(), String> {
+        let json = serde_json::to_string(refs).map_err(|e| e.to_string())?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE tasks SET source_refs=?2, updated_at=?3 WHERE id=?1",
+                params![id, json, now_secs()],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 { return Err("任务不存在".into()); }
+        Ok(())
+    }
+
     pub fn update(&mut self, id: &str, patch: &TaskPatch, actor: &str) -> Result<Task, String> {
         let current = self.get(id)?.ok_or_else(|| "任务不存在".to_owned())?;
         let lamport = self.next_lamport()?;

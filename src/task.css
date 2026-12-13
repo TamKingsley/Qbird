@@ -1433,3 +1433,93 @@ body {
 .task-pill-btn:hover {
   border-color: var(--accent);
 }
+
+/* Round 13: checkbox must not inherit dialog input width:100% */
+.task-dialog input[type="checkbox"],
+.task-modal input[type="checkbox"],
+.task-pick-row input[type="checkbox"],
+.task-conv-row input[type="checkbox"],
+.task-manage-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+/* Round 13: source message picker + detail */
+.task-source-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.task-msg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.task-msg-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.task-msg-row.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.task-msg-body {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-source-detail,
+.task-subtask-detail {
+  padding: 4px 0;
+}
+.task-source-line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.task-source-body,
+.task-subtask-detail-body {
+  padding: 12px;
+  background: var(--surface-warm);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.task-sub-detail-sources {
+  margin-top: 14px;
+}
+.task-subtask-title.task-subtask-view {
+  border: none;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  padding: 0;
+  font-size: inherit;
+  text-align: left;
+}
+.task-subtask-title.task-subtask-view:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
