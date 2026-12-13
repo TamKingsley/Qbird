@@ -121,6 +121,7 @@ pub fn v1_tasks_create(
     }
     drop(s);
     crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
     Ok(task)
 }
 
@@ -170,6 +171,7 @@ pub fn v1_tasks_update(
     crate::task_sync_net::broadcast_event(&event, &s);
     drop(s);
     crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
     Ok(task)
 }
 
@@ -197,6 +199,7 @@ pub fn v1_tasks_delete(
     let result = s.delete(&id);
     drop(s);
     crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
     result
 }
 
@@ -250,6 +253,7 @@ pub fn v1_tasks_add_member(
     }
     drop(s);
     crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
     Ok(())
 }
 
@@ -280,6 +284,7 @@ pub fn v1_tasks_remove_member(
     }
     drop(s);
     crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
     Ok(())
 }
 
@@ -307,6 +312,9 @@ pub fn v1_tasks_receive_event(
         verify_signature: |_actor: &str, sig: &str| !sig.is_empty(),
     };
     let result = task_sync::receive(&mut *s, &event, &validator)?;
+    drop(s);
+    // A remote change just landed; refresh any open task center.
+    crate::task_sync_net::notify_changed();
     Ok(format!("{result:?}"))
 }
 
@@ -389,6 +397,7 @@ pub fn v1_tasks_comment_add(
     }
     drop(s);
     crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
     Ok(comment)
 }
 
@@ -448,6 +457,7 @@ pub fn v1_tasks_subtask_add(
     }
     drop(s);
     crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
     Ok(sub)
 }
 
@@ -474,6 +484,7 @@ pub fn v1_tasks_subtask_update(
     }
     drop(s);
     crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
     Ok(sub)
 }
 
@@ -496,6 +507,7 @@ pub fn v1_tasks_set_approver(
     }
     drop(s);
     crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
     Ok(task)
 }
 
@@ -528,6 +540,7 @@ pub fn v1_tasks_subtask_toggle(
     }
     drop(s);
     crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
     Ok(sub)
 }
 
@@ -559,6 +572,7 @@ pub fn v1_tasks_link_add(
     }
     drop(s);
     crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
     Ok(link)
 }
 
@@ -680,5 +694,6 @@ pub fn v1_tasks_transfer(
     }
     drop(s);
     crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
     Ok(())
 }

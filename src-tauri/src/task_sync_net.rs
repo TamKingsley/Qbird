@@ -25,6 +25,14 @@ pub fn store_handle() -> Option<Arc<Mutex<TaskStore>>> {
     TASK_STORE.get().cloned()
 }
 
+/// Notify every window that task data changed, so open task centers can
+/// refresh immediately (local edits and remote P2P events alike).
+pub fn notify_changed() {
+    if let Some(app) = APP.get() {
+        let _ = app.emit("qbird://tasks-changed", ());
+    }
+}
+
 /// Background retry: periodically re-send queued events so an event that was
 /// created while a peer was offline is delivered once they reconnect.
 pub fn spawn_flusher() {
@@ -132,6 +140,9 @@ pub fn handle_incoming(event_json: &str, from_peer: &str) -> bool {
     };
     if applied {
         raise_notice(&event);
+        // Refresh any open task center so peer edits (subtasks, comments…)
+        // appear without waiting for a manual reload.
+        notify_changed();
     }
     true // Ack even duplicates/stale events so the sender can drop them.
 }
