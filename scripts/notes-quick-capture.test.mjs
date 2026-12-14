@@ -84,7 +84,7 @@ test("font stacks fall back to the Qbird theme font", () => {
 });
 
 test("reminder presets stay in the future and round to the hour", () => {
-  const now = new Date(2026, 0, 2, 10, 30).getTime() / 1000;
+  const now = new Date(2026, 0, 2, 7, 30).getTime() / 1000;
   assert.equal(reminderPresetEpoch("", now), null);
   const today = reminderPresetEpoch("today", now);
   const tomorrow = reminderPresetEpoch("tomorrow", now);
