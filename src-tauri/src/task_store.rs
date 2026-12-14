@@ -198,6 +198,17 @@ pub struct NewEvent {
     pub signature: Option<String>,
 }
 
+/// One day of task activity, aggregated from `task_events` by local calendar
+/// day. Drives the heatmap in the task-center board.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityDay {
+    /// Local calendar day, `YYYY-MM-DD`.
+    pub day: String,
+    /// Number of events (create, update, comment, subtask, ...) on that day.
+    pub count: i64,
+}
+
 /// A task comment. `scope` is either `"task"` (visible to all members) or
 /// `"subtask:<id>"` (visible only to the initiator, managers and that subtask's
 /// assignee). Replies inherit the parent's scope.
@@ -985,6 +996,30 @@ impl TaskStore {
                     after: row.get(8)?,
                     signature: row.get(9)?,
                     created_at: row.get(10)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Aggregate all task events by local calendar day for the activity
+    /// heatmap. Every op counts (including `comment_add`), matching the
+    /// product definition of an "active" day.
+    pub fn activity_by_day(&self, days: i64) -> Result<Vec<ActivityDay>, String> {
+        let since = now_secs() - days.saturating_mul(86_400);
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT date(created_at, 'unixepoch', 'localtime') AS day, COUNT(*) AS cnt \
+                 FROM task_events WHERE created_at >= ?1 \
+                 GROUP BY day ORDER BY day ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![since], |row| {
+                Ok(ActivityDay {
+                    day: row.get(0)?,
+                    count: row.get(1)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -2087,6 +2122,63 @@ mod tests {
         assert_eq!(events[0].op, "advance");
         assert_eq!(events[0].reason, "评审通过");
         assert_eq!(events[1].signature, "signed-by-initiator");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn activity_by_day_groups_local_days_and_counts_comments() {
+        let dir = temp_dir("activity-days");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store
+            .create(&NewTask {
+                title: "活跃度".into(),
+                owner_fingerprint: "fp-a".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        // create already wrote one event at "now". Insert three more with
+        // explicit timestamps: two today (one is a comment) and one yesterday.
+        let now = now_secs();
+        let insert = |op: &str, created_at: i64, seq: i64| {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO task_events \
+                     (id, task_id, lamport, actor_fingerprint, op, payload, reason, \
+                      before_value, after_value, signature, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, '{}', '', '', '', '', ?6)",
+                    params![
+                        format!("evt-test-{seq}"),
+                        task.id,
+                        seq,
+                        "fp-a",
+                        op,
+                        created_at
+                    ],
+                )
+                .unwrap();
+        };
+        // Note: create() itself does not append a task_events row, so the
+        // three explicit inserts below are the complete event set.
+        insert("advance", now, 100);
+        insert("comment_add", now - 60, 101);
+        insert("update", now - 86_400, 102);
+
+        let activity = store.activity_by_day(7).unwrap();
+        // Two events land on "today" (including the comment), one on the
+        // previous day. Comment ops must count like any other event.
+        let total: i64 = activity.iter().map(|d| d.count).sum();
+        assert_eq!(total, 3);
+        assert_eq!(activity.len(), 2);
+        assert!(activity.windows(2).all(|w| w[0].day < w[1].day));
+        assert!(activity.iter().any(|d| d.count == 2));
+        assert!(activity.iter().any(|d| d.count == 1));
+
+        // A 0-day window starts at the current second, so it still includes
+        // the event stamped at `now` but excludes older ones.
+        let today_only = store.activity_by_day(0).unwrap();
+        let today_total: i64 = today_only.iter().map(|d| d.count).sum();
+        assert!(today_total >= 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

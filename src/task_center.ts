@@ -109,6 +109,17 @@ let viewMode: "tasks" | "board" = "tasks";
 let boardMemberFilter = "";
 let taskSearch = "";
 let taskSort: "updated" | "due" | "title" = "updated";
+// Board view tabs (four views) and their local UI state.
+type BoardTab = "table" | "board" | "calendar" | "heat";
+let boardTab: BoardTab = "board";
+const today = new Date();
+let calYear = today.getFullYear();
+let calMonth = today.getMonth();
+type ActivityDay = { day: string; count: number };
+let activityDays: ActivityDay[] | null = null;
+let activityError = false;
+// Full year, matching GitHub's contribution graph (~53 columns).
+const HEAT_DAYS = 365;
 let membersExpanded = false;
 let subFormSources: SourceRef[] = [];
 let conversationsCache: Array<{ id: string; kind: string; name: string; last_body: string }> = [];
@@ -539,7 +550,7 @@ function render(): void {
         </div>
       </header>
       <div class="task-body">
-        ${viewMode === "board" ? renderTaskBoard() : detail ? renderDetail(detail) : renderBoard()}
+        ${detail ? renderDetail(detail) : viewMode === "board" ? renderTaskBoard() : renderBoard()}
       </div>
       <div class="task-modal" id="confirmModal" aria-hidden="true">
         <div class="task-dialog">
@@ -603,37 +614,47 @@ function filteredTasks(): Task[] {
 }
 
 /** Repaint only the task area (keeps the search input focused while typing). */
-/** Repaint only the columns area so the search box keeps focus while typing. */
 function repaintBody(): void {
   const cols = document.querySelector<HTMLElement>("#task-columns");
   if (!cols) return;
-  const list = filteredTasks();
-  cols.innerHTML =
-    viewMode === "board"
-      ? `<div class="task-member-filters">
-          <button class="task-member-chip ${boardMemberFilter === "" ? "on" : ""}" data-member-filter="">${esc(t("task.board.all"))}</button>
-          ${boardPeople()
-            .map((fp) => {
-              const mine = tasks.filter(
-                (x) =>
-                  (membersCache.get(x.id) ?? []).some((m) => m.fingerprint === fp) ||
-                  x.ownerFingerprint === fp,
-              );
-              const d = mine.filter((x) => x.group === "done").length;
-              return `<button class="task-member-chip ${boardMemberFilter === fp ? "on" : ""}" data-member-filter="${esc(fp)}">${esc(nameOfFingerprint(fp))} <span class="task-member-chip-count">${d}/${mine.length}</span></button>`;
-            })
-            .join("")}
-        </div>${columnsHtml(list, true)}`
-      : columnsHtml(list, false);
-  cols.querySelectorAll<HTMLElement>("[data-open]").forEach((el) => {
+  if (viewMode === "board") {
+    cols.innerHTML = boardBodyHtml();
+  } else {
+    cols.innerHTML = columnsHtml(filteredTasks(), false);
+  }
+  wireBoardBody();
+}
+
+/** Wire click/keyboard handlers inside the board/table/calendar body. */
+function wireBoardBody(): void {
+  const scope = document.getElementById("task-columns");
+  if (!scope) return;
+  scope.querySelectorAll<HTMLElement>("[data-open]").forEach((el) => {
     el.addEventListener("click", () => openTask(el.dataset.open!));
     el.addEventListener("keydown", (e) => {
       if ((e as KeyboardEvent).key === "Enter") openTask(el.dataset.open!);
     });
   });
-  cols.querySelectorAll<HTMLElement>("[data-member-filter]").forEach((el) => {
+  scope.querySelectorAll<HTMLElement>("[data-member-filter]").forEach((el) => {
     el.addEventListener("click", () => {
       boardMemberFilter = el.dataset.memberFilter ?? "";
+      repaintBody();
+    });
+  });
+  scope.querySelectorAll<HTMLElement>("[data-cal]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const act = el.dataset.cal;
+      if (act === "prev") {
+        calMonth--;
+        if (calMonth < 0) { calMonth = 11; calYear--; }
+      } else if (act === "next") {
+        calMonth++;
+        if (calMonth > 11) { calMonth = 0; calYear++; }
+      } else if (act === "today") {
+        const now = new Date();
+        calYear = now.getFullYear();
+        calMonth = now.getMonth();
+      }
       repaintBody();
     });
   });
@@ -665,14 +686,18 @@ function boardPeople(): string[] {
   return [...ids].filter(Boolean);
 }
 
-/** Full board: stats + per-member filter + status columns. */
+/** Full board: stats + four view tabs + the selected view body. */
 function renderTaskBoard(): string {
   if (tasks.length === 0) return `<div class="task-empty">${esc(t("task.empty"))}</div>`;
   const done = tasks.filter((x) => x.group === "done").length;
   const active = tasks.filter((x) => x.group === "in_progress" || x.group === "review").length;
   const overdue = tasks.filter((x) => overdueDays(x.dueAt) > 0 && !TERMINAL.has(x.group)).length;
-  const people = boardPeople();
-  const list = filteredTasks();
+  const tabs: Array<[BoardTab, string]> = [
+    ["table", "task.tab.table"],
+    ["board", "task.tab.board"],
+    ["calendar", "task.tab.calendar"],
+    ["heat", "task.tab.heat"],
+  ];
   return `<div class="task-board-view">
     <div class="task-board-stats">
       <div class="task-board-stat"><div class="task-board-stat-num">${tasks.length}</div><div class="task-board-stat-label">${esc(t("task.board.total"))}</div></div>
@@ -680,25 +705,177 @@ function renderTaskBoard(): string {
       <div class="task-board-stat"><div class="task-board-stat-num">${done}</div><div class="task-board-stat-label">${esc(t("task.board.done"))}</div></div>
       <div class="task-board-stat"><div class="task-board-stat-num">${overdue}</div><div class="task-board-stat-label">${esc(t("task.board.overdue"))}</div></div>
     </div>
+    <div class="task-view-tabs" role="tablist">
+      ${tabs
+        .map(
+          ([id, key]) =>
+            `<button class="task-view-tab ${boardTab === id ? "on" : ""}" role="tab" aria-selected="${boardTab === id}" data-board-tab="${id}">${esc(t(key))}</button>`,
+        )
+        .join("")}
+    </div>
     ${toolbarHtml()}
-    <div id="task-columns">
-      <div class="task-member-filters">
-        <button class="task-member-chip ${boardMemberFilter === "" ? "on" : ""}" data-member-filter="">${esc(t("task.board.all"))}</button>
-        ${people
-          .map((fp) => {
-            const mine = tasks.filter(
-              (x) =>
-                (membersCache.get(x.id) ?? []).some((m) => m.fingerprint === fp) ||
-                x.ownerFingerprint === fp,
-            );
-            const d = mine.filter((x) => x.group === "done").length;
-            return `<button class="task-member-chip ${boardMemberFilter === fp ? "on" : ""}" data-member-filter="${esc(fp)}">${esc(nameOfFingerprint(fp))} <span class="task-member-chip-count">${d}/${mine.length}</span></button>`;
-          })
-          .join("")}
-      </div>
-      ${columnsHtml(list, true)}
+    <div id="task-columns">${boardBodyHtml()}</div>
+  </div>`;
+}
+
+/** Body for the currently selected board tab. */
+function boardBodyHtml(): string {
+  const list = filteredTasks();
+  if (boardTab === "table") return memberFiltersHtml() + tableHtml(list);
+  if (boardTab === "calendar") return calendarHtml(list);
+  if (boardTab === "heat") return heatHtml();
+  return memberFiltersHtml() + columnsHtml(list, true);
+}
+
+/** Shared per-member filter chips. */
+function memberFiltersHtml(): string {
+  const people = boardPeople();
+  return `<div class="task-member-filters">
+    <button class="task-member-chip ${boardMemberFilter === "" ? "on" : ""}" data-member-filter="">${esc(t("task.board.all"))}</button>
+    ${people
+      .map((fp) => {
+        const mine = tasks.filter(
+          (x) =>
+            (membersCache.get(x.id) ?? []).some((m) => m.fingerprint === fp) ||
+            x.ownerFingerprint === fp,
+        );
+        const d = mine.filter((x) => x.group === "done").length;
+        return `<button class="task-member-chip ${boardMemberFilter === fp ? "on" : ""}" data-member-filter="${esc(fp)}">${esc(nameOfFingerprint(fp))} <span class="task-member-chip-count">${d}/${mine.length}</span></button>`;
+      })
+      .join("")}
+  </div>`;
+}
+
+/** Table view: one row per task, matching the reference screenshot. */
+function tableHtml(list: Task[]): string {
+  if (list.length === 0) return `<div class="task-empty">${esc(t("task.search.empty"))}</div>`;
+  const rows = list
+    .map((x) => {
+      const overdue = overdueDays(x.dueAt) > 0 && !TERMINAL.has(x.group);
+      const assignees = (membersCache.get(x.id) ?? [])
+        .filter((m) => m.role !== "initiator")
+        .map((m) => nameOfFingerprint(m.fingerprint));
+      const due = x.dueAt ? formatDueZh(x.dueAt) : "—";
+      return `<article class="task-table-row" data-open="${esc(x.id)}" tabindex="0">
+        <span class="task-table-cell task-table-title">${esc(x.title)}</span>
+        <span class="task-table-cell"><span class="task-status-pill" data-group="${esc(x.group)}">${esc(groupLabel(x.group))}</span></span>
+        <span class="task-table-cell ${overdue ? "task-due-overdue" : ""}">${esc(due)}${overdue ? ` ${esc(t("task.table.overdue"))}` : ""}</span>
+        <span class="task-table-cell">${esc(assignees.slice(0, 3).join("、") || "—")}</span>
+      </article>`;
+    })
+    .join("");
+  return `<div class="task-table">
+    <div class="task-table-head">
+      <span class="task-table-cell">${esc(t("task.table.task"))}</span>
+      <span class="task-table-cell">${esc(t("task.table.status"))}</span>
+      <span class="task-table-cell">${esc(t("task.table.due"))}</span>
+      <span class="task-table-cell">${esc(t("task.table.assignee"))}</span>
+    </div>
+    ${rows}
+  </div>`;
+}
+
+/** Calendar view: month grid with tasks placed on their due date. */
+function calendarHtml(list: Task[]): string {
+  const year = calYear;
+  const month = calMonth;
+  const first = new Date(year, month, 1);
+  // Monday-first weekday index.
+  const lead = (first.getDay() + 6) % 7;
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const now = new Date();
+  const isThisMonth = now.getFullYear() === year && now.getMonth() === month;
+  const byDay = new Map<number, Task[]>();
+  for (const x of list) {
+    if (!x.dueAt) continue;
+    const d = new Date(x.dueAt * 1000);
+    if (d.getFullYear() !== year || d.getMonth() !== month) continue;
+    const arr = byDay.get(d.getDate()) ?? [];
+    arr.push(x);
+    byDay.set(d.getDate(), arr);
+  }
+  const cells: string[] = [];
+  for (let i = 0; i < lead; i++) cells.push(`<div class="task-cal-cell empty"></div>`);
+  for (let day = 1; day <= daysInMonth; day++) {
+    const items = byDay.get(day) ?? [];
+    const todayCell = isThisMonth && now.getDate() === day;
+    const chips = items
+      .slice(0, 3)
+      .map(
+        (x) =>
+          `<button class="task-cal-chip" data-open="${esc(x.id)}" title="${esc(x.title)}">${esc(x.title)}</button>`,
+      )
+      .join("");
+    const more = items.length > 3 ? `<span class="task-cal-more">+${items.length - 3}</span>` : "";
+    cells.push(`<div class="task-cal-cell ${todayCell ? "today" : ""}">
+      <div class="task-cal-day">${day}</div>
+      ${chips}${more}
+    </div>`);
+  }
+  const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
+  return `<div class="task-calendar">
+    <div class="task-cal-head">
+      <button class="task-btn tiny" data-cal="prev" title="${esc(t("task.cal.prev"))}">‹</button>
+      <span class="task-cal-title">${year} 年 ${month + 1} 月</span>
+      <button class="task-btn tiny" data-cal="next" title="${esc(t("task.cal.next"))}">›</button>
+      <button class="task-btn tiny" data-cal="today">${esc(t("task.cal.today"))}</button>
+      <span class="task-cal-hint">${esc(t("task.cal.hint"))}</span>
+    </div>
+    <div class="task-cal-grid">
+      ${weekdays.map((w) => `<div class="task-cal-weekday">${w}</div>`).join("")}
+      ${cells.join("")}
     </div>
   </div>`;
+}
+
+/** Heatmap view: daily activity from the event log. */
+function heatHtml(): string {
+  if (activityError) return `<div class="task-empty">${esc(t("task.heat.error"))}</div>`;
+  if (!activityDays) return `<div class="task-empty">${esc(t("task.heat.hint"))}</div>`;
+  if (activityDays.length === 0) return `<div class="task-empty">${esc(t("task.heat.empty"))}</div>`;
+  const counts = activityDays.map((d) => d.count);
+  const max = Math.max(1, ...counts);
+  const byDay = new Map(activityDays.map((d) => [d.day, d.count]));
+  // Build a Monday-first grid ending today.
+  const end = new Date();
+  end.setHours(0, 0, 0, 0);
+  const start = new Date(end);
+  start.setDate(start.getDate() - (HEAT_DAYS - 1));
+  start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  const cells: string[] = [];
+  for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const count = byDay.get(iso) ?? 0;
+    const level = count === 0 ? 0 : Math.min(4, Math.ceil((count / max) * 4));
+    cells.push(
+      `<span class="task-heat-cell level-${level}" title="${esc(iso)} · ${esc(t("task.heat.count", { n: count }))}"></span>`,
+    );
+  }
+  return `<div class="task-heat">
+    <div class="task-heat-head">
+      <span class="task-heat-title">${esc(t("task.heat.title"))}</span>
+      <span class="task-heat-hint">${esc(t("task.heat.hint"))}</span>
+    </div>
+    <div class="task-heat-grid">${cells.join("")}</div>
+    <div class="task-heat-legend">
+      <span>${esc(t("task.heat.less"))}</span>
+      ${[0, 1, 2, 3, 4].map((l) => `<span class="task-heat-cell level-${l}"></span>`).join("")}
+      <span>${esc(t("task.heat.more"))}</span>
+    </div>
+  </div>`;
+}
+
+async function loadActivity(): Promise<void> {
+  if (!isTauri()) return;
+  activityError = false;
+  try {
+    activityDays = await invoke<ActivityDay[]>("v1_tasks_activity_by_day", { days: HEAT_DAYS });
+  } catch {
+    activityDays = null;
+    activityError = true;
+  }
+  const body = document.getElementById("task-columns");
+  if (body && boardTab === "heat") body.innerHTML = heatHtml();
 }
 
 /** Shared toolbar (方案 A): search capsule left, sort capsules right. */
@@ -1034,6 +1211,15 @@ function wire(): void {
     selectedId = null;
     render();
     void loadBoardData().then(() => render());
+  });
+  app.querySelectorAll<HTMLElement>("[data-board-tab]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const next = el.dataset.boardTab as BoardTab;
+      if (next === boardTab) return;
+      boardTab = next;
+      if (boardTab === "heat") void loadActivity();
+      render();
+    });
   });
   app.querySelectorAll<HTMLElement>("[data-member-filter]").forEach((el) => {
     el.addEventListener("click", () => {

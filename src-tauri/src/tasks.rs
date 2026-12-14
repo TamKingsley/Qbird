@@ -4,7 +4,7 @@
 //! `Store` or `notes.db`. A corrupt tasks.db disables only this feature.
 
 use crate::task_store::{
-    NewEvent, NewTask, Task, TaskEvent, TaskMember, TaskRole, TaskStore,
+    ActivityDay, NewEvent, NewTask, Task, TaskEvent, TaskMember, TaskRole, TaskStore,
 };
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
@@ -299,6 +299,15 @@ pub fn v1_tasks_events(
     id: String,
 ) -> Result<Vec<TaskEvent>, String> {
     store(&state)?.events(&id)
+}
+
+/// Daily activity counts from the task event log, for the board heatmap.
+#[tauri::command]
+pub fn v1_tasks_activity_by_day(
+    state: tauri::State<'_, TaskState>,
+    days: i64,
+) -> Result<Vec<ActivityDay>, String> {
+    store(&state)?.activity_by_day(days)
 }
 
 /// Receives a replicated task event from a peer. Validation (idempotency,
