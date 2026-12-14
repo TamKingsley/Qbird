@@ -428,6 +428,7 @@ pub fn run() {
             tasks::v1_tasks_add_member,
             tasks::v1_tasks_remove_member,
             tasks::v1_tasks_events,
+            tasks::v1_tasks_activity_by_day,
             tasks::v1_tasks_receive_event,
             tasks::v1_tasks_open_window,
             tasks::v1_tasks_comment_add,
