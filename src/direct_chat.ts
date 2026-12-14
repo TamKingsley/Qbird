@@ -119,6 +119,10 @@ export class DirectChat {
   private refreshBefore: Cursor | null = null;
   private previews = new Map<string, string>();
   private previewPending = new Set<string>();
+  /// Whether the viewport should keep hugging the newest message. Image
+  /// previews grow the history after paint, so a one-shot scrollTop write is
+  /// not enough to stay at the bottom.
+  private followBottom = true;
   private poll: number | null = null;
   private offers: FileOffer[] = [];
   private staged: Staged[] = [];
@@ -183,6 +187,19 @@ export class DirectChat {
         const on = this.forward.isSelected(id);
         row.classList.toggle("selected", on);
         row.querySelector(".select-circle")?.classList.toggle("on", on);
+      },
+      true,
+    );
+    // Scroll does not bubble, so listen in the capture phase. Programmatic
+    // bottom scrolls land here too and simply keep followBottom true; anchor
+    // restores (older history) and manual scrolling up turn it off.
+    this.root.addEventListener(
+      "scroll",
+      (event) => {
+        const history = event.target as HTMLElement | null;
+        if (history?.id !== "direct-history") return;
+        this.followBottom =
+          history.scrollHeight - history.clientHeight - history.scrollTop < 40;
       },
       true,
     );
@@ -1652,14 +1669,20 @@ export class DirectChat {
       .catch(() => this.previewPending.delete(message.id));
   }
 
-  private paintPreview(id: string): void {
+  private paintPreview(id: string, stick = true): void {
     const url = this.previews.get(id);
     const holder = this.root.querySelector<HTMLElement>(`[data-preview="${id}"]`);
     if (!url || !holder || holder.firstChild) return;
+    const history = this.root.querySelector<HTMLElement>("#direct-history");
     const image = document.createElement("img");
     image.src = url;
     image.alt = t("聊天图片");
     image.className = "message-image";
+    // The <img> has no intrinsic size until it loads. Re-stick when that
+    // happens, but only while the user has not scrolled away from the bottom.
+    image.addEventListener("load", () => {
+      if (this.followBottom && history?.isConnected) history.scrollTop = history.scrollHeight;
+    });
     image.addEventListener("click", (event) => {
       event.stopPropagation();
       const message = this.messages.find((item) => item.id === id);
@@ -1670,6 +1693,8 @@ export class DirectChat {
       showImage(url, t("聊天图片"));
     });
     holder.append(image);
+    // The repaint loop scrolls once after all previews are back in the DOM.
+    if (stick && this.followBottom && history) history.scrollTop = history.scrollHeight;
   }
 
   /// Pending file offers that the peer must wait on while per-file confirmation is on.
@@ -1781,6 +1806,8 @@ export class DirectChat {
     const older = this.root.querySelector<HTMLButtonElement>('button[data-action="direct-older"]');
     if (!history || !list || !older) return;
     const atBottom = history.scrollHeight - history.clientHeight - history.scrollTop < 40;
+    if (mode === "bottom") this.followBottom = true;
+    else if (mode === "auto") this.followBottom = atBottom;
     const top = history.getBoundingClientRect().top;
     const anchor = [...list.children].find((node) => node.getBoundingClientRect().bottom > top) as
       HTMLElement | undefined;
@@ -2042,6 +2069,10 @@ export class DirectChat {
       previous = message;
     }
     older.hidden = !this.hasOlder;
+    // Paint cached previews before measuring: appending an <img> changes the
+    // history height, and scrolling first left the newest message above the
+    // fold until the next poll (or forever when polling kept the old anchor).
+    for (const id of this.previews.keys()) this.paintPreview(id, false);
     if (mode === "bottom" || (mode === "auto" && atBottom))
       history.scrollTop = history.scrollHeight;
     else {
@@ -2052,7 +2083,6 @@ export class DirectChat {
         ? previousTop + restored.getBoundingClientRect().top - top - anchorOffset
         : previousTop + history.scrollHeight - previousHeight;
     }
-    for (const id of this.previews.keys()) this.paintPreview(id);
   }
 
   render(): void {

@@ -1033,7 +1033,12 @@ export class GroupChat {
       );
       if (preview) {
         this.thumbs.set(id, preview.data_url);
+        // A thumbnail grows the history after the initial scroll. If the reader
+        // was following the newest message, keep them pinned to the bottom.
+        const history = this.root.querySelector<HTMLElement>('#group-history');
+        const atBottom = !!history && history.scrollHeight - history.clientHeight - history.scrollTop < 40;
         this.paint("preserve");
+        if (atBottom && history) history.scrollTop = history.scrollHeight;
       }
     } catch {
       /* 预览失败时保留文件卡片 */
