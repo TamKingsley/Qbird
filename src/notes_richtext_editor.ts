@@ -98,6 +98,14 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
     closestElement(window.getSelection()?.anchorNode ?? null, (element) =>
       isFormatBlockElement(element, editor),
     );
+  const inlineCommand = (tag: string): string =>
+    tag === "strong"
+      ? "bold"
+      : tag === "em"
+        ? "italic"
+        : tag === "u"
+          ? "underline"
+          : "strikeThrough";
   const stateButtons: HTMLButtonElement[] = [];
   const refreshStates = (): void => {
     const node = window.getSelection()?.anchorNode ?? null;
@@ -106,10 +114,15 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
       const key = button.dataset.state ?? "";
       let active = false;
       if (key.startsWith("inline:")) {
-        active = !!closestElement(
-          node,
-          (element) => element.tagName.toLowerCase() === key.slice(7),
-        );
+        const tag = key.slice(7);
+        active = !!closestElement(node, (element) => element.tagName.toLowerCase() === tag);
+        if (!active && window.getSelection()?.isCollapsed) {
+          try {
+            active = document.queryCommandState(inlineCommand(tag));
+          } catch {
+            active = false;
+          }
+        }
       } else if (key.startsWith("block:")) {
         active = block?.tagName.toLowerCase() === key.slice(6);
       } else {
@@ -152,7 +165,16 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
       selection.addRange(range);
     } else {
       const range = selection.getRangeAt(0);
-      if (range.collapsed) return;
+      if (range.collapsed) {
+        // Word-like behaviour: no selection means "format the next keystrokes".
+        editor.focus();
+        restore();
+        document.execCommand(inlineCommand(tag));
+        remember();
+        refreshStates();
+        options.onChange(editor.innerHTML);
+        return;
+      }
       const element = document.createElement(tag);
       try {
         range.surroundContents(element);
@@ -161,15 +183,7 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
         selection.removeAllRanges();
         selection.addRange(next);
       } catch {
-        document.execCommand(
-          tag === "strong"
-            ? "bold"
-            : tag === "em"
-              ? "italic"
-              : tag === "u"
-                ? "underline"
-                : "strikeThrough",
-        );
+        document.execCommand(inlineCommand(tag));
       }
     }
     remember();

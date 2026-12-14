@@ -60,6 +60,7 @@ test("pinned sticky keeps conversation jump and theme-aware appearance controls"
   assert.doesNotMatch(notes, /notes-images-actions/);
   assert.match(notes, /notes-font-select/);
   assert.match(notes, /updateShellChrome/);
+  assert.match(notes, /notes-version/);
   assert.doesNotMatch(notes, /notes-backup-hint/);
   assert.match(notes, /v1_notes_write_json/);
   assert.match(notes, /v1_notes_read_json/);

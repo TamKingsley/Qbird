@@ -4,7 +4,9 @@
 export const RICH_SENTINEL = "<!--qbird-richtext-->";
 
 export function isFormatBlockTag(tagName: string): boolean {
-  return ["P", "H1", "H2", "H3", "H4", "BLOCKQUOTE", "DIV"].includes(tagName.toUpperCase());
+  return ["P", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "BLOCKQUOTE", "DIV"].includes(
+    tagName.toUpperCase(),
+  );
 }
 
 /** A format block is never the editable host itself, even though both are DIVs. */

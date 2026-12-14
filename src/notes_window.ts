@@ -20,6 +20,7 @@ import {
 } from "./notes_richtext_editor";
 import { showImage } from "./image_viewer";
 import { showConfirm } from "./notes_dialog";
+import pkg from "../package.json";
 import {
   NOTE_FONTS,
   REMIND_PRESETS,
@@ -1220,6 +1221,7 @@ function shell(): void {
         <div class="notes-footer-actions">
           <button type="button" data-action="notes-export">${t("导出备份")}</button>
           <button type="button" data-action="notes-import">${t("导入备份")}</button>
+          <span class="notes-version" title="${t("当前版本")}">${pkg.version}</span>
         </div>
       </div>
     </div>`;

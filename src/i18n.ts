@@ -419,6 +419,7 @@ const dict: Record<string, Entry> = {
   'pr.merge': { zh: '合并恢复', tw: '合併還原', en: 'Merge restore' },
   'pr.overwrite': { zh: '覆盖恢复', tw: '覆蓋還原', en: 'Overwrite restore' },
   'pr.backupHint': { zh: '当前备份仅含聊天数据，不包含任务、便签和提醒（它们存于独立数据库）。便签与提醒请在便签窗口底部用「导出备份 / 导入备份」单独处理，任务暂未提供单独导出。备份也不含身份私钥与附件文件；在新设备恢复会使用新身份，附件需另行拷贝。恢复不会改动本机存储配额。密码丢失后备份无法解密。', tw: '當前備份僅含聊天資料，不包含任務、便簽和提醒（它們存於獨立資料庫）。便簽與提醒請在便簽視窗底部用「匯出備份 / 匯入備份」單獨處理，任務暫未提供單獨匯出。備份也不含身份私鑰與附件檔案；在新裝置還原會使用新身份，附件需另行拷貝。還原不會改動本機儲存配額。密碼遺失後備份無法解密。', en: 'This backup contains chat data only. Tasks, notes and reminders live in separate databases. Use "Export / Import backup" at the bottom of the notes window for notes and reminders; tasks cannot be exported yet. Backups also exclude the identity private key and attachment files; restoring on a new device creates a new identity and attachments must be copied separately. Restore does not change the local quota. Without the password a backup cannot be decrypted.' },
+  '当前版本': { zh: '当前版本', tw: '目前版本', en: 'Current version' },
   '导出备份': { zh: '导出备份', tw: '匯出備份', en: 'Export backup' },
   '导入备份': { zh: '导入备份', tw: '匯入備份', en: 'Import backup' },
   'Qbird 便签备份': { zh: 'Qbird 便签备份', tw: 'Qbird 便簽備份', en: 'Qbird notes backup' },

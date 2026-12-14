@@ -1484,3 +1484,9 @@
   border-color: var(--accent);
   color: var(--accent);
 }
+
+.notes-version {
+  color: color-mix(in srgb, var(--text) 45%, transparent);
+  font-size: 10px;
+  white-space: nowrap;
+}
