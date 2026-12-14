@@ -92,7 +92,7 @@ const cursorOf = (message: DirectMessage): Cursor => ({
 const compare = (a: Cursor, b: Cursor): number =>
   a.logical - b.logical ||
   (a.sender < b.sender ? -1 : a.sender > b.sender ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-const POLL_INTERVAL = 1500;
+const POLL_INTERVAL = 700;
 
 export class DirectChat {
   peer = "";
@@ -733,6 +733,9 @@ export class DirectChat {
     this.status("#direct-error", "");
     try {
       if (staged.length) {
+        // Show an immediate, visible busy state before the blocking checksum
+        // work; otherwise a small file looks frozen for several seconds.
+        this.status("#direct-file-status", t("正在计算校验值…"), true);
         const images = staged.filter((item) => item.image);
         const files = staged.filter((item) => !item.image).map((item) => item.path);
         if (images.length) {
@@ -921,7 +924,7 @@ export class DirectChat {
   private async queuePath(path: string): Promise<void> {
     const peer = this.peer,
       generation = this.generation;
-    this.status("#direct-file-status", t("正在计算校验值…"));
+    this.status("#direct-file-status", t("正在计算校验值…"), true);
     try {
       const message = await invoke<DirectMessage>("v1_queue_direct_file", { peer, path });
       if (generation !== this.generation) return;
@@ -1645,9 +1648,11 @@ export class DirectChat {
     }
   }
 
-  private status(selector: string, value: string): void {
+  private status(selector: string, value: string, busy = false): void {
     const target = this.root.querySelector<HTMLElement>(selector);
-    if (target) target.textContent = value;
+    if (!target) return;
+    target.textContent = value;
+    target.classList.toggle("busy", busy);
   }
 
   /// Image previews are fetched once per message and only after the transfer completed.
@@ -1963,6 +1968,21 @@ export class DirectChat {
         name.className = "file-title";
         name.textContent = message.file_name ?? message.body;
         bubble.append(name);
+        if (message.file_status === "transferring") {
+          const percent = message.file_size
+            ? Math.min(100, Math.round(((message.file_transferred ?? 0) / message.file_size) * 100))
+            : 0;
+          const progress = document.createElement("div");
+          progress.className = "file-progress";
+          progress.setAttribute("role", "progressbar");
+          progress.setAttribute("aria-valuemin", "0");
+          progress.setAttribute("aria-valuemax", "100");
+          progress.setAttribute("aria-valuenow", String(percent));
+          const fill = document.createElement("i");
+          fill.style.width = `${percent}%`;
+          progress.append(fill);
+          bubble.append(progress);
+        }
         const preview = document.createElement("div");
         preview.className = "file-preview";
         preview.dataset.preview = message.id;

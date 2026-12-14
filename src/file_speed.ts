@@ -1,6 +1,6 @@
 /// Live transfer speed from successive progress samples.
 ///
-/// The backend only reports the absolute byte count every 1 MB (and the UI polls
+/// The backend reports the absolute byte count every 64 KB (and the UI polls
 /// every 1.5 s), so speed is derived here instead of adding a wire field. Keeping
 /// it in a separate module lets both direct and group chats share the same rules.
 

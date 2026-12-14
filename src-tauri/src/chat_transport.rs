@@ -8,7 +8,9 @@ const SESSION_TIMEOUT: Duration = Duration::from_secs(15);
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 /// Raw chunk frames are length-prefixed and never pass through JSON.
 pub const CHUNK_SIZE: usize = 256 * 1024;
-const PROGRESS_STEP: u64 = 1024 * 1024;
+/// Report progress every chunk instead of every megabyte: a few-KB file used
+/// to jump straight from 0 to 100 with no visible movement at all.
+const PROGRESS_STEP: u64 = 64 * 1024;
 /// Mixed-message images skip the accept prompt, so cap them well below the
 /// ordinary file limit to keep auto-accepted bytes bounded.
 const MIXED_IMAGE_AUTO_ACCEPT_MAX: u64 = 20 * 1024 * 1024;

@@ -964,7 +964,7 @@ export class GroupChat {
     const groupId = this.groupId,
       generation = this.generation;
     this.attaching = true;
-    this.status("#group-file-status", t("正在计算校验值…"));
+    this.status("#group-file-status", t("正在计算校验值…"), true);
     try {
       const message = await invoke<GroupMessage>("v1_queue_group_file", { groupId, path });
       if (generation === this.generation) {
@@ -1074,6 +1074,7 @@ export class GroupChat {
     this.status("#group-error", "");
     try {
       if (staged.length) {
+        this.status("#group-file-status", t("正在计算校验值…"), true);
         const images = staged.filter((item) => item.image);
         const files = staged.filter((item) => !item.image).map((item) => item.path);
         if (images.length) {
@@ -1644,9 +1645,11 @@ export class GroupChat {
     this.root.dispatchEvent(new CustomEvent("conversations-changed"));
   }
 
-  private status(selector: string, value: string): void {
+  private status(selector: string, value: string, busy = false): void {
     const target = this.root.querySelector<HTMLElement>(selector);
-    if (target) target.textContent = value;
+    if (!target) return;
+    target.textContent = value;
+    target.classList.toggle("busy", busy);
   }
 
   private paintSubtitle(): void {
