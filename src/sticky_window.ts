@@ -160,6 +160,15 @@ function bodyHtml(body: string): string {
   return isRichBody(body) ? unwrapRichHtml(body) : renderMarkdown(body);
 }
 
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
 async function loadStickyImage(id: string): Promise<string | null> {
   try {
     const preview = await invoke<{ data_url: string } | null>("v1_notes_image", { imageId: id });
@@ -202,7 +211,7 @@ function paint(item: NoteItem): void {
             ? `<div id="sticky-rich-host"></div><span class="sticky-edit-hint">${t("自动保存，Ctrl+Enter 完成")}</span>`
             : `<div class="sticky-text md-body">${bodyHtml(item.body)}</div>`
         }
-        ${item.images.length ? `<div class="sticky-images">${item.images.map((image) => `<img data-image="${image.id}" alt="${escapeText(image.fileName)}">`).join("")}</div>` : ""}
+        ${item.images.length && !isRichBody(item.body) ? `<div class="sticky-images">${item.images.map((image) => `<img data-image="${image.id}" alt="${escapeText(image.fileName)}">`).join("")}</div>` : ""}
         ${
           item.sourceKind && item.sourceId && item.sourceRefs.length
             ? `<button type="button" class="sticky-source" data-action="jump" title="${t("打开对应聊天并定位到这条消息")}"><span class="sticky-source-label">${t("跳转到对话")} · ${escapeText(item.sourceName || t("聊天"))}</span><span class="sticky-source-preview">${escapeText(item.sourceRefs[0]?.preview ?? "")}</span></button>`
@@ -221,8 +230,14 @@ function paint(item: NoteItem): void {
   const richHost = app.querySelector<HTMLElement>("#sticky-rich-host");
   if (richHost) {
     richDirty = false;
+    let html = isRichBody(item.body) ? unwrapRichHtml(item.body) : renderMarkdown(item.body);
+    for (const image of item.images) {
+      if (!html.includes(`data-note-image="${image.id}"`)) {
+        html += `<img data-note-image="${image.id}">`;
+      }
+    }
     const rich = createRichEditor({
-      html: isRichBody(item.body) ? unwrapRichHtml(item.body) : renderMarkdown(item.body),
+      html,
       onChange: (html) => {
         // Keep the saved copy untouched until the backend confirms the write.
         item.body = wrapRichHtml(html);
@@ -240,8 +255,7 @@ function paint(item: NoteItem): void {
             fileName: file.name || null,
           });
           item.images.push(image);
-          const url = await loadStickyImage(image.id);
-          return url ? { id: image.id, dataUrl: url } : null;
+          return { id: image.id, dataUrl: await fileToDataUrl(file) };
         } catch {
           return null;
         }

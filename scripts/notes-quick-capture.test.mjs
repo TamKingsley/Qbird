@@ -5,6 +5,7 @@ import { parseQuickCapture } from "../src/notes_quick_capture.ts";
 import { applyMarkdownFormat } from "../src/notes_format.ts";
 import { fontStack, reminderPresetEpoch } from "../src/notes_prefs.ts";
 import { RICH_SENTINEL, isRichBody, noteSnippet, wrapRichHtml } from "../src/notes_richtext.ts";
+import { markdownShortcut } from "../src/notes_markdown_shortcut.ts";
 
 test("quick capture saves without a title and extracts trailing tags", () => {
   const draft = parseQuickCapture("明天开会带上 #工作 #周报 材料");
@@ -45,7 +46,9 @@ test("pinned sticky keeps conversation jump and theme-aware appearance controls"
   assert.match(src, /id="sticky-font"/);
   assert.match(src, /patch: \{ color \}/);
   const notes = readFileSync(new URL("../src/notes_window.ts", import.meta.url), "utf8");
-  assert.match(notes, /data-action="quick-todo"/);
+  assert.match(notes, /notes-main-tab/);
+  assert.match(notes, /notes-source-link/);
+  assert.match(notes, /data-action="link-confirm"/);
   assert.match(notes, /notes-format-tools/);
   assert.match(notes, /notes-font-select/);
   assert.match(css, /\.sticky-shell\[data-color="mint"\]/);
@@ -93,4 +96,12 @@ test("notes UI exposes the WYSIWYG editor and image tools", () => {
   assert.match(notes, /createRichEditor/);
   assert.match(rich, /insertHTML/);
   assert.match(rich, /rich-area/);
+});
+
+test("markdown shortcuts upgrade plain typing into rich formats", () => {
+  assert.deepEqual(markdownShortcut("# "), { tag: "h1", prefixLength: 2 });
+  assert.deepEqual(markdownShortcut("## "), { tag: "h2", prefixLength: 3 });
+  assert.deepEqual(markdownShortcut("- "), { tag: "ul", prefixLength: 2 });
+  assert.deepEqual(markdownShortcut("1. "), { tag: "ol", prefixLength: 3 });
+  assert.equal(markdownShortcut("hello"), null);
 });

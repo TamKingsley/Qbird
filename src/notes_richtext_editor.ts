@@ -1,6 +1,7 @@
 /// Shared WYSIWYG editor for the notes center and the desktop sticky.
 /// Built on contenteditable + the browser's native editing commands so no new
 /// editor dependency is introduced; Qbird stays fully local-first.
+import { markdownShortcut } from "./notes_markdown_shortcut";
 export type InlineImage = { id: string; dataUrl: string };
 
 export type RichEditorOptions = {
@@ -107,7 +108,42 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
     toolbar.append(button);
   }
 
-  editor.addEventListener("input", () => options.onChange(editor.innerHTML));
+  editor.addEventListener("input", () => {
+    const selection = window.getSelection();
+    const node = selection?.anchorNode;
+    if (node?.nodeType === Node.TEXT_NODE && selection) {
+      const text = node.textContent ?? "";
+      const offset = selection.anchorOffset;
+      const line = text.slice(0, offset).split("\n").pop() ?? "";
+      const shortcut = markdownShortcut(line);
+      if (shortcut) {
+        const caret = offset - shortcut.prefixLength;
+        node.textContent = text.slice(0, caret) + text.slice(offset);
+        const range = document.createRange();
+        range.setStart(node, caret);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const block = ["h1", "h2", "h3"].includes(shortcut.tag)
+          ? (shortcut.tag as string)
+          : shortcut.tag === "ul"
+            ? "ul"
+            : shortcut.tag === "ol"
+              ? "ol"
+              : "blockquote";
+        document.execCommand(
+          block === "ul"
+            ? "insertUnorderedList"
+            : block === "ol"
+              ? "insertOrderedList"
+              : "formatBlock",
+          false,
+          block,
+        );
+      }
+    }
+    options.onChange(editor.innerHTML);
+  });
   editor.addEventListener("paste", (event) => {
     const file = [...(event.clipboardData?.files ?? [])].find((entry) =>
       entry.type.startsWith("image/"),

@@ -57,18 +57,36 @@ type NoteItem = {
   images: NoteImage[];
 };
 
-type Filter = "all" | "note" | "todo" | "open";
+type Filter = "all" | "open";
+type MainTab = "note" | "todo";
+type LinkTarget = { kind: "direct" | "group"; id: string; name: string };
+type LinkHit = {
+  conversation_kind: string;
+  conversation_id: string;
+  conversation_name: string;
+  message_id: string;
+  sender: string;
+  sender_name: string;
+  body: string;
+  created_at: number;
+  kind: string;
+};
 
 const app = document.getElementById("app") as HTMLElement;
 let items: NoteItem[] = [];
 let selectedId: string | null = null;
 let filter: Filter = "all";
+let mainTab: MainTab = "note";
 let activeTag: string | null = null;
 let query = "";
 let saveTimer = 0;
 let statusText = "";
-/** Notes detail body: WYSIWYG (default), rendered preview, or raw source. */
-let bodyMode: "rich" | "preview" | "source" = "rich";
+/** WYSIWYG is the only visible mode; source is a small advanced toggle. */
+let showSource = false;
+let linkTarget: LinkTarget | null = null;
+let linkTab: "direct" | "group" = "direct";
+let linkHits: LinkHit[] = [];
+let linkSelected = new Set<string>();
 const imageCache = new Map<string, string>();
 
 function stamp(seconds: number): string {
@@ -84,6 +102,15 @@ function snippet(item: NoteItem): string {
 
 function bodyHtml(body: string): string {
   return isRichBody(body) ? unwrapRichHtml(body) : renderMarkdown(body);
+}
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }
 
 async function loadInlineImage(id: string): Promise<string | null> {
@@ -106,8 +133,7 @@ function selected(): NoteItem | null {
 function filtered(): NoteItem[] {
   const needle = query.toLowerCase();
   return items.filter((item) => {
-    if (filter === "note" && item.kind !== "note") return false;
-    if (filter === "todo" && item.kind !== "todo") return false;
+    if (item.kind !== mainTab) return false;
     if (filter === "open" && item.done) return false;
     if (activeTag && !item.tags.includes(activeTag)) return false;
     if (!needle) return true;
@@ -184,6 +210,231 @@ function paintTagFilters(): void {
   }
 }
 
+function closeLinkPicker(): void {
+  app.querySelector("#notes-link-overlay")?.remove();
+}
+
+async function loadLinkConversations(modal: HTMLElement): Promise<void> {
+  const list = modal.querySelector<HTMLElement>(".notes-link-convs");
+  if (!list) return;
+  list.replaceChildren();
+  try {
+    if (linkTab === "direct") {
+      const contacts =
+        await invoke<{ fingerprint: string; display_name: string; remark: string | null }[]>(
+          "v1_list_contacts",
+        );
+      for (const contact of contacts) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "notes-link-conv";
+        button.textContent = contact.remark || contact.display_name;
+        button.addEventListener("click", () => {
+          linkTarget = { kind: "direct", id: contact.fingerprint, name: button.textContent ?? "" };
+          linkHits = [];
+          linkSelected.clear();
+          for (const node of list.querySelectorAll(".notes-link-conv")) {
+            node.classList.toggle("selected", node === button);
+          }
+          void runLinkSearch(modal);
+        });
+        list.append(button);
+      }
+    } else {
+      const groups = await invoke<{ id: string; name: string }[]>("v1_list_groups");
+      for (const group of groups) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "notes-link-conv";
+        button.textContent = group.name;
+        button.addEventListener("click", () => {
+          linkTarget = { kind: "group", id: group.id, name: group.name };
+          linkHits = [];
+          linkSelected.clear();
+          for (const node of list.querySelectorAll(".notes-link-conv")) {
+            node.classList.toggle("selected", node === button);
+          }
+          void runLinkSearch(modal);
+        });
+        list.append(button);
+      }
+    }
+    if (!list.children.length) list.textContent = t("暂无可选会话");
+  } catch {
+    list.textContent = t("读取会话失败");
+  }
+}
+
+function renderLinkHits(modal: HTMLElement): void {
+  const hitsNode = modal.querySelector<HTMLElement>(".notes-link-hits");
+  const preview = modal.querySelector<HTMLElement>(".notes-link-preview");
+  if (!hitsNode || !preview) return;
+  hitsNode.replaceChildren();
+  preview.replaceChildren();
+  for (const hit of linkHits) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = `notes-link-hit${linkSelected.has(hit.message_id) ? " selected" : ""}`;
+    const previewText = hit.body.replace(/\s+/g, " ").slice(0, 60);
+    row.textContent = `${hit.sender_name}：${previewText}`;
+    row.addEventListener("click", () => {
+      if (linkSelected.has(hit.message_id)) linkSelected.delete(hit.message_id);
+      else linkSelected.add(hit.message_id);
+      renderLinkHits(modal);
+    });
+    hitsNode.append(row);
+  }
+  if (!linkHits.length)
+    hitsNode.textContent = linkTarget ? t("没有匹配的记录") : t("先选一个好友或群");
+  for (const hit of linkHits.filter((entry) => linkSelected.has(entry.message_id))) {
+    const card = document.createElement("div");
+    card.className = "notes-link-card";
+    const label = document.createElement("div");
+    label.className = "notes-link-card-label";
+    label.textContent = `${t("来自")} · ${linkTarget?.name ?? hit.conversation_name}`;
+    const body = document.createElement("div");
+    body.className = "notes-link-card-body";
+    body.textContent = `${hit.sender_name}：${hit.body.replace(/\s+/g, " ")}`;
+    const jump = document.createElement("button");
+    jump.type = "button";
+    jump.className = "notes-source-jump";
+    jump.textContent = t("跳转原消息");
+    jump.addEventListener("click", () => {
+      void gotoMessage({
+        kind: hit.conversation_kind,
+        id: hit.conversation_id,
+        messageId: hit.message_id,
+        name: hit.conversation_name,
+      }).catch(() => notify(t("跳转失败")));
+    });
+    card.append(label, body, jump);
+    preview.append(card);
+  }
+  if (!preview.children.length) preview.textContent = t("勾选记录后在这里预览");
+}
+
+async function runLinkSearch(modal: HTMLElement): Promise<void> {
+  const hitsNode = modal.querySelector<HTMLElement>(".notes-link-hits");
+  const query =
+    modal.querySelector<HTMLInputElement>(".notes-link-search-input")?.value.trim() ?? "";
+  if (!hitsNode) return;
+  if (!linkTarget) {
+    hitsNode.textContent = t("先选一个好友或群");
+    return;
+  }
+  if (!query) {
+    linkHits = [];
+    linkSelected.clear();
+    hitsNode.textContent = t("输入关键词搜索记录");
+    renderLinkHits(modal);
+    return;
+  }
+  try {
+    linkHits = await invoke<LinkHit[]>("v1_search_all", {
+      query,
+      category: "all",
+      conversationKind: linkTarget.kind,
+      conversationId: linkTarget.id,
+      limit: 50,
+      offset: 0,
+    });
+    linkSelected.clear();
+    renderLinkHits(modal);
+  } catch {
+    hitsNode.textContent = t("搜索失败");
+  }
+}
+
+async function openLinkPicker(item: NoteItem): Promise<void> {
+  closeLinkPicker();
+  linkTarget = null;
+  linkHits = [];
+  linkSelected.clear();
+  linkTab = "direct";
+  const overlay = document.createElement("div");
+  overlay.id = "notes-link-overlay";
+  overlay.className = "notes-link-overlay";
+  overlay.innerHTML = `
+    <div class="notes-link-modal">
+      <div class="notes-link-head"><strong>${t("关联对话")}</strong><button type="button" data-action="link-close">×</button></div>
+      <div class="notes-link-tabs">
+        <button type="button" data-tab="direct">${t("好友")}</button>
+        <button type="button" data-tab="group">${t("群")}</button>
+      </div>
+      <div class="notes-link-columns">
+        <div><div class="notes-link-label">${t("会话")}</div><div class="notes-link-convs"></div></div>
+        <div>
+          <input class="notes-link-search-input" type="search" placeholder="${t("搜索消息…")}" aria-label="${t("搜索消息")}">
+          <div class="notes-link-hits"></div>
+        </div>
+        <div><div class="notes-link-label">${t("预览")}</div><div class="notes-link-preview"></div></div>
+      </div>
+      <div class="notes-link-foot">
+        <button type="button" data-action="link-cancel">${t("取消")}</button>
+        <button type="button" data-action="link-confirm">${t("添加关联")}</button>
+      </div>
+    </div>`;
+  app.append(overlay);
+  overlay.querySelector('[data-action="link-close"]')?.addEventListener("click", closeLinkPicker);
+  overlay.querySelector('[data-action="link-cancel"]')?.addEventListener("click", closeLinkPicker);
+  overlay.addEventListener("click", (event) => {
+    if (event.target === overlay) closeLinkPicker();
+  });
+  for (const tab of overlay.querySelectorAll<HTMLButtonElement>("[data-tab]")) {
+    tab.addEventListener("click", () => {
+      linkTab = tab.dataset.tab === "group" ? "group" : "direct";
+      linkTarget = null;
+      linkHits = [];
+      linkSelected.clear();
+      for (const node of overlay.querySelectorAll(".notes-link-tabs button")) {
+        node.classList.toggle("selected", node === tab);
+      }
+      void loadLinkConversations(overlay);
+      void runLinkSearch(overlay);
+    });
+  }
+  let searchTimer = 0;
+  overlay
+    .querySelector<HTMLInputElement>(".notes-link-search-input")
+    ?.addEventListener("input", () => {
+      window.clearTimeout(searchTimer);
+      searchTimer = window.setTimeout(() => void runLinkSearch(overlay), 250);
+    });
+  overlay.querySelector('[data-action="link-confirm"]')?.addEventListener("click", () => {
+    if (!linkTarget) {
+      notify(t("先选一个好友或群"));
+      return;
+    }
+    const refs = linkHits
+      .filter((hit) => linkSelected.has(hit.message_id))
+      .map((hit) => ({
+        messageId: hit.message_id,
+        sender: hit.sender_name,
+        ts: hit.created_at,
+        preview: hit.body.replace(/\s+/g, " ").slice(0, 40),
+      }));
+    if (!refs.length) {
+      notify(t("至少选一条记录"));
+      return;
+    }
+    void (async () => {
+      const target = linkTarget;
+      if (!target) return;
+      await patch(item, {
+        sourceKind: target.kind,
+        sourceId: target.id,
+        sourceName: target.name,
+        sourceRefs: refs,
+      });
+      closeLinkPicker();
+      notify(t("已关联对话"));
+    })().catch(() => notify(t("关联失败")));
+  });
+  overlay.querySelector(".notes-link-tabs [data-tab='direct']")?.classList.add("selected");
+  await loadLinkConversations(overlay);
+  renderLinkHits(overlay);
+}
+
 function paintList(): void {
   const list = app.querySelector<HTMLElement>("#notes-list");
   if (!list) return;
@@ -193,8 +444,10 @@ function paintList(): void {
     const empty = document.createElement("p");
     empty.className = "notes-empty";
     empty.textContent = items.length
-      ? t("没有匹配的便签")
-      : t("在上方随手写一句就能记下；也可以在聊天里选中消息，转发到「转到便签/待办」");
+      ? t("没有匹配的内容")
+      : mainTab === "todo"
+        ? t("在上方写一句，回车就能记一条提醒")
+        : t("在上方随手写一句就能记下；也可以在聊天里选中消息，转发到「转到便签/待办」");
     list.append(empty);
     return;
   }
@@ -303,7 +556,11 @@ function paintDetail(): void {
   del.className = "notes-delete";
   del.textContent = t("删除");
   del.addEventListener("click", () => void remove(item));
-  head.append(spacer, pin, del);
+  const link = document.createElement("button");
+  link.className = "notes-pin";
+  link.textContent = t("关联对话");
+  link.addEventListener("click", () => void openLinkPicker(item));
+  head.append(spacer, link, pin, del);
 
   // Title + body, autosaved.
   const title = document.createElement("input");
@@ -315,29 +572,20 @@ function paintDetail(): void {
     item.title = title.value;
     scheduleSave(item);
   });
-  // WYSIWYG is the default: ordinary users click buttons and paste images
-  // instead of writing Markdown. Source mode stays for power users.
+  // One editing surface only. Source view is an advanced link, not a mode tab.
   const bodyBlock = document.createElement("div");
   bodyBlock.className = "notes-body-block";
   const bodyTools = document.createElement("div");
   bodyTools.className = "notes-body-tools";
-  for (const [mode, label] of [
-    ["rich", t("图文")],
-    ["preview", t("预览")],
-    ["source", t("源码")],
-  ] as const) {
-    const tab = document.createElement("button");
-    tab.type = "button";
-    tab.className = `notes-body-tab${bodyMode === mode ? " selected" : ""}`;
-    tab.textContent = label;
-    tab.addEventListener("click", () => {
-      if (bodyMode === mode) return;
-      void flushSave(item);
-      bodyMode = mode;
-      paintDetail();
-    });
-    bodyTools.append(tab);
-  }
+  const sourceLink = document.createElement("button");
+  sourceLink.type = "button";
+  sourceLink.className = "notes-source-link";
+  sourceLink.textContent = showSource ? t("返回图文") : t("查看源码");
+  sourceLink.addEventListener("click", () => {
+    void flushSave(item);
+    showSource = !showSource;
+    paintDetail();
+  });
   // Typography without memorising syntax: a font picker plus one-click format
   // buttons that write the Markdown for the user.
   const fontSelect = document.createElement("select");
@@ -359,8 +607,8 @@ function paintDetail(): void {
       node.style.fontFamily = stack;
     }
   });
-  bodyTools.append(fontSelect);
-  if (bodyMode === "source") {
+  bodyTools.append(fontSelect, sourceLink);
+  if (!showSource) {
     const formats = document.createElement("div");
     formats.className = "notes-format-tools";
     for (const [action, label] of [
@@ -400,31 +648,31 @@ function paintDetail(): void {
   }
 
   const font = fontStack(readNoteFont(item.id));
-  if (bodyMode === "rich") {
+  if (!showSource) {
+    let html = isRichBody(item.body) ? unwrapRichHtml(item.body) : renderMarkdown(item.body);
+    // Old notes kept images as separate attachments; surface them inline so
+    // the attachment strip is no longer needed in the editing surface.
+    for (const image of item.images) {
+      if (!html.includes(`data-note-image="${image.id}"`)) {
+        html += `<img data-note-image="${image.id}">`;
+      }
+    }
     const rich = createRichEditor({
-      html: isRichBody(item.body) ? unwrapRichHtml(item.body) : renderMarkdown(item.body),
-      onChange: (html) => {
-        item.body = wrapRichHtml(html);
+      html,
+      onChange: (next) => {
+        item.body = wrapRichHtml(next);
         scheduleSave(item);
       },
       onImage: async (file) => {
         const image = await saveImageFile(item, file, false);
         if (!image) return null;
-        const url = await loadInlineImage(image.id);
-        return url ? { id: image.id, dataUrl: url } : null;
+        return { id: image.id, dataUrl: await fileToDataUrl(file) };
       },
       placeholder: t("直接输入文字，粘贴或拖入图片即可图文混排"),
     });
     rich.style.fontFamily = font;
     bodyBlock.append(rich);
     void hydrateRichImages(rich, loadInlineImage);
-  } else if (bodyMode === "preview") {
-    const previewNode = document.createElement("div");
-    previewNode.className = "notes-body-preview md-body";
-    previewNode.style.fontFamily = font;
-    previewNode.innerHTML = bodyHtml(item.body);
-    bodyBlock.append(previewNode);
-    void hydrateRichImages(previewNode, loadInlineImage);
   } else {
     const body = document.createElement("textarea");
     body.className = "notes-body-input";
@@ -452,6 +700,7 @@ function paintDetail(): void {
   // notes_attachments; the store does the atomic copy).
   const imageBlock = document.createElement("div");
   imageBlock.className = "notes-images-block";
+  imageBlock.hidden = !showSource;
   if (item.images.length) {
     const row = document.createElement("div");
     row.className = "notes-images";
@@ -845,7 +1094,7 @@ async function createQuickCapture(kind: "note" | "todo"): Promise<void> {
 
 async function createNote(): Promise<void> {
   try {
-    const item = await invoke<NoteItem>("v1_notes_create", { input: { kind: "note" } });
+    const item = await invoke<NoteItem>("v1_notes_create", { input: { kind: mainTab } });
     items.unshift(item);
     selectedId = item.id;
     filter = "all";
@@ -864,8 +1113,7 @@ function shell(): void {
         <h1>${t("便签")}</h1>
         <div class="notes-capture">
           <input id="notes-capture" class="notes-capture-input" type="text" placeholder="${t("随手写一句，回车就记下（#标签 便于以后整理）")}" aria-label="${t("速记")}">
-          <button type="button" class="notes-capture-btn" data-action="quick-capture">${t("记下")}</button>
-          <button type="button" class="notes-capture-todo" data-action="quick-todo">${t("记待办")}</button>
+          <button type="button" class="notes-capture-btn" data-action="quick-capture">${mainTab === "todo" ? t("记提醒") : t("记下")}</button>
           <select id="notes-remind-preset" class="notes-remind-preset" aria-label="${t("提醒时间")}">
             ${REMIND_PRESETS.map(
               (preset) => `<option value="${preset.value}">${t(preset.label)}</option>`,
@@ -873,25 +1121,23 @@ function shell(): void {
           </select>
         </div>
       </div>
+      <div class="notes-main-tabs" role="tablist">
+        <button type="button" class="notes-main-tab${mainTab === "note" ? " selected" : ""}" data-tab="note">${t("便签")}</button>
+        <button type="button" class="notes-main-tab${mainTab === "todo" ? " selected" : ""}" data-tab="todo">${t("提醒")}</button>
+      </div>
       <div class="notes-subbar">
         <input id="notes-search" class="notes-search" type="search" placeholder="${t("搜索标题、内容、标签")}" aria-label="${t("搜索便签")}">
         <div class="notes-filters" role="tablist">
-          ${(["all", "note", "todo", "open"] as Filter[])
+          ${(["all", "open"] as Filter[])
             .map(
               (value) =>
                 `<button type="button" class="notes-filter${filter === value ? " selected" : ""}" data-filter="${value}">${
-                  value === "all"
-                    ? t("全部")
-                    : value === "note"
-                      ? t("便签")
-                      : value === "todo"
-                        ? t("待办")
-                        : t("未完成")
+                  value === "all" ? t("全部") : t("未完成")
                 }</button>`,
             )
             .join("")}
         </div>
-        <button type="button" class="notes-new" data-action="new">＋ ${t("空白便签")}</button>
+        <button type="button" class="notes-new" data-action="new">＋ ${mainTab === "todo" ? t("空白提醒") : t("空白便签")}</button>
       </div>
       <div id="notes-tag-filters" class="notes-tag-filters" aria-label="${t("按标签筛选")}"></div>
       <div class="notes-body">
@@ -904,13 +1150,10 @@ function shell(): void {
   app.querySelector<HTMLInputElement>("#notes-capture")?.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
     event.preventDefault();
-    void createQuickCapture("note");
+    void createQuickCapture(mainTab);
   });
   app.querySelector('[data-action="quick-capture"]')?.addEventListener("click", () => {
-    void createQuickCapture("note");
-  });
-  app.querySelector('[data-action="quick-todo"]')?.addEventListener("click", () => {
-    void createQuickCapture("todo");
+    void createQuickCapture(mainTab);
   });
   app.querySelector("#notes-search")?.addEventListener("input", (event) => {
     query = (event.target as HTMLInputElement).value.trim();
@@ -923,6 +1166,18 @@ function shell(): void {
         node.classList.toggle("selected", node === button);
       }
       paintList();
+    });
+  }
+  for (const tab of app.querySelectorAll<HTMLButtonElement>(".notes-main-tab")) {
+    tab.addEventListener("click", () => {
+      const next = tab.dataset.tab === "todo" ? "todo" : "note";
+      if (next === mainTab) return;
+      mainTab = next;
+      filter = "all";
+      activeTag = null;
+      selectedId = null;
+      paint();
+      app.querySelector<HTMLInputElement>("#notes-capture")?.focus();
     });
   }
   app.querySelector('[data-action="new"]')?.addEventListener("click", () => void createNote());
