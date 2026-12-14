@@ -719,6 +719,11 @@ const dict: Record<string, Entry> = {
   'task.role.executor': { zh: '实施人', tw: '實施人', en: 'Executor' },
   'task.field.title': { zh: '标题', tw: '標題', en: 'Title' },
   'task.field.body': { zh: '内容', tw: '內容', en: 'Content' },
+  'task.body.placeholder': {
+    zh: '直接输入文字，粘贴或拖入图片即可图文混排',
+    tw: '直接輸入文字，貼上或拖入圖片即可圖文混排',
+    en: 'Type text, paste or drop images to mix them inline',
+  },
   'task.field.members': { zh: '相关人员', tw: '相關人員', en: 'People' },
   'task.field.due': { zh: '期限', tw: '期限', en: 'Due date' },
   'task.action.save': { zh: '保存', tw: '儲存', en: 'Save' },
