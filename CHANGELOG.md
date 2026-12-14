@@ -13,6 +13,30 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 - Experimental notes & todos (off by default): forward chat messages into local notes/todos with source references and image attachments, edit them in a standalone center with jump-back to the original chat, pin them as always-on-top desktop stickies, and set one-shot or repeating reminders that also catch up missed ones on startup. Notes use a separate `notes.db` with WAL, crash-safe image writes, daily snapshots and corrupt-file isolation, so the experiment can be removed without touching chat data.
 - 实验功能「便签/待办」（默认关闭）：把聊天消息连来源引用和图片转发成本地便签/待办，在独立便签中心编辑并可跳回原聊天记录；支持钉在桌面、贴图一次性/重复提醒，错过的提醒在下次启动补提示。便签使用独立 `notes.db`（WAL、图片原子写、每日快照、坏库隔离），可整体移除而不影响聊天数据。
 
+## [0.2.1] - 2026-12-14
+
+A notes/tasks-focused release: the experimental notes surface becomes a full notes and reminders center with rich text, inline images, conversation links, desktop stickies and its own backup; the task center gains additional views; and native dialogs are replaced with in-app modal dialogs.
+
+以便签和任务为核心的更新：实验性便签升级为完整的便签与提醒中心，支持富文本、内联图片、关联对话、桌面便签和独立备份；任务中心增加多种视图；原生弹窗统一改为应用内模态框。
+
+### Added / 新增
+
+- A notes/reminders center with a main tab split, WYSIWYG editing, Markdown shortcuts, fixed-ratio inline image thumbnails with click-to-enlarge, conversation links with message search and jump-back, and standalone JSON export/import that carries text, layout and images.
+- 便签/提醒中心：主标签分离、所见即所得编辑、Markdown 快捷输入、保持比例的缩略图与点击放大、关联对话并搜索消息跳转，以及包含文字、布局和图片的独立 JSON 导出导入。
+- Task board table, calendar and heatmap views alongside the board view.
+- 任务看板在原有看板之外新增表格、日历和热力图视图。
+- In-app confirm/prompt/alert dialogs shared by all windows, replacing native system dialogs.
+- 所有窗口统一使用应用内确认/输入/提示模态框，替代系统原生弹窗。
+
+### Changed / 变更
+
+- Notes images are stored inline with the note body, so switching notes or restarting no longer drops attachments.
+- 便签图片随正文一起保存，切换便签或重启不再丢失。
+- The settings backup notice now states clearly that chat backups exclude notes, reminders and tasks.
+- 设置页备份说明明确提示聊天备份不包含便签、提醒与任务。
+- README screenshots were refreshed in a consistent light theme, with separate English and Chinese variants.
+- README 截图统一为浅色主题，并分别提供英文与中文版本。
+
 ## [0.2.0] - 2026-12-09
 
 A milestone release: a plugin system, voice messages, window shake, in-app update checks and a rebuilt chat workspace.

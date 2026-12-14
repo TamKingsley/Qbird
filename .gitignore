@@ -54,3 +54,6 @@ Qbird_open_issues_*.md
 open_issues_report_*.md
 qbird_open_issues_*.md
 验收清单_*.md
+
+# Local agent instructions are not part of the public repository
+AGENTS.md

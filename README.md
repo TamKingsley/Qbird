@@ -23,12 +23,14 @@ _The screenshots show the current build with an isolated local profile and no pe
 
 A quick map of what Qbird does across its core areas.
 
-| Area                    | What you get                                                                                                      |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **Direct & group chat** | LAN discovery, verified identities, direct/group/self chats with local history, replies and @ mentions.           |
-| **Files & media**       | Local file and image transfer with retry/resume, configurable receive folders and storage quotas.                 |
-| **Records & privacy**   | Full-history search, encrypted password-protected export/backup, app lock and tray controls.                      |
-| **Extensibility**       | A tabbed workspace with built-in previews plus locally installed, sandboxed preview plugins; AI bots are planned. |
+| Area                    | What you get                                                                                                                |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| **Direct & group chat** | LAN discovery, verified identities, direct/group/self chats with local history, replies and @ mentions.                     |
+| **Files & media**       | Local file and image transfer with retry/resume, configurable receive folders and storage quotas.                           |
+| **Records & privacy**   | Full-history search, encrypted password-protected export/backup, app lock and tray controls.                                |
+| **Notes & reminders**   | Local notes with rich text and inline images, conversation links, desktop stickies, reminders and standalone export/import. |
+| **Tasks**               | A local task board with statuses, subtasks, due dates, source message references and table/calendar/heatmap views.          |
+| **Extensibility**       | A tabbed workspace with built-in previews plus locally installed, sandboxed preview plugins; AI bots are planned.           |
 
 ## What makes Qbird different
 
@@ -54,6 +56,18 @@ The core stays small. Formats such as docx and xlsx are rendered by locally inst
 
 ![A spreadsheet rendered by a preview plugin](docs/screenshots/plugin-preview-sheet-en.png)
 
+### Notes and reminders stay local, with context attached
+
+The notes center splits notes from reminders in one window. Write rich text, paste or drop images inline, and link notes or reminders to a friend or group: search the conversation, select several messages, preview them inside the note and jump back to the original message. Desktop stickies can pin a note always on top, and notes/reminders have their own JSON export and import that carries text, layout and images. Chat backups remain separate.
+
+![English notes center with inline images and a linked conversation](docs/screenshots/feature-notes-en.png)
+
+### Tasks keep the work next to the conversation
+
+The task center tracks status, owners, due dates, subtasks and references back to the messages they came from. It offers board, table, calendar and heatmap views, and keeps every change local with an activity trail.
+
+![English task board with table and calendar views](docs/screenshots/feature-task-board-en.png)
+
 ### Conversation tools that work offline
 
 Quote a message to keep a reply in context, in both direct and group chats. Select several messages and forward them one by one or as a single merged card with the original senders and attachment labels preserved — all peer-to-peer, with no server to lose them.
@@ -71,6 +85,8 @@ Quote a message to keep a reply in context, in both direct and group chats. Sele
 - Local file and image transfers, retry/resume support, configurable receive folders, and attachment storage quotas.
 - Chat notifications, tray controls, and a minimize-to-tray option that keeps the app running in the background.
 - Encrypted, password-protected chat backups and current-conversation history import/export. Backups do not include identity private keys or attachment files. A separate password-protected user archive carries the identity key and attachments for machine migration.
+- A local notes center with rich text, inline images, conversation links, desktop stickies, reminders, and notes/reminders-specific export and import.
+- A local task center with statuses, subtasks, due dates, source message references, and board/table/calendar/heatmap views.
 - A tabbed workspace with built-in previews for images, PDF, text/log, CSV, JSON, Markdown, script-disabled HTML, and web links. Additional local preview plugins are experimental and read-only; see [plugin notes](docs/PLUGIN.md).
 - Simplified Chinese, Traditional Chinese, and English options for the app frame and selected surfaces. Chat screens and some backend messages are not fully translated yet.
 
