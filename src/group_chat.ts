@@ -156,6 +156,7 @@ export class GroupChat {
   private renderedBatches = new Set<string>();
   private markerSequence = 0;
   private offers: FileOffer[] = [];
+  private confirmedOffers = new Map<string, FileOffer>();
   /// Attachments picked, dropped or pasted but not sent yet, so text and files
   /// leave together only when the user presses Send.
   private staged: Staged[] = [];
@@ -532,6 +533,7 @@ export class GroupChat {
     this.thumbs.clear();
     this.thumbPending.clear();
     this.offers = [];
+    this.confirmedOffers.clear();
     this.staged = [];
     this.editorSnapshot = '';
     this.paintStaging();
@@ -632,6 +634,7 @@ export class GroupChat {
             item.file_transferred !== this.messages[i]?.file_transferred,
         );
       this.messages = next;
+      if (this.pruneConfirmedOffers()) this.paintOffers();
       for (const message of next) {
         const active = message.kind === 'file' && message.file_status === 'transferring';
         this.speeds.sample(message.id, message.file_transferred ?? 0, active);
@@ -744,6 +747,28 @@ export class GroupChat {
       card.append(text, actions);
       box.append(card);
     }
+    for (const offer of this.confirmedOffers.values()) {
+      const card = document.createElement('div'); card.className = 'offer-card confirmed';
+      const text = document.createElement('div'); text.className = 'offer-text';
+      const title = document.createElement('div'); title.className = 'file-title'; title.textContent = offer.name;
+      const meta = document.createElement('small'); meta.className = 'file-meta';
+      meta.textContent = `${this.formatSize(offer.total)} · ${t('已确认 · 等待对方开始传输')}`;
+      text.append(title, meta);
+      const progress = document.createElement('div'); progress.className = 'file-progress';
+      const fill = document.createElement('i'); fill.style.width = '36%'; fill.style.opacity = '0.55';
+      progress.append(fill); card.append(text, progress); box.append(card);
+    }
+    box.hidden = !box.childElementCount;
+  }
+
+  private pruneConfirmedOffers(): boolean {
+    let changed = false;
+    for (const id of [...this.confirmedOffers.keys()]) {
+      if (this.messages.some((message) => message.id === id && message.kind === 'file')) {
+        this.confirmedOffers.delete(id); changed = true;
+      }
+    }
+    return changed;
   }
 
   async resolveOffer(
@@ -756,12 +781,15 @@ export class GroupChat {
       if (options.remember)
         await invoke("v1_remember_file_source", { source: `group:${this.groupId}` });
       await invoke("v1_resolve_file_offer", { id, accept, dir: options.dir ?? null });
+      const accepted = this.offers.find((offer) => offer.message_id === id);
       this.offers = this.offers.filter((offer) => offer.message_id !== id);
+      if (accept && accepted) this.confirmedOffers.set(id, accepted);
+      else this.confirmedOffers.delete(id);
       this.paintOffers();
       document.dispatchEvent(new CustomEvent("qbird:offer-resolved", { detail: id }));
       this.status(
         "#group-file-status",
-        accept ? t("已接受，等待对方重新发送") : t("已拒绝该群文件"),
+        accept ? t("已确认 · 等待对方开始传输") : t("已拒绝该群文件"),
       );
     } catch (error) {
       this.status("#group-error", trError(error, t("无法更新文件确认状态")));
@@ -997,9 +1025,15 @@ export class GroupChat {
   private fileStatusText(message: GroupMessage, speed = 0): string {
     const total = message.file_size ?? 0;
     const done = message.file_transferred ?? 0;
-    if (message.file_status === 'completed') return t('已完成');
+    const incoming = message.sender !== this.self;
+    if (message.file_status === 'completed') return incoming ? t('已接收') : t('对方已接收文件');
     if (message.file_status === 'failed') return message.file_error ?? t('传输失败');
-    if (message.file_status === 'paused') return message.file_error ?? t('已暂停');
+    if (message.file_status === 'paused') {
+      if (message.file_error === t('等待对方确认接收'))
+        return incoming ? t('等待你确认接收') : t('邀请已送达 · 等待对方确认');
+      return message.file_error ?? t('已暂停');
+    }
+    if (message.file_status === 'pending') return incoming ? t('等待接收') : t('排队中 · 等待连接');
     if (message.file_status === 'transferring') {
       const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
       const bits = speed > 0 ? ` · ${formatSpeed(speed)}` : '';
@@ -1430,7 +1464,7 @@ export class GroupChat {
       if (generation !== this.generation) return;
       this.messages = []; this.hasOlder = false; this.refreshBefore = null;
       this.batches.clear();
-      this.renderedBatches.clear(); this.offers = [];
+      this.renderedBatches.clear(); this.offers = []; this.confirmedOffers.clear();
       this.paint('bottom'); this.onChange();
     } catch (error) { this.notify(trError(error, t('无法清空聊天记录'))); }
   }
@@ -2655,6 +2689,11 @@ export class GroupChat {
         }
         head.append(name);
         card.append(head);
+        if (message.file_status === 'paused' && message.file_error === t('等待对方确认接收')) {
+          const wait = document.createElement('div'); wait.className = 'file-progress';
+          const fill = document.createElement('i'); fill.style.width = '36%'; fill.style.opacity = '0.55';
+          wait.append(fill); card.append(wait);
+        }
         // Finished images need no size/"completed" caption; files still show it.
         if (!(this.isImageMessage(message) && message.file_status === 'completed')) {
           const meta = document.createElement('small'); meta.className = 'file-meta';

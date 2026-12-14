@@ -8,6 +8,7 @@ const group = read("../src/group_chat.ts");
 const style = read("../src/style.css");
 const transport = read("../src-tauri/src/chat_transport.rs");
 const speed = read("../src/file_speed.ts");
+const i18n = read("../src/i18n.ts");
 
 test("file bubbles show a real progress bar while transferring", () => {
   assert.match(direct, /progress\.className = "file-progress"/);
@@ -29,4 +30,37 @@ test("progress is sampled finely enough to move on small files", () => {
   assert.match(transport, /PROGRESS_STEP: u64 = 64 \* 1024/);
   assert.match(speed, /reports the absolute byte count every 64 KB/);
   assert.match(direct, /const POLL_INTERVAL = 700/);
+});
+
+test("accepted offers stay visible until the real transfer bubble appears", () => {
+  for (const source of [direct, group]) {
+    assert.match(source, /confirmedOffers = new Map<string, FileOffer>/);
+    assert.match(source, /offer-card confirmed/);
+    assert.match(source, /pruneConfirmedOffers/);
+    assert.match(source, /if \(accept && accepted\) this\.confirmedOffers\.set/);
+  }
+  assert.match(direct, /t\("已确认 · 等待对方开始传输"\)/);
+  assert.match(group, /t\('已确认 · 等待对方开始传输'\)/);
+  assert.match(style, /\.offer-card\.confirmed/);
+});
+
+test("sender states distinguish queued, invited, transferring and delivered", () => {
+  assert.match(direct, /t\("排队中 · 等待连接"\)/);
+  assert.match(direct, /t\("邀请已送达 · 等待对方确认"\)/);
+  assert.match(direct, /t\("对方已接收文件"\)/);
+  assert.match(group, /t\('排队中 · 等待连接'\)/);
+  assert.match(group, /t\('邀请已送达 · 等待对方确认'\)/);
+  for (const key of [
+    "排队中 · 等待连接",
+    "邀请已送达 · 等待对方确认",
+    "已确认 · 等待对方开始传输",
+  ]) {
+    assert.match(i18n, new RegExp(`'${key}': \\{`));
+  }
+});
+
+test("direct chat derives live speed and ETA for file transfers", () => {
+  assert.match(direct, /new SpeedTracker\(\)/);
+  assert.match(direct, /this\.speeds\.sample\(/);
+  assert.match(direct, /fileMeta\(message, incoming, this\.speeds\.speedOf\(message\.id\)\)/);
 });

@@ -2597,6 +2597,8 @@ body.ws-dragging {
   align-items: center;
   margin-top: 0;
 }
+.offer-card.confirmed { border-style: solid; border-color: var(--accent-soft); }
+.offer-card.confirmed .file-progress { flex: 1 1 100%; margin: 2px 0 0; }
 
 /* Group avatar */
 .chat-identity {
