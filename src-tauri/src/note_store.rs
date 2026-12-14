@@ -117,6 +117,11 @@ pub struct NotePatch {
     pub win_h: Option<i64>,
     pub remind_at: Option<i64>,
     pub repeat_interval_sec: Option<i64>,
+    /// Conversation link added from the notes window after creation.
+    pub source_kind: Option<String>,
+    pub source_id: Option<String>,
+    pub source_name: Option<String>,
+    pub source_refs: Option<Vec<SourceRef>>,
     /// Explicitly clears the reminder instead of leaving `remind_at` untouched.
     pub clear_reminder: bool,
 }
@@ -519,6 +524,20 @@ impl NoteStore {
         if let Some(tags) = &patch.tags {
             let tags_json = serde_json::to_string(tags).unwrap_or_else(|_| "[]".to_owned());
             push("tags", Box::new(tags_json));
+        }
+        if let Some(kind) = &patch.source_kind {
+            push("source_kind", Box::new(kind.clone()));
+        }
+        if let Some(id) = &patch.source_id {
+            push("source_id", Box::new(id.clone()));
+        }
+        if let Some(name) = &patch.source_name {
+            push("source_name", Box::new(name.clone()));
+        }
+        if let Some(refs) = &patch.source_refs {
+            let refs_json =
+                serde_json::to_string(refs).unwrap_or_else(|_| "[]".to_owned());
+            push("source_refs", Box::new(refs_json));
         }
         if let Some(sort) = patch.sort {
             push("sort", Box::new(sort));
@@ -1046,6 +1065,20 @@ mod tests {
             )
             .unwrap();
         assert_eq!(updated.tags, vec!["生活"]);
+        let linked = store
+            .update(
+                &item.id,
+                &NotePatch {
+                    source_kind: Some("group".into()),
+                    source_id: Some("g1".into()),
+                    source_name: Some("产品群".into()),
+                    source_refs: Some(vec![source_ref("m9")]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(linked.source_id.as_deref(), Some("g1"));
+        assert_eq!(linked.source_refs.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 
