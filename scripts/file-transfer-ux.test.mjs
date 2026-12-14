@@ -59,6 +59,17 @@ test("sender states distinguish queued, invited, transferring and delivered", ()
   }
 });
 
+test("deferred sends show invited state instead of a generic queued label", () => {
+  assert.match(
+    direct,
+    /case "pending":[\s\S]{0,240}等待对方确认接收[\s\S]{0,240}邀请已送达 · 等待对方确认/,
+  );
+  assert.match(
+    group,
+    /file_status === 'pending'[\s\S]{0,240}等待对方确认接收[\s\S]{0,240}邀请已送达 · 等待对方确认/,
+  );
+});
+
 test("direct chat derives live speed and ETA for file transfers", () => {
   assert.match(direct, /new SpeedTracker\(\)/);
   assert.match(direct, /this\.speeds\.sample\(/);

@@ -180,3 +180,16 @@ fn unavailable_peer_does_not_prevent_another_delivery() {
     assert_eq!(bob.store.lock().unwrap().list_direct(&alice_id, 10, None).unwrap()[0].body, "online");
     drop(queue);
 }
+
+#[test]
+fn deferred_file_retries_quickly_after_the_first_failure() {
+    let mut backoff = BTreeMap::new();
+    let key = "direct:peer:message".to_owned();
+    record(&mut backoff, key.clone(), false);
+    assert_eq!(backoff.get(&key).unwrap().millis, 500);
+    assert!(!ready(&backoff, &key));
+    record(&mut backoff, key.clone(), false);
+    assert_eq!(backoff.get(&key).unwrap().millis, 1000);
+    record(&mut backoff, key.clone(), true);
+    assert!(ready(&backoff, &key));
+}

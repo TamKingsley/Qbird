@@ -1033,7 +1033,11 @@ export class GroupChat {
         return incoming ? t('等待你确认接收') : t('邀请已送达 · 等待对方确认');
       return message.file_error ?? t('已暂停');
     }
-    if (message.file_status === 'pending') return incoming ? t('等待接收') : t('排队中 · 等待连接');
+    if (message.file_status === 'pending') {
+      if (message.file_error === t('等待对方确认接收'))
+        return incoming ? t('等待你确认接收') : t('邀请已送达 · 等待对方确认');
+      return incoming ? t('等待接收') : t('排队中 · 等待连接');
+    }
     if (message.file_status === 'transferring') {
       const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
       const bits = speed > 0 ? ` · ${formatSpeed(speed)}` : '';
