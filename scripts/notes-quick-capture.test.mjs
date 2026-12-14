@@ -116,3 +116,12 @@ test("rich text sanitizer keeps inline images and their data URLs", () => {
   assert.match(source, /"IMG",/);
   assert.match(source, /\^data:image\\\//);
 });
+
+test("notes windows use in-app dialogs instead of native prompt and confirm", () => {
+  const editor = readFileSync(new URL("../src/notes_richtext_editor.ts", import.meta.url), "utf8");
+  const notes = readFileSync(new URL("../src/notes_window.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(editor, /window\.prompt/);
+  assert.doesNotMatch(notes, /window\.confirm/);
+  assert.match(editor, /showPrompt/);
+  assert.match(notes, /showConfirm/);
+});

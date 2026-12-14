@@ -2,6 +2,8 @@
 /// Built on contenteditable + the browser's native editing commands so no new
 /// editor dependency is introduced; Qbird stays fully local-first.
 import { markdownShortcut } from "./notes_markdown_shortcut";
+import { showPrompt } from "./notes_dialog";
+import { t } from "./i18n";
 
 export type InlineImage = { id: string; dataUrl: string };
 
@@ -77,22 +79,120 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
     selection?.removeAllRanges();
     selection?.addRange(savedRange);
   };
+  const closestElement = (
+    node: Node | null,
+    predicate: (element: Element) => boolean,
+  ): Element | null => {
+    let current = node instanceof Element ? node : (node?.parentElement ?? null);
+    while (current && editor.contains(current)) {
+      if (predicate(current)) return current;
+      if (current === editor) break;
+      current = current.parentElement;
+    }
+    return null;
+  };
+  const blockNode = (): Element | null =>
+    closestElement(window.getSelection()?.anchorNode ?? null, (element) =>
+      ["P", "H1", "H2", "H3", "H4", "BLOCKQUOTE", "DIV"].includes(element.tagName),
+    );
   const stateButtons: HTMLButtonElement[] = [];
   const refreshStates = (): void => {
+    const node = window.getSelection()?.anchorNode ?? null;
+    const block = blockNode();
     for (const button of stateButtons) {
       const key = button.dataset.state ?? "";
       let active = false;
-      try {
-        active = key.startsWith("block:")
-          ? document.queryCommandValue("formatBlock").toLowerCase().replace(/[<>]/g, "") ===
-            key.slice(6)
-          : document.queryCommandState(key);
-      } catch {
-        active = false;
+      if (key.startsWith("inline:")) {
+        active = !!closestElement(
+          node,
+          (element) => element.tagName.toLowerCase() === key.slice(7),
+        );
+      } else if (key.startsWith("block:")) {
+        active = block?.tagName.toLowerCase() === key.slice(6);
+      } else {
+        try {
+          active = document.queryCommandState(key);
+        } catch {
+          active = false;
+        }
       }
       button.classList.toggle("active", active);
       button.setAttribute("aria-pressed", String(active));
     }
+  };
+  const toggleInline = (tag: string): void => {
+    restore();
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || !selection.anchorNode || !editor.contains(selection.anchorNode)) {
+      return;
+    }
+    const existing = closestElement(
+      selection.anchorNode,
+      (element) => element.tagName.toLowerCase() === tag,
+    );
+    if (existing) {
+      const parent = existing.parentNode;
+      if (!parent) return;
+      const fragment = document.createDocumentFragment();
+      while (existing.firstChild) fragment.appendChild(existing.firstChild);
+      const first = fragment.firstChild;
+      const last = fragment.lastChild;
+      existing.replaceWith(fragment);
+      const range = document.createRange();
+      if (first && last) {
+        range.setStartBefore(first);
+        range.setEndAfter(last);
+      } else {
+        range.selectNodeContents(parent);
+      }
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } else {
+      const range = selection.getRangeAt(0);
+      if (range.collapsed) return;
+      const element = document.createElement(tag);
+      try {
+        range.surroundContents(element);
+        const next = document.createRange();
+        next.selectNodeContents(element);
+        selection.removeAllRanges();
+        selection.addRange(next);
+      } catch {
+        document.execCommand(
+          tag === "strong"
+            ? "bold"
+            : tag === "em"
+              ? "italic"
+              : tag === "u"
+                ? "underline"
+                : "strikeThrough",
+        );
+      }
+    }
+    remember();
+    refreshStates();
+    options.onChange(editor.innerHTML);
+  };
+  const toggleHeading = (tag: "h2" | "h3"): void => {
+    restore();
+    const selection = window.getSelection();
+    const node = selection?.anchorNode ?? null;
+    if (!node || !editor.contains(node)) return;
+    const block = blockNode();
+    if (!block) return;
+    const next =
+      block.tagName.toLowerCase() === tag
+        ? document.createElement("p")
+        : document.createElement(tag);
+    while (block.firstChild) next.appendChild(block.firstChild);
+    block.replaceWith(next);
+    const range = document.createRange();
+    range.selectNodeContents(next);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    remember();
+    refreshStates();
+    options.onChange(editor.innerHTML);
   };
   const command = (name: string, value?: string): void => {
     restore();
@@ -129,51 +229,55 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
     fileInput.value = "";
   });
 
-  const currentBlock = (): string => {
-    try {
-      return document.queryCommandValue("formatBlock").toLowerCase().replace(/[<>]/g, "");
-    } catch {
-      return "";
-    }
-  };
-  const toggleBlock = (tag: "h2" | "h3"): void => {
-    command("formatBlock", currentBlock() === tag ? "<p>" : `<${tag}>`);
-  };
   const commands: Command[] = [
     { label: "↶", title: "撤销", run: () => command("undo") },
     { label: "↷", title: "重做", run: () => command("redo") },
     {
       label: "H2",
       title: "二级标题（再点取消）",
-      run: () => toggleBlock("h2"),
+      run: () => toggleHeading("h2"),
       stateCommand: "block:h2",
     },
     {
       label: "H3",
       title: "三级标题（再点取消）",
-      run: () => toggleBlock("h3"),
+      run: () => toggleHeading("h3"),
       stateCommand: "block:h3",
     },
-    { label: "B", title: "加粗", run: () => command("bold"), stateCommand: "bold" },
-    { label: "I", title: "斜体", run: () => command("italic"), stateCommand: "italic" },
+    {
+      label: "B",
+      title: "加粗（再点取消）",
+      run: () => toggleInline("strong"),
+      stateCommand: "inline:strong",
+    },
+    {
+      label: "I",
+      title: "斜体（再点取消）",
+      run: () => toggleInline("em"),
+      stateCommand: "inline:em",
+    },
     {
       label: "U",
-      title: "下划线",
-      run: () => command("underline"),
-      stateCommand: "underline",
+      title: "下划线（再点取消）",
+      run: () => toggleInline("u"),
+      stateCommand: "inline:u",
     },
     {
       label: "S",
-      title: "删除线",
-      run: () => command("strikeThrough"),
-      stateCommand: "strikeThrough",
+      title: "删除线（再点取消）",
+      run: () => toggleInline("s"),
+      stateCommand: "inline:s",
     },
     {
       label: "链接",
       title: "插入链接",
       run: () => {
-        const url = window.prompt("输入网址（http/https）");
-        if (url && /^https?:\/\//i.test(url)) command("createLink", url);
+        void showPrompt({
+          message: t("输入网址（http/https）"),
+          placeholder: "https://",
+        }).then((url) => {
+          if (url && /^https?:\/\//i.test(url)) command("createLink", url);
+        });
       },
     },
     {

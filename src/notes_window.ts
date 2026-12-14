@@ -19,6 +19,7 @@ import {
   hydrateRichImages,
 } from "./notes_richtext_editor";
 import { showImage } from "./image_viewer";
+import { showConfirm } from "./notes_dialog";
 import {
   NOTE_FONTS,
   REMIND_PRESETS,
@@ -979,7 +980,7 @@ async function toggleDone(item: NoteItem): Promise<void> {
 }
 
 async function remove(item: NoteItem): Promise<void> {
-  if (!window.confirm(t("确定删除这条便签吗？图片会一并删除。"))) return;
+  if (!(await showConfirm(t("确定删除这条便签吗？图片会一并删除。")))) return;
   try {
     await invoke("v1_notes_delete", { id: item.id });
     items = items.filter((entry) => entry.id !== item.id);
@@ -1118,7 +1119,7 @@ async function importNotesBackup(): Promise<void> {
       filters: [{ name: t("Qbird 便签备份"), extensions: ["json"] }],
     });
     if (typeof path !== "string") return;
-    if (!window.confirm(t("导入会追加便签与提醒，不会覆盖现有数据，继续吗？"))) return;
+    if (!(await showConfirm(t("导入会追加便签与提醒，不会覆盖现有数据，继续吗？")))) return;
     const raw = await invoke<string>("v1_notes_read_json", { path });
     const backup = JSON.parse(raw) as NotesBackup;
     if (backup.version !== 1 || !Array.isArray(backup.items)) throw new Error("invalid backup");
