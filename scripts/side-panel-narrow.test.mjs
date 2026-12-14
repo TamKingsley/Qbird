@@ -32,10 +32,12 @@ test("an open drawer never pushes the chat below its 320px floor", () => {
 test("the columns row is a size container so the drawer can float as a last resort", () => {
   assert.match(style, /\.chat-columns \{[^}]*container-type: inline-size;/);
   assert.match(style, /container-name: chat-columns;/);
-  assert.match(style, /@container chat-columns \(max-width: 599px\) \{/);
+  assert.match(style, /@container chat-columns \(max-width: 700px\) \{/);
   assert.match(style, /\.chat-side:not\(\.collapsed\) \{[^}]*position: absolute;/);
   // Floating must still stay inside the row.
   assert.match(style, /width: min\(var\(--side-width, 280px\), calc\(100cqw - 120px\)\);/);
+  // The keyboard hint used to wrap into its own row in a narrow column.
+  assert.match(style, /\.compose-hint \{ display: none; \}/);
 });
 
 test("sidebar labels and the composer row keep their shape when narrow", () => {
@@ -45,6 +47,20 @@ test("sidebar labels and the composer row keep their shape when narrow", () => {
   assert.match(style, /\.compose-toolbar \{[^}]*flex-wrap: wrap;/);
   assert.match(style, /\.tool-right \{[^}]*flex: none;/);
   assert.match(style, /\.send-btn \{[^}]*white-space: nowrap;/);
+});
+
+test("staged attachments stay in one compact row after a file drop", () => {
+  const staging = style.match(/\.compose-staging \{[^}]*\}/)?.[0] ?? "";
+  assert.match(staging, /flex-wrap:\s*nowrap/);
+  assert.match(staging, /overflow-x:\s*auto/);
+  assert.match(staging, /overflow-y:\s*hidden/);
+  const item = style.match(/\.staged-item \{[^}]*\}/)?.[0] ?? "";
+  assert.match(item, /width:\s*132px/);
+  const name = style.match(/\.staged-name \{[^}]*\}/)?.[0] ?? "";
+  assert.match(name, /white-space:\s*nowrap/);
+  assert.match(name, /text-overflow:\s*ellipsis/);
+  const placeholder = style.match(/\.chat-compose \.compose-editor:empty::before \{[^}]*\}/)?.[0] ?? "";
+  assert.match(placeholder, /text-overflow:\s*ellipsis/);
 });
 
 test("a small window keeps the stored drawer preference instead of rewriting it", () => {

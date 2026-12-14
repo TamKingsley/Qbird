@@ -858,6 +858,13 @@ button:focus-visible {
   content: attr(data-placeholder);
   color: var(--text-3);
   pointer-events: none;
+  /* One-line placeholder with an ellipsis: a narrow chat column must not
+     turn the hint into a three-line block (issue: side panel proportions). */
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .compose-editor .inline-image {
   position: relative;
@@ -3746,7 +3753,9 @@ body.ws-dragging {
 }
 .compose-staging {
   display: flex;
-  flex-wrap: wrap;
+  /* Keep staged files in one compact row: wrapping used to make the composer
+     grow taller and push the editor out of proportion after a file drop. */
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
   margin: 0 0 8px;
@@ -3754,6 +3763,9 @@ body.ws-dragging {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface-sunken);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
 }
 .compose-staging[hidden] {
   display: none;
@@ -3761,11 +3773,12 @@ body.ws-dragging {
 .staged-item {
   position: relative;
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   min-width: 56px;
-  max-width: 180px;
-  height: 56px;
+  width: 132px;
+  height: 44px;
   border-radius: 8px;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -3804,13 +3817,15 @@ body.ws-dragging {
   background: var(--accent);
 }
 .staged-name {
+  width: 100%;
   font-size: 11.5px;
   color: var(--text-2);
   padding: 0 10px;
-  word-break: break-all;
-  line-height: 1.35;
-  max-height: 44px;
+  /* Single line with ellipsis: long names stay inside the compact chip. */
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.35;
 }
 .staged-remove {
   position: absolute;
@@ -4865,7 +4880,11 @@ body.ws-dragging {
    below its floor. The declared 920px window minimum keeps this off in normal
    use; it is the guard for a side workspace (or an embedded view) that eats
    the columns row. */
-@container chat-columns (max-width: 599px) {
+/* Float the drawer above the chat once the columns row is too narrow to keep
+   both readable. 599px left a ~920px window with a ~300px chat column, which
+   made the composer and bubbles look squeezed; 700px keeps the floor while a
+   1024px window still gets a comfortable inline drawer. */
+@container chat-columns (max-width: 700px) {
   .chat-side:not(.collapsed) {
     position: absolute;
     top: 0;
@@ -4875,6 +4894,9 @@ body.ws-dragging {
     width: min(var(--side-width, 280px), calc(100cqw - 120px));
     box-shadow: -18px 0 40px rgba(80, 60, 40, .2);
   }
+  /* The keyboard hint wraps into its own row in a narrow column and makes the
+     send button look detached from the toolbar icons. */
+  .compose-hint { display: none; }
 }
 .side-resizer { position: absolute; left: -3px; top: 0; bottom: 0; z-index: 1; width: 6px; cursor: col-resize; }
 .side-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px 12px; overflow-y: auto; }

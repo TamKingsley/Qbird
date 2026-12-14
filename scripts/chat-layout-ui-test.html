@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Chat layout regression</title>
+    <link rel="stylesheet" href="../src/theme.css" />
+    <link rel="stylesheet" href="../src/style.css" />
+    <style>
+      body { margin: 0; }
+      .shell { height: 720px; }
+      .rail { width: 70px; background: var(--surface-warm); border-right: 1px solid var(--line); }
+      .conversation-list { width: 250px; border-right: 1px solid var(--line); }
+      .self-chat.has-info { display: flex; flex-direction: column; min-width: 0; }
+    </style>
+  </head>
+  <body class="main-window">
+    <div class="shell">
+      <div class="rail"></div>
+      <div class="conversation-list"></div>
+      <section class="self-chat has-info">
+        <div class="chat-columns">
+          <div class="chat-main">
+            <div class="chat-history"></div>
+            <div class="chat-compose">
+              <label>消息</label>
+              <div class="compose-staging" id="staging">
+                <div class="staged-item is-file"><span class="staged-name">档案导出情况（HB）.xlsx</span></div>
+                <div class="staged-item is-file"><span class="staged-name">普通文件单发确认接收.xlsx</span></div>
+              </div>
+              <div id="input" class="compose-editor" contenteditable="true" data-placeholder="写点什么，或把文件/图片拖进窗口…"></div>
+              <div class="compose-toolbar">
+                <div class="tool-left"><button class="tool-btn">☺</button></div>
+                <div class="tool-right"><span class="compose-hint">Enter 发送 · Shift+Enter 换行</span><button class="send-btn">发送</button></div>
+              </div>
+              <p id="file-status">已添加2个附件：图片已插入光标位置，点「发送」一起发出。</p>
+            </div>
+          </div>
+          <aside class="chat-side" id="side" style="--side-width:280px">
+            <div class="side-body">
+              <div class="side-card"><strong>23PCS</strong><p>在线 · 查看名片</p></div>
+              <div class="side-card"><p>查找聊天内容</p><p>消息免打扰</p><p>置顶会话</p></div>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </div>
+    <script type="module">
+      const results = [];
+      const check = (name, ok) => results.push(`${ok ? "PASS" : "FAIL"} ${name}`);
+      const staging = document.querySelector("#staging");
+      const side = document.querySelector("#side");
+      const hint = document.querySelector(".compose-hint");
+      const input = document.querySelector("#input");
+      check("staging is a single row", getComputedStyle(staging).flexWrap === "nowrap");
+      check("staging scrolls horizontally", getComputedStyle(staging).overflowX === "auto");
+      check("stage item is compact", document.querySelector(".staged-item").getBoundingClientRect().height <= 46);
+      check("placeholder is one line", getComputedStyle(input, "::before").textOverflow === "ellipsis");
+      // At 880px CSS width the columns row is ~560px, so the drawer floats and
+      // the chat keeps its full width.
+      const chatWidth = document.querySelector(".chat-main").getBoundingClientRect().width;
+      check("drawer floats over chat in narrow window", getComputedStyle(side).position === "absolute");
+      check("chat column keeps its width", chatWidth >= 540);
+      check("hint hidden in narrow column", getComputedStyle(hint).display === "none");
+      document.querySelector("#file-status").textContent = JSON.stringify(results);
+      document.title = results.every((x) => x.startsWith("PASS")) ? "layout: PASS" : "layout: FAIL";
+    </script>
+  </body>
+</html>
