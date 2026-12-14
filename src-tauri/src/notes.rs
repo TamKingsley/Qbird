@@ -360,6 +360,34 @@ pub fn restore_sticky_windows(app: &tauri::AppHandle, state: &NoteState) {
     }
 }
 
+/// Reads/writes the standalone notes export file chosen by the user in the
+/// notes window. Kept deliberately narrow (JSON, bounded size) so the frontend
+/// can back up notes and reminders without a general-purpose filesystem API.
+#[tauri::command]
+pub fn v1_notes_read_json(path: String) -> Result<String, String> {
+    let path = Path::new(&path);
+    if path.extension().and_then(|value| value.to_str()) != Some("json") {
+        return Err("便签备份文件必须是 .json".to_owned());
+    }
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err("便签备份文件过大".to_owned());
+    }
+    String::from_utf8(bytes).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn v1_notes_write_json(path: String, content: String) -> Result<(), String> {
+    let path = Path::new(&path);
+    if path.extension().and_then(|value| value.to_str()) != Some("json") {
+        return Err("便签备份文件必须是 .json".to_owned());
+    }
+    if content.len() > 64 * 1024 * 1024 {
+        return Err("便签数据超过备份大小限制".to_owned());
+    }
+    std::fs::write(path, content).map_err(|error| error.to_string())
+}
+
 /// Raises the main window and hands the conversation/message target to it.
 /// The backend is used here (instead of a window-to-window emit) so the event
 /// survives the main window being hidden in the tray.

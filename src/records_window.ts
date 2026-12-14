@@ -3,6 +3,7 @@ import "./records.css";
 import { invoke } from "@tauri-apps/api/core";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { t } from "./i18n";
+import { showAlert, showConfirm } from "./notes_dialog";
 import { loadChatDisplay, getShowSeconds } from "./chat_prefs";
 import {
   historyDateRange,
@@ -331,7 +332,7 @@ function render(): void {
   document.getElementById("records-close")!.addEventListener("click", () => {
     void invoke("v1_close_current_window").catch((error) => {
       console.error("close failed", error);
-      window.alert(`${t("关闭窗口失败：")}${String(error)}`);
+      void showAlert(`${t("关闭窗口失败：")}${String(error)}`);
     });
   });
   const search = document.getElementById("records-search") as HTMLInputElement;
@@ -485,7 +486,9 @@ async function exportArchive(selectedOnly: boolean): Promise<void> {
 async function deleteSelected(): Promise<void> {
   if (!selected.size) return;
   if (
-    !window.confirm(`${t("确定删除所选的")}${selected.size}${t("条聊天记录吗？删除后不可恢复。")}`)
+    !(await showConfirm(
+      `${t("确定删除所选的")}${selected.size}${t("条聊天记录吗？删除后不可恢复。")}`,
+    ))
   )
     return;
   try {
@@ -494,7 +497,7 @@ async function deleteSelected(): Promise<void> {
     await loadRows();
     render();
   } catch (error) {
-    window.alert(`${t("删除失败：")}${String(error)}`);
+    void showAlert(`${t("删除失败：")}${String(error)}`);
   }
 }
 

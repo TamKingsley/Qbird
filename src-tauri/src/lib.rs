@@ -409,6 +409,8 @@ pub fn run() {
             notes::v1_notes_attach_from_path,
             notes::v1_notes_delete_image,
             notes::v1_notes_image,
+            notes::v1_notes_read_json,
+            notes::v1_notes_write_json,
             notes::v1_notes_snooze,
             notes::v1_notes_flush,
             notes::v1_notes_open_window,

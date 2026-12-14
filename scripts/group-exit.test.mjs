@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import {
   GROUP_EXIT_KEYS,
@@ -26,29 +26,23 @@ test("each exit kind uses its own i18n key", () => {
   ]);
 });
 
-test("accepting the dialog reports the exit kind", () => {
+test("accepting the dialog reports the exit kind", async () => {
   const asked = [];
   const confirm = (message) => {
     asked.push(message);
     return true;
   };
-  assert.equal(confirmGroupExit(false, stub, confirm), "leave");
-  assert.equal(confirmGroupExit(true, stub, confirm), "dissolve");
+  assert.equal(await confirmGroupExit(false, stub, confirm), "leave");
+  assert.equal(await confirmGroupExit(true, stub, confirm), "dissolve");
   assert.deepEqual(asked, ["group.leave.confirm", "group.dissolve.confirm"]);
 });
 
-test("dismissing the dialog reports nothing so no work runs", () => {
-  assert.equal(
-    confirmGroupExit(false, stub, () => false),
-    null,
-  );
-  assert.equal(
-    confirmGroupExit(true, stub, () => false),
-    null,
-  );
+test("dismissing the dialog reports nothing so no work runs", async () => {
+  assert.equal(await confirmGroupExit(false, stub, () => false), null);
+  assert.equal(await confirmGroupExit(true, stub, () => false), null);
 });
 
-test("the question is translated at call time, not captured once", () => {
+test("the question is translated at call time, not captured once", async () => {
   const seen = [];
   const confirm = (message) => {
     seen.push(message);
@@ -56,8 +50,8 @@ test("the question is translated at call time, not captured once", () => {
   };
   const english = (key) => `en:${key}`;
   const traditional = (key) => `tw:${key}`;
-  confirmGroupExit(false, english, confirm);
-  confirmGroupExit(false, traditional, confirm);
+  await confirmGroupExit(false, english, confirm);
+  await confirmGroupExit(false, traditional, confirm);
   assert.deepEqual(seen, ["en:group.leave.confirm", "tw:group.leave.confirm"]);
 });
 
@@ -79,4 +73,14 @@ test("localized copy states that local history is preserved", () => {
     source.includes("之后可在会话列表里删除"),
     "owner copy must say where history can be deleted",
   );
+});
+
+test("all windows use in-app dialogs instead of native prompt, confirm or alert", () => {
+  const files = readdirSync(new URL("../src", import.meta.url), { recursive: true }).filter(
+    (name) => String(name).endsWith(".ts"),
+  );
+  for (const name of files) {
+    const source = readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /window\.(confirm|prompt|alert)/, `native dialog left in ${name}`);
+  }
 });

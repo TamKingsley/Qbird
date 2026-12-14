@@ -19,6 +19,7 @@ import {
 import { isForwardCard, openForwardDetail, sendMergedForward } from "./merged_forward";
 import { createNoteFromForward } from "./notes_bridge";
 import { t, trError } from "./i18n";
+import { showConfirm } from "./notes_dialog";
 import { formatStamp } from "./chat_prefs";
 import { loadUntilFound } from "./search_navigation";
 import { groupedMessage, messageAvatar } from "./message_avatar";
@@ -443,7 +444,7 @@ export class DirectChat {
 
   /// Only this device loses the conversation; no wire message is sent.
   async clearHistory(): Promise<void> {
-    if (!this.peer || !window.confirm(t("确定清空本机的聊天记录吗？对方的设备不受影响。"))) return;
+    if (!this.peer || !(await showConfirm(t("确定清空本机的聊天记录吗？对方的设备不受影响。")))) return;
     const peer = this.peer,
       generation = this.generation;
     try {

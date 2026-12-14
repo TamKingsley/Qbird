@@ -7,11 +7,28 @@ import "./style.css";
 import "./notes.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { t, trError } from "./i18n";
-import { showImage } from "./image_viewer";
 import { gotoMessage } from "./notes_bridge";
 import { renderMarkdown } from "./markdown";
+import { parseQuickCapture } from "./notes_quick_capture";
+import { isRichBody, noteSnippet, unwrapRichHtml, wrapRichHtml } from "./notes_richtext";
+import {
+  createRichEditor,
+  fileToThumbnailDataUrl,
+  hydrateRichImages,
+} from "./notes_richtext_editor";
+import { showImage } from "./image_viewer";
+import { showConfirm } from "./notes_dialog";
+import pkg from "../package.json";
+import {
+  NOTE_FONTS,
+  REMIND_PRESETS,
+  fontStack,
+  readNoteFont,
+  reminderPresetEpoch,
+  writeNoteFont,
+} from "./notes_prefs";
 import { toolIcon } from "./ui_icons";
 
 type SourceRef = { messageId: string; sender: string; ts: number; preview: string };
@@ -45,17 +62,39 @@ type NoteItem = {
   images: NoteImage[];
 };
 
-type Filter = "all" | "note" | "todo" | "open";
+type Filter = "all" | "open";
+type MainTab = "note" | "todo";
+type LinkTarget = { kind: "direct" | "group"; id: string; name: string };
+type NotesBackupImage = { id: string; fileName: string; dataUrl: string };
+type NotesBackupItem = NoteItem & { embeddedImages: NotesBackupImage[] };
+type NotesBackup = { version: 1; exportedAt: number; items: NotesBackupItem[] };
+type LinkHit = {
+  conversation_kind: string;
+  conversation_id: string;
+  conversation_name: string;
+  message_id: string;
+  sender: string;
+  sender_name: string;
+  body: string;
+  created_at: number;
+  kind: string;
+};
 
 const app = document.getElementById("app") as HTMLElement;
 let items: NoteItem[] = [];
 let selectedId: string | null = null;
 let filter: Filter = "all";
+let mainTab: MainTab = "note";
+let activeTag: string | null = null;
 let query = "";
 let saveTimer = 0;
 let statusText = "";
-/** Notes detail body: raw Markdown editing vs rendered preview. */
-let bodyPreview = false;
+/** WYSIWYG is the only visible mode; source is a small advanced toggle. */
+let showSource = false;
+let linkTarget: LinkTarget | null = null;
+let linkTab: "direct" | "group" = "direct";
+let linkHits: LinkHit[] = [];
+let linkSelected = new Set<string>();
 const imageCache = new Map<string, string>();
 
 function stamp(seconds: number): string {
@@ -66,7 +105,33 @@ function stamp(seconds: number): string {
 }
 
 function snippet(item: NoteItem): string {
-  return (item.body || item.sourceRefs[0]?.preview || "").replace(/\s+/g, " ").slice(0, 60);
+  return noteSnippet(item.body) || noteSnippet(item.sourceRefs[0]?.preview ?? "");
+}
+
+function persistInlineImageSource(item: NoteItem, id: string, url: string): void {
+  const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  const safeId = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const next = item.body.replace(
+    new RegExp(`<img data-note-image="${safeId}"[^>]*>`, "g"),
+    `<img data-note-image="${id}" src="${escaped}">`,
+  );
+  if (next !== item.body) {
+    item.body = next;
+    scheduleSave(item);
+  }
+}
+
+async function loadInlineImage(id: string): Promise<string | null> {
+  const cached = imageCache.get(id);
+  if (cached) return cached;
+  try {
+    const preview = await invoke<{ data_url: string } | null>("v1_notes_image", { imageId: id });
+    if (!preview) return null;
+    imageCache.set(id, preview.data_url);
+    return preview.data_url;
+  } catch {
+    return null;
+  }
 }
 
 function selected(): NoteItem | null {
@@ -76,16 +141,28 @@ function selected(): NoteItem | null {
 function filtered(): NoteItem[] {
   const needle = query.toLowerCase();
   return items.filter((item) => {
-    if (filter === "note" && item.kind !== "note") return false;
-    if (filter === "todo" && item.kind !== "todo") return false;
+    if (item.kind !== mainTab) return false;
     if (filter === "open" && item.done) return false;
+    if (activeTag && !item.tags.includes(activeTag)) return false;
     if (!needle) return true;
     return (
       item.title.toLowerCase().includes(needle) ||
       item.body.toLowerCase().includes(needle) ||
+      item.tags.some((tag) => tag.toLowerCase().includes(needle)) ||
       item.sourceRefs.some((ref) => ref.preview.toLowerCase().includes(needle))
     );
   });
+}
+
+/** Tags sorted by frequency: the most used way to find a note comes first. */
+function allTags(): { tag: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    for (const tag of item.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 }
 
 function notify(message: string): void {
@@ -106,10 +183,294 @@ async function load(): Promise<void> {
 }
 
 function paint(): void {
+  paintTagFilters();
   paintList();
   paintDetail();
   const status = app.querySelector<HTMLElement>("#notes-status");
   if (status) status.textContent = statusText;
+}
+
+function paintTagFilters(): void {
+  const row = app.querySelector<HTMLElement>("#notes-tag-filters");
+  if (!row) return;
+  row.replaceChildren();
+  const tags = allTags();
+  if (!tags.length) return;
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.className = `notes-tag-filter${activeTag === null ? " selected" : ""}`;
+  clear.textContent = t("全部");
+  clear.addEventListener("click", () => {
+    activeTag = null;
+    paint();
+  });
+  row.append(clear);
+  for (const { tag, count } of tags) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = `notes-tag-filter${activeTag === tag ? " selected" : ""}`;
+    chip.textContent = `#${tag} ${count}`;
+    chip.addEventListener("click", () => {
+      activeTag = activeTag === tag ? null : tag;
+      paint();
+    });
+    row.append(chip);
+  }
+}
+
+function closeLinkPicker(): void {
+  app.querySelector("#notes-link-overlay")?.remove();
+}
+
+function linkEmpty(node: HTMLElement, text: string): void {
+  node.replaceChildren();
+  const empty = document.createElement("p");
+  empty.className = "notes-link-empty";
+  empty.textContent = text;
+  node.append(empty);
+}
+
+async function loadLinkConversations(modal: HTMLElement): Promise<void> {
+  const list = modal.querySelector<HTMLElement>(".notes-link-convs");
+  if (!list) return;
+  list.replaceChildren();
+  try {
+    if (linkTab === "direct") {
+      const contacts =
+        await invoke<{ fingerprint: string; display_name: string; remark: string | null }[]>(
+          "v1_list_contacts",
+        );
+      for (const contact of contacts) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "notes-link-conv";
+        button.textContent = contact.remark || contact.display_name;
+        button.addEventListener("click", () => {
+          linkTarget = { kind: "direct", id: contact.fingerprint, name: button.textContent ?? "" };
+          linkHits = [];
+          linkSelected.clear();
+          for (const node of list.querySelectorAll(".notes-link-conv")) {
+            node.classList.toggle("selected", node === button);
+          }
+          void runLinkSearch(modal);
+        });
+        list.append(button);
+      }
+    } else {
+      const groups = await invoke<{ id: string; name: string }[]>("v1_list_groups");
+      for (const group of groups) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "notes-link-conv";
+        button.textContent = group.name;
+        button.addEventListener("click", () => {
+          linkTarget = { kind: "group", id: group.id, name: group.name };
+          linkHits = [];
+          linkSelected.clear();
+          for (const node of list.querySelectorAll(".notes-link-conv")) {
+            node.classList.toggle("selected", node === button);
+          }
+          void runLinkSearch(modal);
+        });
+        list.append(button);
+      }
+    }
+    if (!list.children.length) linkEmpty(list, t("暂无可选会话"));
+  } catch {
+    linkEmpty(list, t("读取会话失败"));
+  }
+}
+
+function renderLinkHits(modal: HTMLElement): void {
+  const hitsNode = modal.querySelector<HTMLElement>(".notes-link-hits");
+  const preview = modal.querySelector<HTMLElement>(".notes-link-preview");
+  if (!hitsNode || !preview) return;
+  hitsNode.replaceChildren();
+  preview.replaceChildren();
+  for (const hit of linkHits) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = `notes-link-hit${linkSelected.has(hit.message_id) ? " selected" : ""}`;
+    const previewText = hit.body.replace(/\s+/g, " ").slice(0, 60);
+    row.textContent = `${hit.sender_name}：${previewText}`;
+    row.addEventListener("click", () => {
+      if (linkSelected.has(hit.message_id)) linkSelected.delete(hit.message_id);
+      else linkSelected.add(hit.message_id);
+      renderLinkHits(modal);
+    });
+    hitsNode.append(row);
+  }
+  if (!linkHits.length)
+    linkEmpty(hitsNode, linkTarget ? t("没有匹配的记录") : t("先选一个好友或群"));
+  for (const hit of linkHits.filter((entry) => linkSelected.has(entry.message_id))) {
+    const card = document.createElement("div");
+    card.className = "notes-link-card";
+    const label = document.createElement("div");
+    label.className = "notes-link-card-label";
+    label.textContent = `${t("来自")} · ${linkTarget?.name ?? hit.conversation_name}`;
+    const body = document.createElement("div");
+    body.className = "notes-link-card-body";
+    body.textContent = `${hit.sender_name}：${hit.body.replace(/\s+/g, " ")}`;
+    const jump = document.createElement("button");
+    jump.type = "button";
+    jump.className = "notes-source-jump";
+    jump.textContent = t("跳转原消息");
+    jump.addEventListener("click", () => {
+      void gotoMessage({
+        kind: hit.conversation_kind,
+        id: hit.conversation_id,
+        messageId: hit.message_id,
+        name: hit.conversation_name,
+      }).catch(() => notify(t("跳转失败")));
+    });
+    card.append(label, body, jump);
+    preview.append(card);
+  }
+  if (!preview.children.length) linkEmpty(preview, t("勾选记录后在这里预览"));
+}
+
+async function runLinkSearch(modal: HTMLElement): Promise<void> {
+  const hitsNode = modal.querySelector<HTMLElement>(".notes-link-hits");
+  const query =
+    modal.querySelector<HTMLInputElement>(".notes-link-search-input")?.value.trim() ?? "";
+  if (!hitsNode) return;
+  if (!linkTarget) {
+    linkEmpty(hitsNode, t("先选一个好友或群"));
+    return;
+  }
+  if (!query) {
+    // Recent messages are loaded directly so an unverified contact (which the
+    // cross-conversation search filters out) still shows its records here.
+    try {
+      const target = linkTarget;
+      const recent =
+        target.kind === "direct"
+          ? await invoke<
+              { id: string; sender: string; body: string; created_at: number; kind: string }[]
+            >("v1_list_messages", { peer: target.id, limit: 50, offset: 0 })
+          : await invoke<
+              { id: string; sender_name: string; body: string; created_at: number; kind: string }[]
+            >("v1_list_group", { groupId: target.id, limit: 50, before: null });
+      linkHits = recent.map((message) => ({
+        conversation_kind: target.kind,
+        conversation_id: target.id,
+        conversation_name: target.name,
+        message_id: message.id,
+        sender: "",
+        sender_name: "sender_name" in message ? message.sender_name : message.sender,
+        body: message.body,
+        created_at: message.created_at,
+        kind: message.kind,
+      }));
+      linkSelected.clear();
+      renderLinkHits(modal);
+      return;
+    } catch {
+      // Fall through to the filtered search; it may still work for this peer.
+    }
+  }
+  try {
+    linkHits = await invoke<LinkHit[]>("v1_search_all", {
+      query,
+      category: "all",
+      conversationKind: linkTarget.kind,
+      conversationId: linkTarget.id,
+      limit: 50,
+      offset: 0,
+    });
+    linkSelected.clear();
+    renderLinkHits(modal);
+  } catch {
+    linkEmpty(hitsNode, t("搜索失败"));
+  }
+}
+
+async function openLinkPicker(item: NoteItem): Promise<void> {
+  closeLinkPicker();
+  linkTarget = null;
+  linkHits = [];
+  linkSelected.clear();
+  linkTab = "direct";
+  const overlay = document.createElement("div");
+  overlay.id = "notes-link-overlay";
+  overlay.className = "notes-link-overlay";
+  overlay.innerHTML = `
+    <div class="notes-link-modal">
+      <div class="notes-link-head"><strong>${t("关联对话")}</strong><button type="button" data-action="link-close">×</button></div>
+      <div class="notes-link-tabs">
+        <button type="button" data-tab="direct">${t("好友")}</button>
+        <button type="button" data-tab="group">${t("群")}</button>
+      </div>
+      <input class="notes-link-search-input" type="search" placeholder="${t("搜索消息，留空显示最近记录")}" aria-label="${t("搜索消息")}">
+      <div class="notes-link-columns">
+        <div><div class="notes-link-label">${t("会话")}</div><div class="notes-link-convs"></div></div>
+        <div><div class="notes-link-label">${t("记录")}</div><div class="notes-link-hits"></div></div>
+        <div><div class="notes-link-label">${t("预览")}</div><div class="notes-link-preview"></div></div>
+      </div>
+      <div class="notes-link-foot">
+        <button type="button" data-action="link-cancel">${t("取消")}</button>
+        <button type="button" data-action="link-confirm">${t("添加关联")}</button>
+      </div>
+    </div>`;
+  app.append(overlay);
+  overlay.querySelector('[data-action="link-close"]')?.addEventListener("click", closeLinkPicker);
+  overlay.querySelector('[data-action="link-cancel"]')?.addEventListener("click", closeLinkPicker);
+  overlay.addEventListener("click", (event) => {
+    if (event.target === overlay) closeLinkPicker();
+  });
+  for (const tab of overlay.querySelectorAll<HTMLButtonElement>("[data-tab]")) {
+    tab.addEventListener("click", () => {
+      linkTab = tab.dataset.tab === "group" ? "group" : "direct";
+      linkTarget = null;
+      linkHits = [];
+      linkSelected.clear();
+      for (const node of overlay.querySelectorAll(".notes-link-tabs button")) {
+        node.classList.toggle("selected", node === tab);
+      }
+      void loadLinkConversations(overlay);
+      void runLinkSearch(overlay);
+    });
+  }
+  let searchTimer = 0;
+  overlay
+    .querySelector<HTMLInputElement>(".notes-link-search-input")
+    ?.addEventListener("input", () => {
+      window.clearTimeout(searchTimer);
+      searchTimer = window.setTimeout(() => void runLinkSearch(overlay), 250);
+    });
+  overlay.querySelector('[data-action="link-confirm"]')?.addEventListener("click", () => {
+    if (!linkTarget) {
+      notify(t("先选一个好友或群"));
+      return;
+    }
+    const refs = linkHits
+      .filter((hit) => linkSelected.has(hit.message_id))
+      .map((hit) => ({
+        messageId: hit.message_id,
+        sender: hit.sender_name,
+        ts: hit.created_at,
+        preview: hit.body.replace(/\s+/g, " ").slice(0, 40),
+      }));
+    if (!refs.length) {
+      notify(t("至少选一条记录"));
+      return;
+    }
+    void (async () => {
+      const target = linkTarget;
+      if (!target) return;
+      await patch(item, {
+        sourceKind: target.kind,
+        sourceId: target.id,
+        sourceName: target.name,
+        sourceRefs: refs,
+      });
+      closeLinkPicker();
+      notify(t("已关联对话"));
+    })().catch(() => notify(t("关联失败")));
+  });
+  overlay.querySelector(".notes-link-tabs [data-tab='direct']")?.classList.add("selected");
+  await loadLinkConversations(overlay);
+  renderLinkHits(overlay);
 }
 
 function paintList(): void {
@@ -121,8 +482,10 @@ function paintList(): void {
     const empty = document.createElement("p");
     empty.className = "notes-empty";
     empty.textContent = items.length
-      ? t("没有匹配的便签")
-      : t("还没有便签，选中聊天消息转发到「转到便签/待办」即可创建");
+      ? t("没有匹配的内容")
+      : mainTab === "todo"
+        ? t("在上方写一句，回车就能记一条提醒")
+        : t("在上方随手写一句就能记下；也可以在聊天里选中消息，转发到「转到便签/待办」");
     list.append(empty);
     return;
   }
@@ -139,6 +502,15 @@ function paintList(): void {
     kind.innerHTML = toolIcon(item.kind === "todo" ? "todo" : "note");
     kind.title = t(item.kind === "todo" ? "待办" : "便签");
     head.append(kind);
+    // Keep the chat-conversation link visible in the list: this is the note
+    // feature that can jump back to the exact message it came from.
+    if (item.sourceKind && item.sourceRefs.length) {
+      const source = document.createElement("span");
+      source.className = "notes-card-source";
+      source.textContent = t("聊天");
+      source.title = t("来自聊天消息，可跳转查看上下文");
+      head.append(source);
+    }
     if (item.kind === "todo") {
       const check = document.createElement("span");
       check.className = `notes-check${item.done ? " on" : ""}`;
@@ -222,7 +594,11 @@ function paintDetail(): void {
   del.className = "notes-delete";
   del.textContent = t("删除");
   del.addEventListener("click", () => void remove(item));
-  head.append(spacer, pin, del);
+  const link = document.createElement("button");
+  link.className = "notes-pin";
+  link.textContent = t("关联对话");
+  link.addEventListener("click", () => void openLinkPicker(item));
+  head.append(spacer, link, pin, del);
 
   // Title + body, autosaved.
   const title = document.createElement("input");
@@ -234,113 +610,94 @@ function paintDetail(): void {
     item.title = title.value;
     scheduleSave(item);
   });
-  // Markdown body: a textarea for raw editing plus a rendered preview, toggled
-  // by a small toolbar. Rendering uses the same safe renderer as the desktop
-  // sticky note, so both views always agree.
+  // One editing surface only. Source view is an advanced link, not a mode tab.
   const bodyBlock = document.createElement("div");
   bodyBlock.className = "notes-body-block";
   const bodyTools = document.createElement("div");
   bodyTools.className = "notes-body-tools";
-  for (const [mode, label] of [
-    ["edit", t("编辑")],
-    ["preview", t("预览")],
-  ] as const) {
-    const tab = document.createElement("button");
-    tab.type = "button";
-    tab.className = `notes-body-tab${(mode === "preview") === bodyPreview ? " selected" : ""}`;
-    tab.textContent = label;
-    tab.addEventListener("click", () => {
-      if (bodyPreview === (mode === "preview")) return;
-      // Flush any pending edit before switching to preview so it shows latest.
-      if (bodyPreview) void flushSave(item);
-      bodyPreview = mode === "preview";
-      paintDetail();
-    });
-    bodyTools.append(tab);
+  const sourceLink = document.createElement("button");
+  sourceLink.type = "button";
+  sourceLink.className = "notes-source-link";
+  sourceLink.textContent = showSource ? t("返回图文") : t("查看源码");
+  sourceLink.addEventListener("click", () => {
+    void flushSave(item);
+    showSource = !showSource;
+    paintDetail();
+  });
+  // Typography without memorising syntax: a font picker plus one-click format
+  // buttons that write the Markdown for the user.
+  const fontSelect = document.createElement("select");
+  fontSelect.className = "notes-font-select";
+  fontSelect.title = t("字体");
+  for (const font of NOTE_FONTS) {
+    const option = document.createElement("option");
+    option.value = font.value;
+    option.textContent = t(font.label);
+    fontSelect.append(option);
   }
-  const mdHint = document.createElement("span");
-  mdHint.className = "notes-body-hint";
-  mdHint.textContent = t("支持 Markdown：# 标题、**粗体**、- 列表、`代码`");
-  bodyTools.append(mdHint);
-
-  const body = document.createElement("textarea");
-  body.className = "notes-body-input";
-  body.value = item.body;
-  body.placeholder = t("写点什么…（支持 Markdown）");
-  body.hidden = bodyPreview;
-  body.addEventListener("input", () => {
-    item.body = body.value;
-    scheduleSave(item);
-    const preview = bodyBlock.querySelector<HTMLElement>(".md-body");
-    if (preview) preview.innerHTML = renderMarkdown(item.body);
-  });
-  body.addEventListener("blur", () => void flushSave(item));
-  body.addEventListener("paste", (event) => {
-    // An image on the clipboard becomes a note attachment instead of noise in
-    // the text body.
-    const file = [...(event.clipboardData?.files ?? [])].find((entry) =>
-      entry.type.startsWith("image/"),
-    );
-    if (!file) return;
-    event.preventDefault();
-    void saveImageFile(item, file);
-  });
-
-  const previewNode = document.createElement("div");
-  previewNode.className = "notes-body-preview md-body";
-  previewNode.innerHTML = renderMarkdown(item.body);
-  previewNode.hidden = !bodyPreview;
-  bodyBlock.append(bodyTools, body, previewNode);
-
-  // Images: thumbnails plus add/paste actions (attachments live in
-  // notes_attachments; the store does the atomic copy).
-  const imageBlock = document.createElement("div");
-  imageBlock.className = "notes-images-block";
-  if (item.images.length) {
-    const row = document.createElement("div");
-    row.className = "notes-images";
-    for (const image of item.images) {
-      const cell = document.createElement("div");
-      cell.className = "notes-image-cell";
-      const img = document.createElement("img");
-      img.alt = image.fileName;
-      const cached = imageCache.get(image.id);
-      if (cached) img.src = cached;
-      else
-        void invoke<{ name: string; data_url: string } | null>("v1_notes_image", {
-          imageId: image.id,
-        }).then((preview) => {
-          if (preview) {
-            imageCache.set(image.id, preview.data_url);
-            img.src = preview.data_url;
-          }
-        });
-      img.addEventListener("click", () => {
-        const url = imageCache.get(image.id);
-        if (url) void showImage(url);
-      });
-      const drop = document.createElement("button");
-      drop.className = "notes-image-drop";
-      drop.textContent = "×";
-      drop.title = t("删除图片");
-      drop.addEventListener("click", () => void removeImage(item, image));
-      cell.append(img, drop);
-      row.append(cell);
+  fontSelect.value = readNoteFont(item.id);
+  fontSelect.addEventListener("change", () => {
+    writeNoteFont(item.id, fontSelect.value);
+    const stack = fontStack(fontSelect.value);
+    for (const node of bodyBlock.querySelectorAll<HTMLElement>(
+      ".notes-body-input, .md-body, .rich-area",
+    )) {
+      node.style.fontFamily = stack;
     }
-    imageBlock.append(row);
+  });
+  bodyTools.append(fontSelect, sourceLink);
+  const font = fontStack(readNoteFont(item.id));
+  if (!showSource) {
+    let html = isRichBody(item.body) ? unwrapRichHtml(item.body) : renderMarkdown(item.body);
+    // Old notes kept images as separate attachments; surface them inline so
+    // the attachment strip is no longer needed in the editing surface.
+    for (const image of item.images) {
+      if (!html.includes(`data-note-image="${image.id}"`)) {
+        html += `<img data-note-image="${image.id}">`;
+      }
+    }
+    const rich = createRichEditor({
+      html,
+      onChange: (next) => {
+        item.body = wrapRichHtml(next);
+        scheduleSave(item);
+      },
+      onImage: async (file) => {
+        const image = await saveImageFile(item, file, false);
+        if (!image) return null;
+        return { id: image.id, dataUrl: await fileToThumbnailDataUrl(file) };
+      },
+      onImageClick: (url) => void showImage(url),
+      placeholder: t("直接输入文字，粘贴或拖入图片即可图文混排"),
+    });
+    rich.style.fontFamily = font;
+    bodyBlock.append(rich);
+    void hydrateRichImages(rich, loadInlineImage, (id, url) =>
+      persistInlineImageSource(item, id, url),
+    );
+  } else {
+    const body = document.createElement("textarea");
+    body.className = "notes-body-input";
+    body.style.fontFamily = font;
+    body.value = item.body;
+    body.placeholder = t("源码模式：可直接编辑 Markdown 或富文本 HTML");
+    body.addEventListener("input", () => {
+      item.body = body.value;
+      scheduleSave(item);
+    });
+    body.addEventListener("blur", () => void flushSave(item));
+    body.addEventListener("paste", (event) => {
+      const file = [...(event.clipboardData?.files ?? [])].find((entry) =>
+        entry.type.startsWith("image/"),
+      );
+      if (!file) return;
+      event.preventDefault();
+      void saveImageFile(item, file);
+    });
+    bodyBlock.append(body);
   }
-  const imageActions = document.createElement("div");
-  imageActions.className = "notes-images-actions";
-  const addImage = document.createElement("button");
-  addImage.className = "notes-pin";
-  addImage.textContent = t("添加图片");
-  addImage.addEventListener("click", () => void addImageFromDialog(item));
-  const pasteImage = document.createElement("button");
-  pasteImage.className = "notes-pin";
-  pasteImage.textContent = t("粘贴剪贴板图片");
-  pasteImage.addEventListener("click", () => void pasteImageFromClipboard(item));
-  imageActions.append(addImage, pasteImage);
-  imageBlock.append(imageActions);
+  bodyBlock.prepend(bodyTools);
+
   // Personal tags: capsule chips with add/remove, autosaved like the title.
   const tagRow = document.createElement("div");
   tagRow.className = "notes-tag-row";
@@ -389,7 +746,7 @@ function paintDetail(): void {
   tagInput.addEventListener("blur", addTag);
   paintChips();
   tagRow.append(tagLabel, tagChips, tagInput);
-  detail.append(head, title, tagRow, bodyBlock, imageBlock);
+  detail.append(head, title, tagRow, bodyBlock);
 
   // Source reference card: every ref line jumps to its own message.
   if (item.sourceKind && item.sourceId && item.sourceRefs.length) {
@@ -434,7 +791,7 @@ function paintDetail(): void {
     detail.append(source);
   }
 
-  detail.append(reminderRow(item));
+  if (mainTab === "todo") detail.append(reminderRow(item));
 
   const meta = document.createElement("div");
   meta.className = "notes-meta";
@@ -508,7 +865,11 @@ function reminderRow(item: NoteItem): HTMLElement {
   return wrap;
 }
 
-async function saveImageFile(item: NoteItem, file: File): Promise<void> {
+async function saveImageFile(
+  item: NoteItem,
+  file: File,
+  repaint = true,
+): Promise<NoteImage | null> {
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const subtype = file.type.split("/")[1] ?? "png";
@@ -520,9 +881,11 @@ async function saveImageFile(item: NoteItem, file: File): Promise<void> {
       fileName: file.name || null,
     });
     item.images.push(image);
-    paintDetail();
+    if (repaint) paintDetail();
+    return image;
   } catch (error) {
     notify(trError(error, t("图片保存失败")));
+    return null;
   }
 }
 
@@ -618,7 +981,7 @@ async function toggleDone(item: NoteItem): Promise<void> {
 }
 
 async function remove(item: NoteItem): Promise<void> {
-  if (!window.confirm(t("确定删除这条便签吗？图片会一并删除。"))) return;
+  if (!(await showConfirm(t("确定删除这条便签吗？图片会一并删除。")))) return;
   try {
     await invoke("v1_notes_delete", { id: item.id });
     items = items.filter((entry) => entry.id !== item.id);
@@ -640,12 +1003,54 @@ async function removeImage(item: NoteItem, image: NoteImage): Promise<void> {
   }
 }
 
-async function createNote(): Promise<void> {
+async function createQuickCapture(kind: "note" | "todo"): Promise<void> {
+  const input = app.querySelector<HTMLInputElement>("#notes-capture");
+  const draft = parseQuickCapture(input?.value ?? "");
+  if (!draft) {
+    notify(t("写点内容再记下"));
+    input?.focus();
+    return;
+  }
+  const preset = app.querySelector<HTMLSelectElement>("#notes-remind-preset")?.value ?? "";
+  const remindAt = kind === "todo" ? reminderPresetEpoch(preset, Date.now() / 1000) : null;
   try {
-    const item = await invoke<NoteItem>("v1_notes_create", { input: { kind: "note" } });
+    const item = await invoke<NoteItem>("v1_notes_create", {
+      input: {
+        kind,
+        title: draft.title,
+        body: draft.body,
+        tags: draft.tags,
+        remindAt,
+      },
+    });
     items.unshift(item);
     selectedId = item.id;
     filter = "all";
+    activeTag = null;
+    query = "";
+    if (input) input.value = "";
+    const search = app.querySelector<HTMLInputElement>("#notes-search");
+    if (search) search.value = "";
+    for (const node of app.querySelectorAll<HTMLElement>(".notes-filter")) {
+      node.classList.toggle("selected", node.dataset.filter === "all");
+    }
+    const presetSelect = app.querySelector<HTMLSelectElement>("#notes-remind-preset");
+    if (presetSelect) presetSelect.value = "";
+    paint();
+    notify(kind === "todo" ? t("待办已记下") : t("已记下，可以继续写"));
+    input?.focus();
+  } catch (error) {
+    notify(trError(error, t("保存失败")));
+  }
+}
+
+async function createNote(): Promise<void> {
+  try {
+    const item = await invoke<NoteItem>("v1_notes_create", { input: { kind: mainTab } });
+    items.unshift(item);
+    selectedId = item.id;
+    filter = "all";
+    activeTag = null;
     paint();
     app.querySelector<HTMLInputElement>(".notes-title-input")?.focus();
   } catch (error) {
@@ -653,37 +1058,182 @@ async function createNote(): Promise<void> {
   }
 }
 
+function backupFileName(): string {
+  const now = new Date();
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `qbird-notes-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}.json`;
+}
+
+function dataUrlToBytes(dataUrl: string): Uint8Array {
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0) throw new Error("invalid image data");
+  const binary = atob(dataUrl.slice(comma + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+async function exportNotesBackup(): Promise<void> {
+  try {
+    const path = await saveFileDialog({
+      defaultPath: backupFileName(),
+      filters: [{ name: t("Qbird 便签备份"), extensions: ["json"] }],
+    });
+    if (typeof path !== "string") return;
+    const backupItems: NotesBackupItem[] = [];
+    for (const item of items) {
+      const embeddedImages: NotesBackupImage[] = [];
+      for (const image of item.images) {
+        try {
+          const preview = await invoke<{ data_url: string } | null>("v1_notes_image", {
+            imageId: image.id,
+          });
+          if (preview) {
+            embeddedImages.push({
+              id: image.id,
+              fileName: image.fileName,
+              dataUrl: preview.data_url,
+            });
+          }
+        } catch {
+          // Skip images whose file is missing; keep the note itself.
+        }
+      }
+      backupItems.push({ ...item, embeddedImages });
+    }
+    const backup: NotesBackup = {
+      version: 1,
+      exportedAt: Math.floor(Date.now() / 1000),
+      items: backupItems,
+    };
+    await invoke("v1_notes_write_json", { path, content: JSON.stringify(backup) });
+    notify(t("已导出 {n} 条便签与提醒", { n: backupItems.length }));
+  } catch (error) {
+    notify(trError(error, t("导出失败")));
+  }
+}
+
+async function importNotesBackup(): Promise<void> {
+  try {
+    const path = await openFileDialog({
+      multiple: false,
+      filters: [{ name: t("Qbird 便签备份"), extensions: ["json"] }],
+    });
+    if (typeof path !== "string") return;
+    if (!(await showConfirm(t("导入会追加便签与提醒，不会覆盖现有数据，继续吗？")))) return;
+    const raw = await invoke<string>("v1_notes_read_json", { path });
+    const backup = JSON.parse(raw) as NotesBackup;
+    if (backup.version !== 1 || !Array.isArray(backup.items)) throw new Error("invalid backup");
+    for (const saved of backup.items) {
+      const item = await invoke<NoteItem>("v1_notes_create", {
+        input: {
+          kind: saved.kind,
+          title: saved.title,
+          body: saved.body,
+          tags: saved.tags,
+          color: saved.color,
+          sourceKind: saved.sourceKind,
+          sourceId: saved.sourceId,
+          sourceName: saved.sourceName,
+          sourceRefs: saved.sourceRefs,
+          remindAt: saved.remindAt,
+          repeatIntervalSec: saved.repeatIntervalSec,
+        },
+      });
+      let body = saved.body;
+      for (const image of saved.embeddedImages ?? []) {
+        try {
+          const extension = image.dataUrl.match(/^data:image\/(\w+)/)?.[1] ?? "png";
+          const created = await invoke<NoteImage>("v1_notes_save_image", {
+            itemId: item.id,
+            bytes: dataUrlToBytes(image.dataUrl),
+            extension: extension === "jpeg" ? "jpg" : extension,
+            fileName: image.fileName,
+          });
+          body = body.split(image.id).join(created.id);
+        } catch {
+          // Keep the original reference if one image cannot be restored.
+        }
+      }
+      if (body !== saved.body) {
+        await invoke("v1_notes_update", { id: item.id, patch: { body } });
+      }
+      if (saved.done) await invoke("v1_notes_set_done", { id: item.id, done: true });
+    }
+    await load();
+    notify(t("已导入 {n} 条便签与提醒", { n: backup.items.length }));
+  } catch (error) {
+    notify(trError(error, t("导入失败")));
+  }
+}
+
+function updateShellChrome(): void {
+  for (const tab of app.querySelectorAll<HTMLElement>(".notes-main-tab")) {
+    tab.classList.toggle("selected", tab.dataset.tab === mainTab);
+  }
+  const capture = app.querySelector<HTMLButtonElement>('[data-action="quick-capture"]');
+  if (capture) capture.textContent = mainTab === "todo" ? t("记提醒") : t("记下");
+  const newButton = app.querySelector<HTMLButtonElement>('[data-action="new"]');
+  if (newButton) newButton.textContent = `＋ ${mainTab === "todo" ? t("空白提醒") : t("空白便签")}`;
+  const preset = app.querySelector<HTMLSelectElement>("#notes-remind-preset");
+  if (preset) preset.hidden = mainTab !== "todo";
+}
+
 function shell(): void {
   app.innerHTML = `
     <div class="notes-shell">
       <div class="notes-toolbar">
-        <h1>${t("便签")}</h1>
-        <input id="notes-search" class="notes-search" type="search" placeholder="${t("搜索便签")}" aria-label="${t("搜索便签")}">
+        <div class="notes-capture">
+          <input id="notes-capture" class="notes-capture-input" type="text" placeholder="${t("随手写一句，回车就记下（#标签 便于以后整理）")}" aria-label="${t("速记")}">
+          <button type="button" class="notes-capture-btn" data-action="quick-capture">${mainTab === "todo" ? t("记提醒") : t("记下")}</button>
+          <select id="notes-remind-preset" class="notes-remind-preset" aria-label="${t("提醒时间")}">
+            ${REMIND_PRESETS.map(
+              (preset) => `<option value="${preset.value}">${t(preset.label)}</option>`,
+            ).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="notes-main-tabs" role="tablist">
+        <button type="button" class="notes-main-tab${mainTab === "note" ? " selected" : ""}" data-tab="note">${t("便签")}</button>
+        <button type="button" class="notes-main-tab${mainTab === "todo" ? " selected" : ""}" data-tab="todo">${t("提醒")}</button>
+      </div>
+      <div class="notes-subbar">
+        <input id="notes-search" class="notes-search" type="search" placeholder="${t("搜索标题、内容、标签")}" aria-label="${t("搜索便签")}">
         <div class="notes-filters" role="tablist">
-          ${(["all", "note", "todo", "open"] as Filter[])
+          ${(["all", "open"] as Filter[])
             .map(
               (value) =>
                 `<button type="button" class="notes-filter${filter === value ? " selected" : ""}" data-filter="${value}">${
-                  value === "all"
-                    ? t("全部")
-                    : value === "note"
-                      ? t("便签")
-                      : value === "todo"
-                        ? t("待办")
-                        : t("未完成")
+                  value === "all" ? t("全部") : t("未完成")
                 }</button>`,
             )
             .join("")}
         </div>
-        <button type="button" class="notes-new" data-action="new">＋ ${t("新建")}</button>
+        <button type="button" class="notes-new" data-action="new">＋ ${mainTab === "todo" ? t("空白提醒") : t("空白便签")}</button>
       </div>
+      <div id="notes-tag-filters" class="notes-tag-filters" aria-label="${t("按标签筛选")}"></div>
       <div class="notes-body">
         <div id="notes-list" class="notes-list"></div>
         <div id="notes-detail" class="notes-detail"></div>
       </div>
-      <div class="notes-footer"><span id="notes-status" role="status"></span></div>
+      <div class="notes-footer">
+        <span id="notes-status" role="status"></span>
+        <div class="notes-footer-actions">
+          <button type="button" data-action="notes-export">${t("导出备份")}</button>
+          <button type="button" data-action="notes-import">${t("导入备份")}</button>
+          <span class="notes-version" title="${t("当前版本")}">${pkg.version}</span>
+        </div>
+      </div>
     </div>`;
 
+  app.querySelector<HTMLInputElement>("#notes-capture")?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void createQuickCapture(mainTab);
+  });
+  app.querySelector('[data-action="quick-capture"]')?.addEventListener("click", () => {
+    void createQuickCapture(mainTab);
+  });
   app.querySelector("#notes-search")?.addEventListener("input", (event) => {
     query = (event.target as HTMLInputElement).value.trim();
     paintList();
@@ -697,7 +1247,27 @@ function shell(): void {
       paintList();
     });
   }
+  for (const tab of app.querySelectorAll<HTMLButtonElement>(".notes-main-tab")) {
+    tab.addEventListener("click", () => {
+      const next = tab.dataset.tab === "todo" ? "todo" : "note";
+      if (next === mainTab) return;
+      mainTab = next;
+      filter = "all";
+      activeTag = null;
+      selectedId = null;
+      updateShellChrome();
+      paint();
+      app.querySelector<HTMLInputElement>("#notes-capture")?.focus();
+    });
+  }
   app.querySelector('[data-action="new"]')?.addEventListener("click", () => void createNote());
+  app
+    .querySelector('[data-action="notes-export"]')
+    ?.addEventListener("click", () => void exportNotesBackup());
+  app
+    .querySelector('[data-action="notes-import"]')
+    ?.addEventListener("click", () => void importNotesBackup());
+  updateShellChrome();
 }
 
 export async function runNotesWindow(): Promise<void> {
@@ -712,6 +1282,17 @@ export async function runNotesWindow(): Promise<void> {
     if (!items.some((item) => item.id === selectedId)) void load();
     else paint();
   }).catch(() => undefined);
+  // A desktop sticky can edit a note while this window stays open. Refresh the
+  // list in place so focus in the detail editor is never stolen.
+  void listen("qbird://notes-changed", () => {
+    void invoke<NoteItem[]>("v1_notes_list")
+      .then((fresh) => {
+        items = fresh;
+        paintTagFilters();
+        paintList();
+      })
+      .catch(() => undefined);
+  }).catch(() => undefined);
   // Flush the WAL when the window loses focus or closes: the editor's last
   // debounced write is also forced on blur, so nothing waits for a timer.
   window.addEventListener("blur", () => {
@@ -723,4 +1304,7 @@ export async function runNotesWindow(): Promise<void> {
     void invoke("v1_notes_flush").catch(() => undefined);
   });
   await load();
+  // Opening notes from the chat should land on the quick-capture box, not on
+  // a random old note: writing takes one keystroke without hunting for a form.
+  if (!initialId) app.querySelector<HTMLInputElement>("#notes-capture")?.focus();
 }

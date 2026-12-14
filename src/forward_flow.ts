@@ -8,6 +8,7 @@
 /// a stale or forged path cannot be forwarded.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { t, trError } from "./i18n";
+import { showConfirm } from "./notes_dialog";
 import { notesExperimentEnabled, type NoteForwardPayload } from "./notes_bridge";
 import { partsCopyText, type ForwardPart } from "./forward_parts";
 
@@ -177,7 +178,7 @@ export class ForwardFlow {
       return;
     }
     if (action === "forward-delete") {
-      if (!window.confirm(t("确定删除选中的消息吗？只删除本机记录。"))) return;
+      if (!(await showConfirm(t("确定删除选中的消息吗？只删除本机记录。")))) return;
       try {
         await this.hooks.remove(items.map((item) => item.id));
         this.cancel();

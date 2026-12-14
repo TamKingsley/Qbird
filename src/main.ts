@@ -27,6 +27,7 @@ import { workspace } from './workspace';
 import { linkifiedText } from './linkify';
 import { recallItems, showContextMenu, type ContextItem } from './context_menu';
 import { t, trError, getLang, setLang, syncLangToBackend, LANG_LABEL, type Lang } from './i18n';
+import { showConfirm } from "./notes_dialog";
 import { loadUntilFound } from './search_navigation';
 import { moreMenuHtml } from './more_menu';
 import { openNotesWindow, setNotesExperimentEnabled } from './notes_bridge';
@@ -3037,7 +3038,7 @@ async function restoreBackup(overwrite: boolean): Promise<void> {
   if (!isTauri() || backupBusy || !backupPath) return;
   if (
     overwrite &&
-    !window.confirm(t("覆盖恢复会先保存一份恢复前快照，然后用备份替换联系人与聊天数据。确认继续？"))
+    !(await showConfirm(t("覆盖恢复会先保存一份恢复前快照，然后用备份替换联系人与聊天数据。确认继续？")))
   )
     return;
   backupBusy = true;
@@ -3166,7 +3167,7 @@ async function verifyUserArchive(): Promise<void> {
 
 async function importUserArchive(): Promise<void> {
   if (!isTauri() || uaBusy || !uaManifest) return;
-  if (!window.confirm(t('ua.confirm', { name: uaManifest.nickname, id: uaManifest.qbird_id }))) return;
+  if (!(await showConfirm(t('ua.confirm', { name: uaManifest.nickname, id: uaManifest.qbird_id })))) return;
   uaBusy = true;
   uaNotice = t('ua.importing');
   render();
@@ -4541,7 +4542,7 @@ async function acceptContact(peer: string): Promise<void> {
 }
 
 async function declineContact(peer: string): Promise<void> {
-  if (!window.confirm(t("删除这条待确认的联系人请求？对方之后仍可再次添加你。"))) return;
+  if (!(await showConfirm(t("删除这条待确认的联系人请求？对方之后仍可再次添加你。")))) return;
   try {
     await invoke("v1_decline_contact", { fingerprint: peer });
     contactNotice = t("已移除待确认请求。");
@@ -4554,7 +4555,7 @@ async function declineContact(peer: string): Promise<void> {
 /// Removes a confirmed contact from the address book; local chat history stays.
 async function removeContact(contact: Contact, label: string): Promise<void> {
   if (!isTauri()) return;
-  if (!window.confirm(`${t("删除联系人")}「${label}」？聊天记录会保留在本机。`)) return;
+  if (!(await showConfirm(`${t("删除联系人")}「${label}」？聊天记录会保留在本机。`))) return;
   try {
     await invoke("v1_remove_contact", { fingerprint: contact.fingerprint });
     contactNotice = `${t("已删除")}「${label}」`;
@@ -4567,7 +4568,7 @@ async function removeContact(contact: Contact, label: string): Promise<void> {
 
 /// Leaves or dissolves a group from the address book card context menu.
 async function leaveGroupFromCard(group: Group): Promise<void> {
-  const kind = confirmGroupExit(group.is_owner, t);
+  const kind = await confirmGroupExit(group.is_owner, t, showConfirm);
   if (!kind) return;
   try {
     await invoke(groupExitCommand(kind), { groupId: group.id });
@@ -4792,7 +4793,7 @@ async function respondContactRequest(id: string, accept: boolean): Promise<void>
 
 async function deleteDissolvedGroup(groupId: string, name: string): Promise<void> {
   if (!isTauri()) return;
-  if (!window.confirm(`删除「${name}」的本地记录？消息与已下载的群文件都会被删除，无法恢复。`))
+  if (!(await showConfirm(`删除「${name}」的本地记录？消息与已下载的群文件都会被删除，无法恢复。`)))
     return;
   try {
     await invoke("v1_delete_group_history", { groupId });
@@ -6649,8 +6650,10 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action?.dataset.action === "group-notice-clear") {
-    if (window.confirm(t("确定清除群公告吗？所有成员的公告都会被清除。")))
-      void groupChat.saveNotice("");
+    void (async () => {
+      if (await showConfirm(t("确定清除群公告吗？所有成员的公告都会被清除。")))
+        void groupChat.saveNotice("");
+    })();
     return;
   }
   if (action?.dataset.action === 'open-group-pick') { groupChat.openPickModal(); return; }
