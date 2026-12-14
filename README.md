@@ -13,6 +13,9 @@ Qbird is a Windows desktop app for discovering nearby Qbird users and communicat
 > [!WARNING]
 > **Compatibility:** Qbird 0.1.17 uses a unified mixed text-and-image message format and is **NOT compatible with older releases**. Both peers must run 0.1.17 or newer to exchange mixed messages; older clients may misparse or fail to display them. Upgrade all devices together. See the [0.1.17 release notes](CHANGELOG.md#0117---2026-12-04).
 
+> [!NOTE]
+> **Upgrading from 0.2.0:** The core chat protocol is unchanged, so direct/group chat, contacts and 0.2.0 backups still work after upgrading. The local chat database migrates from schema 34 to 36 on first launch, so do **not** downgrade an already-upgraded profile to 0.2.0. Forwarded cards gained an optional image preview that older clients safely ignore. Collaborative task sync uses a new `TaskEvent` frame: both peers must run 0.2.1 or newer to replicate task changes, while local task and notes features need no peer upgrade. Forward bundles over 190 KiB are rejected by 0.2.1.
+
 ## Preview
 
 ![Qbird message screen](docs/assets/qbird-demo.png)

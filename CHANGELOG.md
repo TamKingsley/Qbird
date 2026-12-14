@@ -28,6 +28,11 @@ A notes/tasks-focused release: the experimental notes surface becomes a full not
 - In-app confirm/prompt/alert dialogs shared by all windows, replacing native system dialogs.
 - 所有窗口统一使用应用内确认/输入/提示模态框，替代系统原生弹窗。
 
+### Compatibility / 兼容性
+
+- Core chat protocol is unchanged from 0.2.0; direct/group chat and contacts remain interoperable. The local chat database migrates from schema 34 to 36, so downgrading an upgraded profile to 0.2.0 is not supported. Collaborative task sync uses a new `TaskEvent` frame and requires both peers on 0.2.1 or newer; local tasks and notes need no peer upgrade. Forwarded cards gained an optional preview field that legacy clients ignore, and bundles over 190 KiB are rejected.
+- 核心聊天协议与 0.2.0 保持一致，单聊/群聊和联系人仍可互通。本地聊天数据库从 schema 34 迁移到 36，升级后的资料目录不支持降级回 0.2.0。协同任务同步使用新的 `TaskEvent` 帧，需要双方均为 0.2.1 或更高版本；本机任务和便签不依赖对方升级。转发卡片新增旧客户端可忽略的可选预览字段，超过 190 KiB 的合并转发卡片会被拒绝。
+
 ### Changed / 变更
 
 - Notes images are stored inline with the note body, so switching notes or restarting no longer drops attachments.
