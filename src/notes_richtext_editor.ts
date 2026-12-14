@@ -98,6 +98,42 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
     closestElement(window.getSelection()?.anchorNode ?? null, (element) =>
       isFormatBlockElement(element, editor),
     );
+  /** A fresh editor has no block element at all, so the caret sits directly on
+   *  the contenteditable host and heading buttons have nothing to convert.
+   *  Give that loose first line a real paragraph before formatting it. */
+  const ensureBlock = (): Element | null => {
+    const current = blockNode();
+    if (current) return current;
+    const selection = window.getSelection();
+    const anchor = selection?.anchorNode ?? null;
+    const anchorInEditor = !!anchor && editor.contains(anchor);
+    let target =
+      [...editor.children].find((child) => isFormatBlockElement(child, editor)) ?? null;
+    if (!target) {
+      target = document.createElement("p");
+      while (editor.firstChild) target.appendChild(editor.firstChild);
+      if (target.childNodes.length === 1 && target.firstChild?.nodeName === "BR") {
+        target.firstChild.remove();
+      }
+      editor.appendChild(target);
+    }
+    const caret = document.createRange();
+    if (anchorInEditor && anchor && anchor !== editor && target.contains(anchor) && selection) {
+      try {
+        caret.setStart(anchor, Math.min(selection.anchorOffset, anchor.textContent?.length ?? 0));
+        caret.collapse(true);
+      } catch {
+        caret.setStart(target, 0);
+        caret.collapse(true);
+      }
+    } else {
+      caret.setStart(target, 0);
+      caret.collapse(true);
+    }
+    selection?.removeAllRanges();
+    selection?.addRange(caret);
+    return target;
+  };
   const inlineCommand = (tag: string): string =>
     tag === "strong"
       ? "bold"
@@ -192,10 +228,10 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
   };
   const toggleHeading = (tag: "h2" | "h3"): void => {
     restore();
+    editor.focus();
+    restore();
     const selection = window.getSelection();
-    const node = selection?.anchorNode ?? null;
-    if (!node || !editor.contains(node)) return;
-    const block = blockNode();
+    const block = ensureBlock();
     if (!block) return;
     const next =
       block.tagName.toLowerCase() === tag
@@ -370,6 +406,9 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
             : shortcut.tag === "ol"
               ? "ol"
               : "<blockquote>";
+        // Markdown headings/quotes use formatBlock, which needs a real block
+        // on the first line just like the toolbar buttons do.
+        if (block.startsWith("<")) ensureBlock();
         document.execCommand(
           block === "ul"
             ? "insertUnorderedList"
