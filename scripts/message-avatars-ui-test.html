@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Message avatar regression</title>
+    <link rel="stylesheet" href="../src/theme.css" />
+    <link rel="stylesheet" href="../src/style.css" />
+    <style>
+      body { margin: 16px; }
+      #chat { height: 420px; border: 1px solid var(--line); }
+    </style>
+  </head>
+  <body>
+    <div id="chat">
+      <div class="message-row incoming grouped">
+        <span class="message-avatar">B</span>
+        <div class="message-column"><div class="message-bubble">Bob 的第二条</div></div>
+      </div>
+      <div class="message-row grouped">
+        <span class="message-avatar">我</span>
+        <div class="message-column"><div class="message-bubble">我的第二条</div></div>
+      </div>
+      <div class="message-row incoming grouped">
+        <span class="message-avatar">A</span>
+        <div class="message-column"><div class="message-bubble">Alice 的第二条</div></div>
+      </div>
+    </div>
+    <pre id="result">Running…</pre>
+    <script type="module">
+      const rows = [...document.querySelectorAll(".message-row")];
+      const out = rows.map((row, i) => {
+        const avatar = row.querySelector(".message-avatar");
+        const cs = getComputedStyle(avatar);
+        const rect = avatar.getBoundingClientRect();
+        const bubble = row.querySelector(".message-bubble").getBoundingClientRect();
+        const side = rect.left < bubble.left ? "left" : "right";
+        return `${cs.visibility === "visible" && rect.width > 0 ? "PASS" : "FAIL"} row-${i} avatar ${side}`;
+      });
+      document.querySelector("#result").textContent = out.join("\n");
+      document.title = out.every((x) => x.startsWith("PASS")) ? "avatars: PASS" : "avatars: FAIL";
+    </script>
+  </body>
+</html>

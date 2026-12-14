@@ -4838,7 +4838,9 @@ body.ws-dragging {
 .message-meta .message-time,
 .message-meta .message-sender { margin: 0; display: inline; }
 .message-row.grouped { margin-top: 4px; }
-.message-row.grouped .message-avatar { visibility: hidden; }
+/* Every message keeps its avatar, including grouped runs and your own bubbles:
+   in a group with several people a missing avatar makes the speaker ambiguous. */
+.message-row.grouped .message-avatar { visibility: visible; }
 .message-row.grouped .message-sender, .messages-hide-names .message-sender { display: none; }
 
 /* ── Right-hand conversation sidebar ────────────────────────────────────── */
