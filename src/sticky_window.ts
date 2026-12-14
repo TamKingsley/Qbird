@@ -18,6 +18,8 @@ import { gotoMessage, openNotesWindow } from "./notes_bridge";
 import { renderMarkdown } from "./markdown";
 import { clamp, revealPosition, type Edge } from "./sticky_dock";
 import { NOTE_FONTS, fontStack, readNoteFont, writeNoteFont } from "./notes_prefs";
+import { isRichBody, unwrapRichHtml, wrapRichHtml } from "./notes_richtext";
+import { createRichEditor, hydrateRichImages } from "./notes_richtext_editor";
 
 type SourceRef = { messageId: string; sender: string; ts: number; preview: string };
 type NoteImage = { id: string; fileName: string; path: string };
@@ -88,6 +90,7 @@ let note: NoteItem | null = null;
 let opacity = readOpacity();
 let styleOpen = false;
 let editing = false;
+let richDirty = false;
 let saveTimer = 0;
 let onTop = true;
 let dock: Edge | null = null;
@@ -153,6 +156,19 @@ function escapeText(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function bodyHtml(body: string): string {
+  return isRichBody(body) ? unwrapRichHtml(body) : renderMarkdown(body);
+}
+
+async function loadStickyImage(id: string): Promise<string | null> {
+  try {
+    const preview = await invoke<{ data_url: string } | null>("v1_notes_image", { imageId: id });
+    return preview?.data_url ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function paint(item: NoteItem): void {
   app.innerHTML = `
     <div class="sticky-shell${item.done ? " done" : ""}" id="sticky-shell" data-color="${escapeText(item.color || "cream")}" style="opacity:${opacity}">
@@ -183,8 +199,8 @@ function paint(item: NoteItem): void {
       <div class="sticky-body">
         ${
           editing
-            ? `<textarea class="sticky-edit" id="sticky-edit" placeholder="${t("随手写点什么…")}"></textarea><span class="sticky-edit-hint">${t("自动保存，Ctrl+Enter 完成")}</span>`
-            : `<div class="sticky-text md-body">${renderMarkdown(item.body)}</div>`
+            ? `<div id="sticky-rich-host"></div><span class="sticky-edit-hint">${t("自动保存，Ctrl+Enter 完成")}</span>`
+            : `<div class="sticky-text md-body">${bodyHtml(item.body)}</div>`
         }
         ${item.images.length ? `<div class="sticky-images">${item.images.map((image) => `<img data-image="${image.id}" alt="${escapeText(image.fileName)}">`).join("")}</div>` : ""}
         ${
@@ -202,12 +218,40 @@ function paint(item: NoteItem): void {
     writeNoteFont(item.id, value);
     shell?.style.setProperty("--note-font", fontStack(value));
   });
-  const editor = app.querySelector<HTMLTextAreaElement>("#sticky-edit");
-  if (editor) {
-    editor.value = item.body;
-    editor.addEventListener("input", () => scheduleStickySave());
-    editor.addEventListener("blur", () => void flushStickySave());
-    editor.addEventListener("keydown", (event) => {
+  const richHost = app.querySelector<HTMLElement>("#sticky-rich-host");
+  if (richHost) {
+    richDirty = false;
+    const rich = createRichEditor({
+      html: isRichBody(item.body) ? unwrapRichHtml(item.body) : renderMarkdown(item.body),
+      onChange: (html) => {
+        // Keep the saved copy untouched until the backend confirms the write.
+        item.body = wrapRichHtml(html);
+        richDirty = true;
+        scheduleStickySave();
+      },
+      onImage: async (file) => {
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const subtype = file.type.split("/")[1] ?? "png";
+          const image = await invoke<NoteImage>("v1_notes_save_image", {
+            itemId: item.id,
+            bytes,
+            extension: subtype === "jpeg" ? "jpg" : subtype,
+            fileName: file.name || null,
+          });
+          item.images.push(image);
+          const url = await loadStickyImage(image.id);
+          return url ? { id: image.id, dataUrl: url } : null;
+        } catch {
+          return null;
+        }
+      },
+      placeholder: t("直接输入文字，粘贴或拖入图片…"),
+    });
+    richHost.append(rich);
+    const area = rich.querySelector<HTMLElement>(".rich-area");
+    area?.addEventListener("blur", () => void flushStickySave());
+    area?.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
       event.preventDefault();
       void flushStickySave().then(() => {
@@ -215,7 +259,9 @@ function paint(item: NoteItem): void {
         paint(item);
       });
     });
+    void hydrateRichImages(rich, loadStickyImage);
   }
+  void hydrateRichImages(app, loadStickyImage);
   app.querySelector('[data-action="edit"]')?.addEventListener("click", () => void toggleEdit());
   app.querySelector('[data-action="style"]')?.addEventListener("click", () => {
     styleOpen = !styleOpen;
@@ -303,20 +349,26 @@ function scheduleStickySave(): void {
 
 async function flushStickySave(): Promise<void> {
   window.clearTimeout(saveTimer);
-  if (!note) return;
-  const editor = app.querySelector<HTMLTextAreaElement>("#sticky-edit");
-  const body = editor?.value ?? note.body;
-  if (body === note.body) return;
+  if (!note || !richDirty) return;
+  const area = app.querySelector<HTMLElement>(".rich-area");
+  if (!area) return;
+  const body = wrapRichHtml(area.innerHTML);
+  if (body === note.body) {
+    richDirty = false;
+    return;
+  }
   try {
     const updated = await invoke<NoteItem>("v1_notes_update", {
       id: note.id,
       patch: { body },
     });
     note.body = updated.body;
+    richDirty = false;
     // Let an open notes center refresh its list without stealing editor focus.
     await emit("qbird://notes-changed");
   } catch {
     // Keep the local text and retry on the next edit; never lose what was typed.
+    richDirty = true;
   }
 }
 

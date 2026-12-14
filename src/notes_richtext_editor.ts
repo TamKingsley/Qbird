@@ -1,0 +1,143 @@
+/// Shared WYSIWYG editor for the notes center and the desktop sticky.
+/// Built on contenteditable + the browser's native editing commands so no new
+/// editor dependency is introduced; Qbird stays fully local-first.
+export type InlineImage = { id: string; dataUrl: string };
+
+export type RichEditorOptions = {
+  html: string;
+  onChange: (html: string) => void;
+  onImage: (file: File) => Promise<InlineImage | null>;
+  placeholder?: string;
+};
+
+type Command = { label: string; title: string; run: () => void };
+
+export function createRichEditor(options: RichEditorOptions): HTMLElement {
+  const wrap = document.createElement("div");
+  wrap.className = "rich-editor";
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "rich-toolbar";
+  const editor = document.createElement("div");
+  editor.className = "rich-area md-body";
+  editor.contentEditable = "true";
+  editor.spellcheck = false;
+  editor.dataset.placeholder = options.placeholder ?? "";
+  editor.innerHTML = options.html;
+
+  let savedRange: Range | null = null;
+  const remember = (): void => {
+    const selection = window.getSelection();
+    if (selection?.rangeCount) savedRange = selection.getRangeAt(0).cloneRange();
+  };
+  const restore = (): void => {
+    if (!savedRange) return;
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(savedRange);
+  };
+  const command = (name: string, value?: string): void => {
+    editor.focus();
+    restore();
+    document.execCommand(name, false, value);
+    options.onChange(editor.innerHTML);
+  };
+  const insertImage = async (file: File): Promise<void> => {
+    remember();
+    const image = await options.onImage(file);
+    if (!image) return;
+    editor.focus();
+    restore();
+    document.execCommand(
+      "insertHTML",
+      false,
+      `<img data-note-image="${image.id}" src="${image.dataUrl}" alt="图片">`,
+    );
+    options.onChange(editor.innerHTML);
+  };
+
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.accept = "image/png,image/jpeg,image/gif,image/webp,image/bmp";
+  fileInput.hidden = true;
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files?.[0];
+    if (file) void insertImage(file);
+    fileInput.value = "";
+  });
+
+  const commands: Command[] = [
+    { label: "↶", title: "撤销", run: () => command("undo") },
+    { label: "↷", title: "重做", run: () => command("redo") },
+    { label: "H2", title: "二级标题", run: () => command("formatBlock", "h2") },
+    { label: "H3", title: "三级标题", run: () => command("formatBlock", "h3") },
+    { label: "B", title: "加粗", run: () => command("bold") },
+    { label: "I", title: "斜体", run: () => command("italic") },
+    { label: "U", title: "下划线", run: () => command("underline") },
+    { label: "S", title: "删除线", run: () => command("strikeThrough") },
+    {
+      label: "链接",
+      title: "插入链接",
+      run: () => {
+        const url = window.prompt("输入网址（http/https）");
+        if (url && /^https?:\/\//i.test(url)) command("createLink", url);
+      },
+    },
+    { label: "• 列表", title: "项目符号列表", run: () => command("insertUnorderedList") },
+    { label: "1. 列表", title: "编号列表", run: () => command("insertOrderedList") },
+    { label: "☐", title: "待办勾选项", run: () => command("insertHTML", "&nbsp;☐&nbsp;") },
+    {
+      label: "图片",
+      title: "插入图片（也可直接粘贴/拖入）",
+      run: () => {
+        remember();
+        fileInput.click();
+      },
+    },
+    { label: "清除", title: "清除格式", run: () => command("removeFormat") },
+  ];
+  for (const item of commands) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "rich-tool";
+    button.textContent = item.label;
+    button.title = item.title;
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", item.run);
+    toolbar.append(button);
+  }
+
+  editor.addEventListener("input", () => options.onChange(editor.innerHTML));
+  editor.addEventListener("paste", (event) => {
+    const file = [...(event.clipboardData?.files ?? [])].find((entry) =>
+      entry.type.startsWith("image/"),
+    );
+    if (!file) return;
+    event.preventDefault();
+    void insertImage(file);
+  });
+  editor.addEventListener("drop", (event) => {
+    const file = [...(event.dataTransfer?.files ?? [])].find((entry) =>
+      entry.type.startsWith("image/"),
+    );
+    if (!file) return;
+    event.preventDefault();
+    void insertImage(file);
+  });
+
+  wrap.append(toolbar, editor, fileInput);
+  return wrap;
+}
+
+/** Load inline image data after rendering saved rich HTML. */
+export async function hydrateRichImages(
+  root: ParentNode,
+  load: (id: string) => Promise<string | null>,
+): Promise<void> {
+  for (const image of root.querySelectorAll<HTMLImageElement>("img[data-note-image]")) {
+    const id = image.dataset.noteImage;
+    if (!id || image.src) continue;
+    const url = await load(id);
+    if (url) image.src = url;
+  }
+}

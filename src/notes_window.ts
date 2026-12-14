@@ -14,6 +14,8 @@ import { gotoMessage } from "./notes_bridge";
 import { renderMarkdown } from "./markdown";
 import { parseQuickCapture } from "./notes_quick_capture";
 import { applyMarkdownFormat, type FormatAction } from "./notes_format";
+import { isRichBody, noteSnippet, unwrapRichHtml, wrapRichHtml } from "./notes_richtext";
+import { createRichEditor, hydrateRichImages } from "./notes_richtext_editor";
 import {
   NOTE_FONTS,
   REMIND_PRESETS,
@@ -65,8 +67,8 @@ let activeTag: string | null = null;
 let query = "";
 let saveTimer = 0;
 let statusText = "";
-/** Notes detail body: raw Markdown editing vs rendered preview. */
-let bodyPreview = false;
+/** Notes detail body: WYSIWYG (default), rendered preview, or raw source. */
+let bodyMode: "rich" | "preview" | "source" = "rich";
 const imageCache = new Map<string, string>();
 
 function stamp(seconds: number): string {
@@ -77,7 +79,24 @@ function stamp(seconds: number): string {
 }
 
 function snippet(item: NoteItem): string {
-  return (item.body || item.sourceRefs[0]?.preview || "").replace(/\s+/g, " ").slice(0, 60);
+  return noteSnippet(item.body) || noteSnippet(item.sourceRefs[0]?.preview ?? "");
+}
+
+function bodyHtml(body: string): string {
+  return isRichBody(body) ? unwrapRichHtml(body) : renderMarkdown(body);
+}
+
+async function loadInlineImage(id: string): Promise<string | null> {
+  const cached = imageCache.get(id);
+  if (cached) return cached;
+  try {
+    const preview = await invoke<{ data_url: string } | null>("v1_notes_image", { imageId: id });
+    if (!preview) return null;
+    imageCache.set(id, preview.data_url);
+    return preview.data_url;
+  } catch {
+    return null;
+  }
 }
 
 function selected(): NoteItem | null {
@@ -296,26 +315,25 @@ function paintDetail(): void {
     item.title = title.value;
     scheduleSave(item);
   });
-  // Markdown body: a textarea for raw editing plus a rendered preview, toggled
-  // by a small toolbar. Rendering uses the same safe renderer as the desktop
-  // sticky note, so both views always agree.
+  // WYSIWYG is the default: ordinary users click buttons and paste images
+  // instead of writing Markdown. Source mode stays for power users.
   const bodyBlock = document.createElement("div");
   bodyBlock.className = "notes-body-block";
   const bodyTools = document.createElement("div");
   bodyTools.className = "notes-body-tools";
   for (const [mode, label] of [
-    ["edit", t("编辑")],
+    ["rich", t("图文")],
     ["preview", t("预览")],
+    ["source", t("源码")],
   ] as const) {
     const tab = document.createElement("button");
     tab.type = "button";
-    tab.className = `notes-body-tab${(mode === "preview") === bodyPreview ? " selected" : ""}`;
+    tab.className = `notes-body-tab${bodyMode === mode ? " selected" : ""}`;
     tab.textContent = label;
     tab.addEventListener("click", () => {
-      if (bodyPreview === (mode === "preview")) return;
-      // Flush any pending edit before switching to preview so it shows latest.
-      if (bodyPreview) void flushSave(item);
-      bodyPreview = mode === "preview";
+      if (bodyMode === mode) return;
+      void flushSave(item);
+      bodyMode = mode;
       paintDetail();
     });
     bodyTools.append(tab);
@@ -335,13 +353,14 @@ function paintDetail(): void {
   fontSelect.addEventListener("change", () => {
     writeNoteFont(item.id, fontSelect.value);
     const stack = fontStack(fontSelect.value);
-    const area = bodyBlock.querySelector<HTMLTextAreaElement>(".notes-body-input");
-    if (area) area.style.fontFamily = stack;
-    const preview = bodyBlock.querySelector<HTMLElement>(".md-body");
-    if (preview) preview.style.fontFamily = stack;
+    for (const node of bodyBlock.querySelectorAll<HTMLElement>(
+      ".notes-body-input, .md-body, .rich-area",
+    )) {
+      node.style.fontFamily = stack;
+    }
   });
   bodyTools.append(fontSelect);
-  if (!bodyPreview) {
+  if (bodyMode === "source") {
     const formats = document.createElement("div");
     formats.className = "notes-format-tools";
     for (const [action, label] of [
@@ -380,36 +399,54 @@ function paintDetail(): void {
     bodyTools.append(formats);
   }
 
-  const body = document.createElement("textarea");
-  body.className = "notes-body-input";
-  body.style.fontFamily = fontStack(readNoteFont(item.id));
-  body.value = item.body;
-  body.placeholder = t("写点什么…（用上面的按钮排版，不用记语法）");
-  body.hidden = bodyPreview;
-  body.addEventListener("input", () => {
-    item.body = body.value;
-    scheduleSave(item);
-    const preview = bodyBlock.querySelector<HTMLElement>(".md-body");
-    if (preview) preview.innerHTML = renderMarkdown(item.body);
-  });
-  body.addEventListener("blur", () => void flushSave(item));
-  body.addEventListener("paste", (event) => {
-    // An image on the clipboard becomes a note attachment instead of noise in
-    // the text body.
-    const file = [...(event.clipboardData?.files ?? [])].find((entry) =>
-      entry.type.startsWith("image/"),
-    );
-    if (!file) return;
-    event.preventDefault();
-    void saveImageFile(item, file);
-  });
-
-  const previewNode = document.createElement("div");
-  previewNode.className = "notes-body-preview md-body";
-  previewNode.style.fontFamily = fontStack(readNoteFont(item.id));
-  previewNode.innerHTML = renderMarkdown(item.body);
-  previewNode.hidden = !bodyPreview;
-  bodyBlock.append(bodyTools, body, previewNode);
+  const font = fontStack(readNoteFont(item.id));
+  if (bodyMode === "rich") {
+    const rich = createRichEditor({
+      html: isRichBody(item.body) ? unwrapRichHtml(item.body) : renderMarkdown(item.body),
+      onChange: (html) => {
+        item.body = wrapRichHtml(html);
+        scheduleSave(item);
+      },
+      onImage: async (file) => {
+        const image = await saveImageFile(item, file, false);
+        if (!image) return null;
+        const url = await loadInlineImage(image.id);
+        return url ? { id: image.id, dataUrl: url } : null;
+      },
+      placeholder: t("直接输入文字，粘贴或拖入图片即可图文混排"),
+    });
+    rich.style.fontFamily = font;
+    bodyBlock.append(rich);
+    void hydrateRichImages(rich, loadInlineImage);
+  } else if (bodyMode === "preview") {
+    const previewNode = document.createElement("div");
+    previewNode.className = "notes-body-preview md-body";
+    previewNode.style.fontFamily = font;
+    previewNode.innerHTML = bodyHtml(item.body);
+    bodyBlock.append(previewNode);
+    void hydrateRichImages(previewNode, loadInlineImage);
+  } else {
+    const body = document.createElement("textarea");
+    body.className = "notes-body-input";
+    body.style.fontFamily = font;
+    body.value = item.body;
+    body.placeholder = t("源码模式：可直接编辑 Markdown 或富文本 HTML");
+    body.addEventListener("input", () => {
+      item.body = body.value;
+      scheduleSave(item);
+    });
+    body.addEventListener("blur", () => void flushSave(item));
+    body.addEventListener("paste", (event) => {
+      const file = [...(event.clipboardData?.files ?? [])].find((entry) =>
+        entry.type.startsWith("image/"),
+      );
+      if (!file) return;
+      event.preventDefault();
+      void saveImageFile(item, file);
+    });
+    bodyBlock.append(body);
+  }
+  bodyBlock.prepend(bodyTools);
 
   // Images: thumbnails plus add/paste actions (attachments live in
   // notes_attachments; the store does the atomic copy).
@@ -627,7 +664,11 @@ function reminderRow(item: NoteItem): HTMLElement {
   return wrap;
 }
 
-async function saveImageFile(item: NoteItem, file: File): Promise<void> {
+async function saveImageFile(
+  item: NoteItem,
+  file: File,
+  repaint = true,
+): Promise<NoteImage | null> {
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const subtype = file.type.split("/")[1] ?? "png";
@@ -639,9 +680,11 @@ async function saveImageFile(item: NoteItem, file: File): Promise<void> {
       fileName: file.name || null,
     });
     item.images.push(image);
-    paintDetail();
+    if (repaint) paintDetail();
+    return image;
   } catch (error) {
     notify(trError(error, t("图片保存失败")));
+    return null;
   }
 }
 

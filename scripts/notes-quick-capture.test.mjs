@@ -4,6 +4,7 @@ import test from "node:test";
 import { parseQuickCapture } from "../src/notes_quick_capture.ts";
 import { applyMarkdownFormat } from "../src/notes_format.ts";
 import { fontStack, reminderPresetEpoch } from "../src/notes_prefs.ts";
+import { RICH_SENTINEL, isRichBody, noteSnippet, wrapRichHtml } from "../src/notes_richtext.ts";
 
 test("quick capture saves without a title and extracts trailing tags", () => {
   const draft = parseQuickCapture("明天开会带上 #工作 #周报 材料");
@@ -76,4 +77,20 @@ test("reminder presets stay in the future and round to the hour", () => {
   assert.ok(tomorrow > now && tomorrow - now > 12 * 3600 && tomorrow - now < 36 * 3600);
   assert.ok(week - tomorrow >= 6 * 86400 - 3600);
   assert.equal(new Date(today * 1000).getMinutes(), 0);
+});
+
+test("rich notes use a sentinel and keep list snippets readable", () => {
+  assert.equal(isRichBody("普通 Markdown"), false);
+  const rich = wrapRichHtml('<p>图文</p><img data-note-image="img1">');
+  assert.ok(rich.startsWith(RICH_SENTINEL));
+  assert.equal(isRichBody(rich), true);
+  assert.equal(noteSnippet(rich), "图文");
+});
+
+test("notes UI exposes the WYSIWYG editor and image tools", () => {
+  const notes = readFileSync(new URL("../src/notes_window.ts", import.meta.url), "utf8");
+  const rich = readFileSync(new URL("../src/notes_richtext_editor.ts", import.meta.url), "utf8");
+  assert.match(notes, /createRichEditor/);
+  assert.match(rich, /insertHTML/);
+  assert.match(rich, /rich-area/);
 });
