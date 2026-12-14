@@ -76,3 +76,7 @@ export function showConfirm(message: string): Promise<boolean> {
 export function showPrompt(options: DialogOptions): Promise<string | null> {
   return buildDialog(options, true).result;
 }
+
+export function showAlert(message: string): Promise<void> {
+  return buildDialog({ message }, false).result.then(() => undefined);
+}

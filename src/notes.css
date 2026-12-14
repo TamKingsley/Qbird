@@ -1073,8 +1073,11 @@
 .md-body strong {
   font-weight: 700;
 }
-.md-body em {
-  font-style: italic;
+.md-body em,
+.md-body i,
+.rich-area em,
+.rich-area i {
+  font-style: italic !important;
 }
 .md-body del {
   opacity: 0.6;

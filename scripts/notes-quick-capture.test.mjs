@@ -4,7 +4,14 @@ import test from "node:test";
 import { parseQuickCapture } from "../src/notes_quick_capture.ts";
 import { applyMarkdownFormat } from "../src/notes_format.ts";
 import { fontStack, reminderPresetEpoch } from "../src/notes_prefs.ts";
-import { RICH_SENTINEL, isRichBody, noteSnippet, wrapRichHtml } from "../src/notes_richtext.ts";
+import {
+  RICH_SENTINEL,
+  isFormatBlockElement,
+  isFormatBlockTag,
+  isRichBody,
+  noteSnippet,
+  wrapRichHtml,
+} from "../src/notes_richtext.ts";
 import { markdownShortcut } from "../src/notes_markdown_shortcut.ts";
 
 test("quick capture saves without a title and extracts trailing tags", () => {
@@ -53,7 +60,7 @@ test("pinned sticky keeps conversation jump and theme-aware appearance controls"
   assert.doesNotMatch(notes, /notes-images-actions/);
   assert.match(notes, /notes-font-select/);
   assert.match(notes, /updateShellChrome/);
-  assert.match(notes, /notes-backup-hint/);
+  assert.doesNotMatch(notes, /notes-backup-hint/);
   assert.match(notes, /v1_notes_write_json/);
   assert.match(notes, /v1_notes_read_json/);
   assert.match(css, /\.sticky-shell\[data-color="mint"\]/);
@@ -124,4 +131,27 @@ test("notes windows use in-app dialogs instead of native prompt and confirm", ()
   assert.doesNotMatch(notes, /window\.confirm/);
   assert.match(editor, /showPrompt/);
   assert.match(notes, /showConfirm/);
+});
+
+test("format block detection never picks the contenteditable host", () => {
+  const host = { tagName: "DIV" };
+  const paragraph = { tagName: "P" };
+  assert.equal(isFormatBlockElement(host, host), false);
+  assert.equal(isFormatBlockElement(paragraph, host), true);
+  assert.equal(isFormatBlockTag("H2"), true);
+  assert.equal(isFormatBlockTag("SPAN"), false);
+});
+
+test("heading toggle keeps editor children intact", () => {
+  const source = readFileSync(new URL("../src/notes_richtext_editor.ts", import.meta.url), "utf8");
+  assert.match(source, /isFormatBlockElement\(element, editor\)/);
+  assert.match(source, /current !== editor/);
+  assert.match(source, /while \(block\.firstChild\) next\.appendChild\(block\.firstChild\)/);
+});
+
+test("italic formatting has a real em element and an explicit style rule", () => {
+  const editor = readFileSync(new URL("../src/notes_richtext_editor.ts", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../src/notes.css", import.meta.url), "utf8");
+  assert.match(editor, /toggleInline\("em"\)/);
+  assert.match(css, /\.md-body em[\s\S]{0,80}font-style: italic/);
 });

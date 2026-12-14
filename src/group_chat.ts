@@ -11,6 +11,7 @@ import { createNoteFromForward } from './notes_bridge';
 import { workspace, type LoadedTab } from './workspace';
 import { linkifiedText } from './linkify';
 import { t, trError } from './i18n';
+import { showConfirm } from "./notes_dialog";
 import { formatStamp, readUiPref, writeUiPref, readShowGroupNames, writeShowGroupNames, readGroupAlias, writeGroupAlias, readGroupRemark, writeGroupRemark } from './chat_prefs';
 import { clampSideWidth, parseSidePanel, serializeSidePanel, SIDE_PANEL_DEFAULT_WIDTH } from './side_panel';
 import { loadUntilFound } from './search_navigation';
@@ -1188,7 +1189,7 @@ export class GroupChat {
   /// chat. Nothing is invoked unless the confirmation is accepted.
   private async exitGroup(): Promise<void> {
     if (!this.groupId) return;
-    const kind = confirmGroupExit(this.isOwner, t);
+    const kind = await confirmGroupExit(this.isOwner, t, showConfirm);
     if (!kind) return;
     const groupId = this.groupId, generation = this.generation;
     try {
@@ -1250,9 +1251,9 @@ export class GroupChat {
     const target = this.members.find((item) => item.member === member);
     if (!target) return;
     if (
-      !window.confirm(
+      !(await showConfirm(
         `${t("确认把群主转让给")}${target.display_name}${t("？转让后你将不再拥有管理权限。")}`,
-      )
+      ))
     )
       return;
     try {
@@ -1416,7 +1417,7 @@ export class GroupChat {
 
   /// Deletes only this device's copy; the backend also removes downloaded files.
   async clearHistory(): Promise<void> {
-    if (!this.groupId || !window.confirm(t('确定清空本机的群聊记录吗？已下载的群文件也会被删除。'))) return;
+    if (!this.groupId || !(await showConfirm(t('确定清空本机的群聊记录吗？已下载的群文件也会被删除。')))) return;
     const groupId = this.groupId, generation = this.generation;
     try {
       await invoke('v1_delete_group_history', { groupId });

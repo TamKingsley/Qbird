@@ -10,7 +10,7 @@
 export type GroupExit = "leave" | "dissolve";
 
 type Translate = (key: string) => string;
-type Confirm = (message: string) => boolean;
+type Confirm = (message: string) => boolean | Promise<boolean>;
 
 /// The one set of i18n keys behind the dialog; members and owners differ only in
 /// which of the two is used.
@@ -30,13 +30,13 @@ export function groupExitQuestion(kind: GroupExit, translate: Translate): string
 
 /// Asks for confirmation and reports what the user agreed to, or `null` when the
 /// dialog was dismissed. Callers must perform no work on `null`.
-export function confirmGroupExit(
+export async function confirmGroupExit(
   isOwner: boolean,
   translate: Translate,
   confirm: Confirm = nativeConfirm,
-): GroupExit | null {
+): Promise<GroupExit | null> {
   const kind = groupExitKind(isOwner);
-  return confirm(groupExitQuestion(kind, translate)) ? kind : null;
+  return (await confirm(groupExitQuestion(kind, translate))) ? kind : null;
 }
 
 /// Backend command behind each exit kind, so callers do not branch on strings.
@@ -44,7 +44,7 @@ export function groupExitCommand(kind: GroupExit): "v1_leave_group" | "v1_dissol
   return kind === "dissolve" ? "v1_dissolve_group" : "v1_leave_group";
 }
 
-function nativeConfirm(message: string): boolean {
-  if (typeof window === "undefined" || typeof window.confirm !== "function") return false;
-  return window.confirm(message);
+/// Node/tests must inject a confirm callback; app callers inject showConfirm.
+function nativeConfirm(): boolean {
+  return false;
 }

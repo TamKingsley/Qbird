@@ -10,6 +10,7 @@ import "./task.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { t } from "./i18n";
+import { showAlert } from "./notes_dialog";
 import { showImage } from "./image_viewer";
 import { renderMarkdown } from "./markdown";
 
@@ -646,10 +647,16 @@ function wireBoardBody(): void {
       const act = el.dataset.cal;
       if (act === "prev") {
         calMonth--;
-        if (calMonth < 0) { calMonth = 11; calYear--; }
+        if (calMonth < 0) {
+          calMonth = 11;
+          calYear--;
+        }
       } else if (act === "next") {
         calMonth++;
-        if (calMonth > 11) { calMonth = 0; calYear++; }
+        if (calMonth > 11) {
+          calMonth = 0;
+          calYear++;
+        }
       } else if (act === "today") {
         const now = new Date();
         calYear = now.getFullYear();
@@ -832,7 +839,8 @@ function calendarHtml(list: Task[]): string {
 function heatHtml(): string {
   if (activityError) return `<div class="task-empty">${esc(t("task.heat.error"))}</div>`;
   if (!activityDays) return `<div class="task-empty">${esc(t("task.heat.hint"))}</div>`;
-  if (activityDays.length === 0) return `<div class="task-empty">${esc(t("task.heat.empty"))}</div>`;
+  if (activityDays.length === 0)
+    return `<div class="task-empty">${esc(t("task.heat.empty"))}</div>`;
   const counts = activityDays.map((d) => d.count);
   const max = Math.max(1, ...counts);
   const byDay = new Map(activityDays.map((d) => [d.day, d.count]));
@@ -2347,7 +2355,7 @@ async function importTasks(): Promise<void> {
   if (!path || typeof path !== "string") return;
   const added = await invoke<number>("v1_tasks_import_from", { path });
   await refresh();
-  window.alert(t("task.import.done", { n: added }));
+  await showAlert(t("task.import.done", { n: added }));
 }
 
 /** Activity timestamps in one locale-independent Chinese format. */

@@ -3,6 +3,15 @@
 /// notes center and the desktop sticky render them the same way.
 export const RICH_SENTINEL = "<!--qbird-richtext-->";
 
+export function isFormatBlockTag(tagName: string): boolean {
+  return ["P", "H1", "H2", "H3", "H4", "BLOCKQUOTE", "DIV"].includes(tagName.toUpperCase());
+}
+
+/** A format block is never the editable host itself, even though both are DIVs. */
+export function isFormatBlockElement(element: Element, editor: Element): boolean {
+  return element !== editor && isFormatBlockTag(element.tagName);
+}
+
 export function isRichBody(body: string): boolean {
   return body.startsWith(RICH_SENTINEL);
 }

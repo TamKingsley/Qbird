@@ -4,6 +4,7 @@
 import { markdownShortcut } from "./notes_markdown_shortcut";
 import { showPrompt } from "./notes_dialog";
 import { t } from "./i18n";
+import { isFormatBlockElement } from "./notes_richtext";
 
 export type InlineImage = { id: string; dataUrl: string };
 
@@ -85,7 +86,9 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
   ): Element | null => {
     let current = node instanceof Element ? node : (node?.parentElement ?? null);
     while (current && editor.contains(current)) {
-      if (predicate(current)) return current;
+      // Never treat the contenteditable host itself as a format block: moving
+      // its children would delete the editor and all untagged content.
+      if (current !== editor && predicate(current)) return current;
       if (current === editor) break;
       current = current.parentElement;
     }
@@ -93,7 +96,7 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
   };
   const blockNode = (): Element | null =>
     closestElement(window.getSelection()?.anchorNode ?? null, (element) =>
-      ["P", "H1", "H2", "H3", "H4", "BLOCKQUOTE", "DIV"].includes(element.tagName),
+      isFormatBlockElement(element, editor),
     );
   const stateButtons: HTMLButtonElement[] = [];
   const refreshStates = (): void => {

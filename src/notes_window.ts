@@ -1220,7 +1220,6 @@ function shell(): void {
         <div class="notes-footer-actions">
           <button type="button" data-action="notes-export">${t("导出备份")}</button>
           <button type="button" data-action="notes-import">${t("导入备份")}</button>
-          <span class="notes-backup-hint" title="${t("设置里的备份只覆盖聊天记录，便签与提醒请用这里的导出备份")}">${t("聊天备份不含便签与提醒")}</span>
         </div>
       </div>
     </div>`;
