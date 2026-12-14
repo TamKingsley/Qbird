@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Rich editor first-line heading regression</title>
+    <link rel="stylesheet" href="/src/theme.css" />
+    <link rel="stylesheet" href="/src/style.css" />
+    <link rel="stylesheet" href="/src/notes.css" />
+  </head>
+  <body>
+    <div style="padding: 20px; max-width: 720px">
+      <div id="host"></div>
+      <div id="shortcutHost"></div>
+    </div>
+    <pre id="result">Running…</pre>
+    <script type="module">
+      import { createRichEditor } from "/src/notes_richtext_editor.ts";
+
+      const out = [];
+      const check = (name, ok) => out.push(`${ok ? "PASS" : "FAIL"} ${name}`);
+      const press = (editor, label) => {
+        const button = [...editor.querySelectorAll(".rich-tool")].find((b) => b.textContent === label);
+        button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        button.click();
+      };
+
+      const editor = createRichEditor({ html: "", onChange: () => {}, onImage: async () => null });
+      document.querySelector("#host").append(editor);
+      const area = editor.querySelector(".rich-area");
+
+      press(editor, "H2");
+      check("empty first line becomes H2", !!area.querySelector("h2"));
+      check("H2 button shows active state", editor.querySelector('[data-state="block:h2"]').classList.contains("active"));
+      press(editor, "H3");
+      check("H2 switches to H3", !!area.querySelector("h3") && !area.querySelector("h2"));
+      press(editor, "H3");
+      check("H3 toggles back to paragraph", !area.querySelector("h3") && !!area.querySelector("p"));
+
+      const shortcutEditor = createRichEditor({ html: "", onChange: () => {}, onImage: async () => null });
+      document.querySelector("#shortcutHost").append(shortcutEditor);
+      const shortcutArea = shortcutEditor.querySelector(".rich-area");
+      shortcutArea.focus();
+      const text = document.createTextNode("## ");
+      shortcutArea.appendChild(text);
+      const range = document.createRange();
+      range.setStart(text, 3);
+      range.collapse(true);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      shortcutArea.dispatchEvent(new Event("input", { bubbles: true }));
+      check("typing ## on first line creates H2", !!shortcutArea.querySelector("h2"));
+
+      document.querySelector("#result").textContent = out.join("\n");
+      document.title = out.every((x) => x.startsWith("PASS")) ? "heading: PASS" : "heading: FAIL";
+    </script>
+  </body>
+</html>
