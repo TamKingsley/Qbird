@@ -7,13 +7,18 @@ import "./style.css";
 import "./notes.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { t, trError } from "./i18n";
 import { gotoMessage } from "./notes_bridge";
 import { renderMarkdown } from "./markdown";
 import { parseQuickCapture } from "./notes_quick_capture";
 import { isRichBody, noteSnippet, unwrapRichHtml, wrapRichHtml } from "./notes_richtext";
-import { createRichEditor, hydrateRichImages } from "./notes_richtext_editor";
+import {
+  createRichEditor,
+  fileToThumbnailDataUrl,
+  hydrateRichImages,
+} from "./notes_richtext_editor";
+import { showImage } from "./image_viewer";
 import {
   NOTE_FONTS,
   REMIND_PRESETS,
@@ -58,6 +63,9 @@ type NoteItem = {
 type Filter = "all" | "open";
 type MainTab = "note" | "todo";
 type LinkTarget = { kind: "direct" | "group"; id: string; name: string };
+type NotesBackupImage = { id: string; fileName: string; dataUrl: string };
+type NotesBackupItem = NoteItem & { embeddedImages: NotesBackupImage[] };
+type NotesBackup = { version: 1; exportedAt: number; items: NotesBackupItem[] };
 type LinkHit = {
   conversation_kind: string;
   conversation_id: string;
@@ -96,15 +104,6 @@ function stamp(seconds: number): string {
 
 function snippet(item: NoteItem): string {
   return noteSnippet(item.body) || noteSnippet(item.sourceRefs[0]?.preview ?? "");
-}
-
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
 }
 
 async function loadInlineImage(id: string): Promise<string | null> {
@@ -325,10 +324,35 @@ async function runLinkSearch(modal: HTMLElement): Promise<void> {
     return;
   }
   if (!query) {
-    linkHits = [];
-    linkSelected.clear();
-    renderLinkHits(modal);
-    return;
+    // Recent messages are loaded directly so an unverified contact (which the
+    // cross-conversation search filters out) still shows its records here.
+    try {
+      const target = linkTarget;
+      const recent =
+        target.kind === "direct"
+          ? await invoke<
+              { id: string; sender: string; body: string; created_at: number; kind: string }[]
+            >("v1_list_messages", { peer: target.id, limit: 50, offset: 0 })
+          : await invoke<
+              { id: string; sender_name: string; body: string; created_at: number; kind: string }[]
+            >("v1_list_group", { groupId: target.id, limit: 50, before: null });
+      linkHits = recent.map((message) => ({
+        conversation_kind: target.kind,
+        conversation_id: target.id,
+        conversation_name: target.name,
+        message_id: message.id,
+        sender: "",
+        sender_name: "sender_name" in message ? message.sender_name : message.sender,
+        body: message.body,
+        created_at: message.created_at,
+        kind: message.kind,
+      }));
+      linkSelected.clear();
+      renderLinkHits(modal);
+      return;
+    } catch {
+      // Fall through to the filtered search; it may still work for this peer.
+    }
   }
   try {
     linkHits = await invoke<LinkHit[]>("v1_search_all", {
@@ -362,7 +386,7 @@ async function openLinkPicker(item: NoteItem): Promise<void> {
         <button type="button" data-tab="direct">${t("好友")}</button>
         <button type="button" data-tab="group">${t("群")}</button>
       </div>
-      <input class="notes-link-search-input" type="search" placeholder="${t("搜索消息…")}" aria-label="${t("搜索消息")}">
+      <input class="notes-link-search-input" type="search" placeholder="${t("搜索消息，留空显示最近记录")}" aria-label="${t("搜索消息")}">
       <div class="notes-link-columns">
         <div><div class="notes-link-label">${t("会话")}</div><div class="notes-link-convs"></div></div>
         <div><div class="notes-link-label">${t("记录")}</div><div class="notes-link-hits"></div></div>
@@ -626,8 +650,9 @@ function paintDetail(): void {
       onImage: async (file) => {
         const image = await saveImageFile(item, file, false);
         if (!image) return null;
-        return { id: image.id, dataUrl: await fileToDataUrl(file) };
+        return { id: image.id, dataUrl: await fileToThumbnailDataUrl(file) };
       },
+      onImageClick: (url) => void showImage(url),
       placeholder: t("直接输入文字，粘贴或拖入图片即可图文混排"),
     });
     rich.style.fontFamily = font;
@@ -1016,6 +1041,115 @@ async function createNote(): Promise<void> {
   }
 }
 
+function backupFileName(): string {
+  const now = new Date();
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `qbird-notes-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}.json`;
+}
+
+function dataUrlToBytes(dataUrl: string): Uint8Array {
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0) throw new Error("invalid image data");
+  const binary = atob(dataUrl.slice(comma + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+async function exportNotesBackup(): Promise<void> {
+  try {
+    const path = await saveFileDialog({
+      defaultPath: backupFileName(),
+      filters: [{ name: t("Qbird 便签备份"), extensions: ["json"] }],
+    });
+    if (typeof path !== "string") return;
+    const backupItems: NotesBackupItem[] = [];
+    for (const item of items) {
+      const embeddedImages: NotesBackupImage[] = [];
+      for (const image of item.images) {
+        try {
+          const preview = await invoke<{ data_url: string } | null>("v1_notes_image", {
+            imageId: image.id,
+          });
+          if (preview) {
+            embeddedImages.push({
+              id: image.id,
+              fileName: image.fileName,
+              dataUrl: preview.data_url,
+            });
+          }
+        } catch {
+          // Skip images whose file is missing; keep the note itself.
+        }
+      }
+      backupItems.push({ ...item, embeddedImages });
+    }
+    const backup: NotesBackup = {
+      version: 1,
+      exportedAt: Math.floor(Date.now() / 1000),
+      items: backupItems,
+    };
+    await invoke("v1_notes_write_json", { path, content: JSON.stringify(backup) });
+    notify(t("已导出 {n} 条便签与提醒", { n: backupItems.length }));
+  } catch (error) {
+    notify(trError(error, t("导出失败")));
+  }
+}
+
+async function importNotesBackup(): Promise<void> {
+  try {
+    const path = await openFileDialog({
+      multiple: false,
+      filters: [{ name: t("Qbird 便签备份"), extensions: ["json"] }],
+    });
+    if (typeof path !== "string") return;
+    if (!window.confirm(t("导入会追加便签与提醒，不会覆盖现有数据，继续吗？"))) return;
+    const raw = await invoke<string>("v1_notes_read_json", { path });
+    const backup = JSON.parse(raw) as NotesBackup;
+    if (backup.version !== 1 || !Array.isArray(backup.items)) throw new Error("invalid backup");
+    for (const saved of backup.items) {
+      const item = await invoke<NoteItem>("v1_notes_create", {
+        input: {
+          kind: saved.kind,
+          title: saved.title,
+          body: saved.body,
+          tags: saved.tags,
+          color: saved.color,
+          sourceKind: saved.sourceKind,
+          sourceId: saved.sourceId,
+          sourceName: saved.sourceName,
+          sourceRefs: saved.sourceRefs,
+          remindAt: saved.remindAt,
+          repeatIntervalSec: saved.repeatIntervalSec,
+        },
+      });
+      let body = saved.body;
+      for (const image of saved.embeddedImages ?? []) {
+        try {
+          const extension = image.dataUrl.match(/^data:image\/(\w+)/)?.[1] ?? "png";
+          const created = await invoke<NoteImage>("v1_notes_save_image", {
+            itemId: item.id,
+            bytes: dataUrlToBytes(image.dataUrl),
+            extension: extension === "jpeg" ? "jpg" : extension,
+            fileName: image.fileName,
+          });
+          body = body.split(image.id).join(created.id);
+        } catch {
+          // Keep the original reference if one image cannot be restored.
+        }
+      }
+      if (body !== saved.body) {
+        await invoke("v1_notes_update", { id: item.id, patch: { body } });
+      }
+      if (saved.done) await invoke("v1_notes_set_done", { id: item.id, done: true });
+    }
+    await load();
+    notify(t("已导入 {n} 条便签与提醒", { n: backup.items.length }));
+  } catch (error) {
+    notify(trError(error, t("导入失败")));
+  }
+}
+
 function updateShellChrome(): void {
   for (const tab of app.querySelectorAll<HTMLElement>(".notes-main-tab")) {
     tab.classList.toggle("selected", tab.dataset.tab === mainTab);
@@ -1065,7 +1199,14 @@ function shell(): void {
         <div id="notes-list" class="notes-list"></div>
         <div id="notes-detail" class="notes-detail"></div>
       </div>
-      <div class="notes-footer"><span id="notes-status" role="status"></span></div>
+      <div class="notes-footer">
+        <span id="notes-status" role="status"></span>
+        <div class="notes-footer-actions">
+          <button type="button" data-action="notes-export">${t("导出备份")}</button>
+          <button type="button" data-action="notes-import">${t("导入备份")}</button>
+          <span class="notes-backup-hint" title="${t("设置里的备份只覆盖聊天记录，便签与提醒请用这里的导出备份")}">${t("聊天备份不含便签与提醒")}</span>
+        </div>
+      </div>
     </div>`;
 
   app.querySelector<HTMLInputElement>("#notes-capture")?.addEventListener("keydown", (event) => {
@@ -1103,6 +1244,12 @@ function shell(): void {
     });
   }
   app.querySelector('[data-action="new"]')?.addEventListener("click", () => void createNote());
+  app
+    .querySelector('[data-action="notes-export"]')
+    ?.addEventListener("click", () => void exportNotesBackup());
+  app
+    .querySelector('[data-action="notes-import"]')
+    ?.addEventListener("click", () => void importNotesBackup());
   updateShellChrome();
 }
 

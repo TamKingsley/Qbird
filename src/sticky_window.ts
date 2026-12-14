@@ -19,7 +19,11 @@ import { renderMarkdown } from "./markdown";
 import { clamp, revealPosition, type Edge } from "./sticky_dock";
 import { NOTE_FONTS, fontStack, readNoteFont, writeNoteFont } from "./notes_prefs";
 import { isRichBody, unwrapRichHtml, wrapRichHtml } from "./notes_richtext";
-import { createRichEditor, hydrateRichImages } from "./notes_richtext_editor";
+import {
+  createRichEditor,
+  fileToThumbnailDataUrl,
+  hydrateRichImages,
+} from "./notes_richtext_editor";
 
 type SourceRef = { messageId: string; sender: string; ts: number; preview: string };
 type NoteImage = { id: string; fileName: string; path: string };
@@ -160,15 +164,6 @@ function bodyHtml(body: string): string {
   return isRichBody(body) ? unwrapRichHtml(body) : renderMarkdown(body);
 }
 
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
-
 async function loadStickyImage(id: string): Promise<string | null> {
   try {
     const preview = await invoke<{ data_url: string } | null>("v1_notes_image", { imageId: id });
@@ -255,11 +250,12 @@ function paint(item: NoteItem): void {
             fileName: file.name || null,
           });
           item.images.push(image);
-          return { id: image.id, dataUrl: await fileToDataUrl(file) };
+          return { id: image.id, dataUrl: await fileToThumbnailDataUrl(file, 960) };
         } catch {
           return null;
         }
       },
+      onImageClick: (url) => void showImage(url),
       placeholder: t("直接输入文字，粘贴或拖入图片…"),
     });
     richHost.append(rich);
@@ -282,7 +278,13 @@ function paint(item: NoteItem): void {
     });
     void hydrateRichImages(rich, loadStickyImage);
   }
-  void hydrateRichImages(app, loadStickyImage);
+  void hydrateRichImages(app, loadStickyImage).then(() => {
+    for (const image of app.querySelectorAll<HTMLImageElement>(
+      ".sticky-text img[data-note-image]",
+    )) {
+      image.addEventListener("click", () => void showImage(image.src));
+    }
+  });
   app.querySelector('[data-action="edit"]')?.addEventListener("click", () => void toggleEdit());
   app.querySelector('[data-action="style"]')?.addEventListener("click", () => {
     styleOpen = !styleOpen;

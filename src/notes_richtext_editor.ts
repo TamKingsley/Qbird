@@ -9,8 +9,39 @@ export type RichEditorOptions = {
   html: string;
   onChange: (html: string) => void;
   onImage: (file: File) => Promise<InlineImage | null>;
+  onImageClick?: (url: string) => void;
   placeholder?: string;
 };
+
+/** Keeps pasted images small enough to store inside the note body. */
+export function fileToThumbnailDataUrl(file: File, maxSide = 1280): Promise<string> {
+  const read = new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  return read.then(
+    (raw) =>
+      new Promise<string>((resolve) => {
+        const image = new Image();
+        image.onload = () => {
+          const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
+          if (scale === 1) {
+            resolve(raw);
+            return;
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(image.width * scale);
+          canvas.height = Math.round(image.height * scale);
+          canvas.getContext("2d")?.drawImage(image, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL(file.type === "image/png" ? "image/png" : "image/jpeg", 0.82));
+        };
+        image.onerror = () => resolve(raw);
+        image.src = raw;
+      }),
+  );
+}
 
 type Command = {
   label: string;
@@ -237,6 +268,12 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
     void insertImage(file);
   });
 
+  wrap.addEventListener("click", (event) => {
+    const target = event.target;
+    if (target instanceof HTMLImageElement && target.dataset.noteImage && options.onImageClick) {
+      options.onImageClick(target.src);
+    }
+  });
   wrap.append(toolbar, editor, fileInput);
   return wrap;
 }

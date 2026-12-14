@@ -48,6 +48,7 @@ export function sanitizeRichHtml(html: string): string {
         const name = attr.name.toLowerCase();
         const keep =
           name === "data-note-image" ||
+          (name === "src" && child.tagName === "IMG" && /^data:image\//i.test(attr.value)) ||
           (name === "href" && child.tagName === "A" && /^https?:\/\//i.test(attr.value));
         if (!keep) child.removeAttribute(attr.name);
       }
