@@ -49,8 +49,10 @@ test("pinned sticky keeps conversation jump and theme-aware appearance controls"
   assert.match(notes, /notes-main-tab/);
   assert.match(notes, /notes-source-link/);
   assert.match(notes, /data-action="link-confirm"/);
-  assert.match(notes, /notes-format-tools/);
+  assert.doesNotMatch(notes, /notes-format-tools/);
+  assert.doesNotMatch(notes, /notes-images-actions/);
   assert.match(notes, /notes-font-select/);
+  assert.match(notes, /updateShellChrome/);
   assert.match(css, /\.sticky-shell\[data-color="mint"\]/);
   assert.match(css, /--surface-warm/);
 });

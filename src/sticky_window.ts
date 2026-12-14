@@ -264,6 +264,13 @@ function paint(item: NoteItem): void {
     });
     richHost.append(rich);
     const area = rich.querySelector<HTMLElement>(".rich-area");
+    const closeStylePanel = (): void => {
+      if (!styleOpen) return;
+      styleOpen = false;
+      app.querySelector(".sticky-style-panel")?.remove();
+    };
+    area?.addEventListener("mousedown", closeStylePanel);
+    area?.addEventListener("focus", closeStylePanel);
     area?.addEventListener("blur", () => void flushStickySave());
     area?.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;

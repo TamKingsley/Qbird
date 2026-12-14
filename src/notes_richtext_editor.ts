@@ -2,6 +2,7 @@
 /// Built on contenteditable + the browser's native editing commands so no new
 /// editor dependency is introduced; Qbird stays fully local-first.
 import { markdownShortcut } from "./notes_markdown_shortcut";
+
 export type InlineImage = { id: string; dataUrl: string };
 
 export type RichEditorOptions = {
@@ -11,7 +12,12 @@ export type RichEditorOptions = {
   placeholder?: string;
 };
 
-type Command = { label: string; title: string; run: () => void };
+type Command = {
+  label: string;
+  title: string;
+  run: () => void;
+  stateCommand?: string;
+};
 
 export function createRichEditor(options: RichEditorOptions): HTMLElement {
   const wrap = document.createElement("div");
@@ -29,24 +35,48 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
   let savedRange: Range | null = null;
   const remember = (): void => {
     const selection = window.getSelection();
-    if (selection?.rangeCount) savedRange = selection.getRangeAt(0).cloneRange();
+    if (!selection?.rangeCount) return;
+    const node = selection.anchorNode;
+    if (!node || !editor.contains(node)) return;
+    savedRange = selection.getRangeAt(0).cloneRange();
   };
   const restore = (): void => {
-    if (!savedRange) return;
+    if (!savedRange || !editor.contains(savedRange.commonAncestorContainer)) return;
     const selection = window.getSelection();
     selection?.removeAllRanges();
     selection?.addRange(savedRange);
   };
+  const stateButtons: HTMLButtonElement[] = [];
+  const refreshStates = (): void => {
+    for (const button of stateButtons) {
+      const key = button.dataset.state ?? "";
+      let active = false;
+      try {
+        active = key.startsWith("block:")
+          ? document.queryCommandValue("formatBlock").toLowerCase().replace(/[<>]/g, "") ===
+            key.slice(6)
+          : document.queryCommandState(key);
+      } catch {
+        active = false;
+      }
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+  };
   const command = (name: string, value?: string): void => {
+    restore();
     editor.focus();
     restore();
     document.execCommand(name, false, value);
+    remember();
+    refreshStates();
     options.onChange(editor.innerHTML);
   };
   const insertImage = async (file: File): Promise<void> => {
     remember();
     const image = await options.onImage(file);
     if (!image) return;
+    restore();
     editor.focus();
     restore();
     document.execCommand(
@@ -54,6 +84,7 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
       false,
       `<img data-note-image="${image.id}" src="${image.dataUrl}" alt="图片">`,
     );
+    remember();
     options.onChange(editor.innerHTML);
   };
 
@@ -70,12 +101,32 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
   const commands: Command[] = [
     { label: "↶", title: "撤销", run: () => command("undo") },
     { label: "↷", title: "重做", run: () => command("redo") },
-    { label: "H2", title: "二级标题", run: () => command("formatBlock", "h2") },
-    { label: "H3", title: "三级标题", run: () => command("formatBlock", "h3") },
-    { label: "B", title: "加粗", run: () => command("bold") },
-    { label: "I", title: "斜体", run: () => command("italic") },
-    { label: "U", title: "下划线", run: () => command("underline") },
-    { label: "S", title: "删除线", run: () => command("strikeThrough") },
+    {
+      label: "H2",
+      title: "二级标题",
+      run: () => command("formatBlock", "<h2>"),
+      stateCommand: "block:h2",
+    },
+    {
+      label: "H3",
+      title: "三级标题",
+      run: () => command("formatBlock", "<h3>"),
+      stateCommand: "block:h3",
+    },
+    { label: "B", title: "加粗", run: () => command("bold"), stateCommand: "bold" },
+    { label: "I", title: "斜体", run: () => command("italic"), stateCommand: "italic" },
+    {
+      label: "U",
+      title: "下划线",
+      run: () => command("underline"),
+      stateCommand: "underline",
+    },
+    {
+      label: "S",
+      title: "删除线",
+      run: () => command("strikeThrough"),
+      stateCommand: "strikeThrough",
+    },
     {
       label: "链接",
       title: "插入链接",
@@ -84,8 +135,18 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
         if (url && /^https?:\/\//i.test(url)) command("createLink", url);
       },
     },
-    { label: "• 列表", title: "项目符号列表", run: () => command("insertUnorderedList") },
-    { label: "1. 列表", title: "编号列表", run: () => command("insertOrderedList") },
+    {
+      label: "• 列表",
+      title: "项目符号列表",
+      run: () => command("insertUnorderedList"),
+      stateCommand: "insertUnorderedList",
+    },
+    {
+      label: "1. 列表",
+      title: "编号列表",
+      run: () => command("insertOrderedList"),
+      stateCommand: "insertOrderedList",
+    },
     { label: "☐", title: "待办勾选项", run: () => command("insertHTML", "&nbsp;☐&nbsp;") },
     {
       label: "图片",
@@ -103,10 +164,23 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
     button.className = "rich-tool";
     button.textContent = item.label;
     button.title = item.title;
+    if (item.stateCommand) {
+      button.dataset.state = item.stateCommand;
+      stateButtons.push(button);
+    }
     button.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", item.run);
     toolbar.append(button);
   }
+
+  const onSelectionChange = (): void => {
+    const selection = window.getSelection();
+    if (selection?.rangeCount && selection.anchorNode && editor.contains(selection.anchorNode)) {
+      savedRange = selection.getRangeAt(0).cloneRange();
+      refreshStates();
+    }
+  };
+  document.addEventListener("selectionchange", onSelectionChange);
 
   editor.addEventListener("input", () => {
     const selection = window.getSelection();
@@ -125,12 +199,12 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
         selection.removeAllRanges();
         selection.addRange(range);
         const block = ["h1", "h2", "h3"].includes(shortcut.tag)
-          ? (shortcut.tag as string)
+          ? `<${shortcut.tag}>`
           : shortcut.tag === "ul"
             ? "ul"
             : shortcut.tag === "ol"
               ? "ol"
-              : "blockquote";
+              : "<blockquote>";
         document.execCommand(
           block === "ul"
             ? "insertUnorderedList"
@@ -140,8 +214,10 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
           false,
           block,
         );
+        remember();
       }
     }
+    refreshStates();
     options.onChange(editor.innerHTML);
   });
   editor.addEventListener("paste", (event) => {
