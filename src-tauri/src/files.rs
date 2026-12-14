@@ -93,9 +93,24 @@ pub fn read_pdf_preview(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(data))
 }
 
-/// Incoming: `<message id>-<safe name>` keeps the extension for external opening.
-pub fn incoming_target(dir: &Path, id: &str, name: &str) -> PathBuf {
-    dir.join(format!("{id}-{name}"))
+/// Incoming files keep the name the peer sent. The old `<message id>-<name>`
+/// prefix leaked into Explorer/Finder and made every received attachment look
+/// renamed; a numeric suffix is now added only when the name is actually taken.
+pub fn incoming_target(dir: &Path, name: &str) -> PathBuf {
+    let plain = dir.join(name);
+    if !plain.exists() { return plain; }
+    let (stem, extension) = match Path::new(name).extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if !ext.is_empty() => (
+            name[..name.len() - ext.len() - 1].to_owned(),
+            format!(".{ext}"),
+        ),
+        _ => (name.to_owned(), String::new()),
+    };
+    for index in 2..1000 {
+        let candidate = dir.join(format!("{stem} ({index}){extension}"));
+        if !candidate.exists() { return candidate; }
+    }
+    plain
 }
 
 pub fn incoming_partial(dir: &Path, id: &str) -> PathBuf {
@@ -325,6 +340,27 @@ mod tests {
         assert_eq!(sanitize_name(&"x".repeat(201)), None);
         assert!(is_image("photo.JPG") && is_image("a.png") && !is_image("a.pdf"));
         assert!(is_pdf("report.PDF") && !is_pdf("report.pdf.txt"));
+    }
+
+    #[test]
+    fn incoming_files_keep_their_original_name() {
+        let dir = std::env::temp_dir().join(format!(
+            "qbird-name-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let first = incoming_target(&dir, "季度报表.xlsx");
+        assert_eq!(first.file_name().unwrap().to_str().unwrap(), "季度报表.xlsx");
+        fs::write(&first, b"first").unwrap();
+        let second = incoming_target(&dir, "季度报表.xlsx");
+        assert_eq!(second.file_name().unwrap().to_str().unwrap(), "季度报表 (2).xlsx");
+        fs::write(&second, b"second").unwrap();
+        let third = incoming_target(&dir, "季度报表.xlsx");
+        assert_eq!(third.file_name().unwrap().to_str().unwrap(), "季度报表 (3).xlsx");
+        let no_extension = incoming_target(&dir, "README");
+        assert_eq!(no_extension.file_name().unwrap().to_str().unwrap(), "README");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
