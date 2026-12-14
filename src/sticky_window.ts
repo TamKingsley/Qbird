@@ -7,6 +7,7 @@
 import "./style.css";
 import "./notes.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { currentMonitor } from "@tauri-apps/api/window";
 import { LogicalPosition } from "@tauri-apps/api/dpi";
@@ -16,6 +17,7 @@ import { showImage } from "./image_viewer";
 import { gotoMessage, openNotesWindow } from "./notes_bridge";
 import { renderMarkdown } from "./markdown";
 import { clamp, revealPosition, type Edge } from "./sticky_dock";
+import { NOTE_FONTS, fontStack, readNoteFont, writeNoteFont } from "./notes_prefs";
 
 type SourceRef = { messageId: string; sender: string; ts: number; preview: string };
 type NoteImage = { id: string; fileName: string; path: string };
@@ -30,6 +32,7 @@ type NoteItem = {
   sourceName: string | null;
   sourceRefs: SourceRef[];
   images: NoteImage[];
+  color: string;
 };
 
 const TAB = 26;
@@ -38,6 +41,14 @@ const id = new URLSearchParams(window.location.search).get("id") ?? "";
 const dockKey = `qbird.notes.dock.${id}`;
 const restoreKey = `qbird.notes.restore.${id}`;
 const onTopKey = `qbird.notes.ontop.${id}`;
+const opacityKey = `qbird.notes.opacity.${id}`;
+const STICKY_COLORS = [
+  ["cream", "米白"],
+  ["mint", "薄荷"],
+  ["sky", "雾蓝"],
+  ["lilac", "淡紫"],
+  ["sand", "浅灰"],
+] as const;
 
 function readOnTop(): boolean {
   try {
@@ -56,6 +67,28 @@ function writeOnTop(onTop: boolean): void {
   }
 }
 
+function readOpacity(): number {
+  try {
+    const raw = Number(localStorage.getItem(opacityKey));
+    return Number.isFinite(raw) && raw >= 0.55 && raw <= 1 ? raw : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function writeOpacity(value: number): void {
+  try {
+    localStorage.setItem(opacityKey, String(value));
+  } catch {
+    /* storage disabled: keep the choice for this session only */
+  }
+}
+
+let note: NoteItem | null = null;
+let opacity = readOpacity();
+let styleOpen = false;
+let editing = false;
+let saveTimer = 0;
 let onTop = true;
 let dock: Edge | null = null;
 let revealed = false;
@@ -122,25 +155,87 @@ function escapeText(value: string): string {
 
 function paint(item: NoteItem): void {
   app.innerHTML = `
-    <div class="sticky-shell${item.done ? " done" : ""}" id="sticky-shell">
+    <div class="sticky-shell${item.done ? " done" : ""}" id="sticky-shell" data-color="${escapeText(item.color || "cream")}" style="opacity:${opacity}">
       <div class="sticky-bar" id="sticky-bar">
         <span class="sticky-bar-title"><span class="sticky-kind-icon">${toolIcon(item.kind === "todo" ? "todo" : "note")}</span>${escapeText(item.title || "未命名")}</span>
+        <button type="button" class="sticky-bar-text-btn" data-action="style" title="${t("颜色与透明度")}">${t("样式")}</button>
+        <button type="button" class="sticky-bar-text-btn" data-action="edit" title="${t("直接编辑便签内容")}">${editing ? t("完成") : t("编辑")}</button>
         <button type="button" class="sticky-bar-btn" data-action="ontop" aria-label="" title="">${toolIcon(onTop ? "pin" : "pinOff")}</button>
         <button type="button" class="sticky-bar-btn" data-action="dock" aria-label="${t("贴边隐藏 / 展开")}" title="${t("贴边隐藏 / 展开")}">${toolIcon(dock ? "undock" : "dock")}</button>
         <button type="button" class="sticky-bar-btn" data-action="open" aria-label="${t("在便签中心打开")}" title="${t("在便签中心打开")}">↗</button>
         <button type="button" class="sticky-bar-btn" data-action="unpin" aria-label="${t("取消钉住并关闭")}" title="${t("取消钉住并关闭")}">${toolIcon("close")}</button>
       </div>
+      ${
+        styleOpen
+          ? `<div class="sticky-style-panel">
+              <div class="sticky-style-row"><span>${t("颜色")}</span><div class="sticky-swatches">${STICKY_COLORS.map(
+                ([value, label]) =>
+                  `<button type="button" class="sticky-swatch${(item.color || "cream") === value ? " selected" : ""}" data-color="${value}" title="${escapeText(label)}" aria-label="${escapeText(label)}"></button>`,
+              ).join("")}</div></div>
+              <label class="sticky-style-row"><span>${t("字体")}</span><select id="sticky-font">${NOTE_FONTS.map(
+                (font) =>
+                  `<option value="${font.value}"${(readNoteFont(item.id) || "") === font.value ? " selected" : ""}>${t(font.label)}</option>`,
+              ).join("")}</select></label>
+              <label class="sticky-style-row"><span>${t("透明度")}</span><input id="sticky-opacity" type="range" min="0.55" max="1" step="0.05" value="${opacity}"><span class="sticky-opacity-value">${Math.round(opacity * 100)}%</span></label>
+            </div>`
+          : ""
+      }
       <div class="sticky-body">
-        <div class="sticky-text md-body">${renderMarkdown(item.body)}</div>
+        ${
+          editing
+            ? `<textarea class="sticky-edit" id="sticky-edit" placeholder="${t("随手写点什么…")}"></textarea><span class="sticky-edit-hint">${t("自动保存，Ctrl+Enter 完成")}</span>`
+            : `<div class="sticky-text md-body">${renderMarkdown(item.body)}</div>`
+        }
         ${item.images.length ? `<div class="sticky-images">${item.images.map((image) => `<img data-image="${image.id}" alt="${escapeText(image.fileName)}">`).join("")}</div>` : ""}
         ${
           item.sourceKind && item.sourceId && item.sourceRefs.length
-            ? `<button type="button" class="sticky-source" data-action="jump">${t("查看上下文")} · ${escapeText(item.sourceName || t("聊天"))}</button>`
+            ? `<button type="button" class="sticky-source" data-action="jump" title="${t("打开对应聊天并定位到这条消息")}"><span class="sticky-source-label">${t("跳转到对话")} · ${escapeText(item.sourceName || t("聊天"))}</span><span class="sticky-source-preview">${escapeText(item.sourceRefs[0]?.preview ?? "")}</span></button>`
             : ""
         }
       </div>
     </div>`;
 
+  const shell = app.querySelector<HTMLElement>("#sticky-shell");
+  shell?.style.setProperty("--note-font", fontStack(readNoteFont(item.id)));
+  app.querySelector<HTMLSelectElement>("#sticky-font")?.addEventListener("change", (event) => {
+    const value = (event.target as HTMLSelectElement).value;
+    writeNoteFont(item.id, value);
+    shell?.style.setProperty("--note-font", fontStack(value));
+  });
+  const editor = app.querySelector<HTMLTextAreaElement>("#sticky-edit");
+  if (editor) {
+    editor.value = item.body;
+    editor.addEventListener("input", () => scheduleStickySave());
+    editor.addEventListener("blur", () => void flushStickySave());
+    editor.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      void flushStickySave().then(() => {
+        editing = false;
+        paint(item);
+      });
+    });
+  }
+  app.querySelector('[data-action="edit"]')?.addEventListener("click", () => void toggleEdit());
+  app.querySelector('[data-action="style"]')?.addEventListener("click", () => {
+    styleOpen = !styleOpen;
+    paint(item);
+  });
+  for (const swatch of app.querySelectorAll<HTMLButtonElement>(".sticky-swatch")) {
+    swatch.addEventListener("click", () => {
+      const value = swatch.dataset.color;
+      if (value && value !== (item.color || "cream")) void setColor(item, value);
+    });
+  }
+  const opacityInput = app.querySelector<HTMLInputElement>("#sticky-opacity");
+  opacityInput?.addEventListener("input", () => {
+    opacity = Number(opacityInput.value);
+    writeOpacity(opacity);
+    const shell = app.querySelector<HTMLElement>("#sticky-shell");
+    if (shell) shell.style.opacity = String(opacity);
+    const label = app.querySelector<HTMLElement>(".sticky-opacity-value");
+    if (label) label.textContent = `${Math.round(opacity * 100)}%`;
+  });
   for (const image of item.images) {
     void invoke<{ data_url: string } | null>("v1_notes_image", { imageId: image.id }).then(
       (preview) => {
@@ -184,6 +279,60 @@ function paint(item: NoteItem): void {
   });
   paintDockState();
   paintOnTopState();
+}
+
+async function setColor(item: NoteItem, color: string): Promise<void> {
+  try {
+    const updated = await invoke<NoteItem>("v1_notes_update", {
+      id: item.id,
+      patch: { color },
+    });
+    item.color = updated.color;
+    if (note?.id === item.id) note.color = updated.color;
+    paint(item);
+    await emit("qbird://notes-changed");
+  } catch {
+    // Colour is cosmetic only: keep the current look if the write fails.
+  }
+}
+
+function scheduleStickySave(): void {
+  window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => void flushStickySave(), 300);
+}
+
+async function flushStickySave(): Promise<void> {
+  window.clearTimeout(saveTimer);
+  if (!note) return;
+  const editor = app.querySelector<HTMLTextAreaElement>("#sticky-edit");
+  const body = editor?.value ?? note.body;
+  if (body === note.body) return;
+  try {
+    const updated = await invoke<NoteItem>("v1_notes_update", {
+      id: note.id,
+      patch: { body },
+    });
+    note.body = updated.body;
+    // Let an open notes center refresh its list without stealing editor focus.
+    await emit("qbird://notes-changed");
+  } catch {
+    // Keep the local text and retry on the next edit; never lose what was typed.
+  }
+}
+
+function toggleEdit(): void {
+  const item = note;
+  if (!item) return;
+  if (!editing) {
+    editing = true;
+    paint(item);
+    app.querySelector<HTMLTextAreaElement>("#sticky-edit")?.focus();
+    return;
+  }
+  void flushStickySave().then(() => {
+    editing = false;
+    paint(item);
+  });
 }
 
 function paintOnTopState(): void {
@@ -335,6 +484,7 @@ export async function runStickyWindow(): Promise<void> {
     app.textContent = t("便签不存在");
     return;
   }
+  note = item;
   dock = readDock();
   onTop = readOnTop();
   paint(item);
@@ -342,6 +492,7 @@ export async function runStickyWindow(): Promise<void> {
   if (!onTop)
     void invoke("v1_notes_set_always_on_top", { id, onTop: false }).catch(() => undefined);
 
+  window.addEventListener("beforeunload", () => void flushStickySave());
   const current = getCurrentWebviewWindow();
   // Hover the docked tab to expand; leave to hide again. Programmatic moves
   // generate synthetic enter/leave events, so ignore them during the guard.

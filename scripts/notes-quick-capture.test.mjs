@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { parseQuickCapture } from "../src/notes_quick_capture.ts";
+import { applyMarkdownFormat } from "../src/notes_format.ts";
+import { fontStack, reminderPresetEpoch } from "../src/notes_prefs.ts";
+
+test("quick capture saves without a title and extracts trailing tags", () => {
+  const draft = parseQuickCapture("明天开会带上 #工作 #周报 材料");
+  assert.equal(draft?.title, "明天开会带上 材料");
+  assert.equal(draft?.body, "明天开会带上 材料");
+  assert.deepEqual(draft?.tags, ["工作", "周报"]);
+});
+
+test("quick capture uses the first line as a title and keeps the full body", () => {
+  const draft = parseQuickCapture("## 购物清单\n牛奶、面包 #采购");
+  assert.equal(draft?.title, "购物清单");
+  assert.equal(draft?.body, "## 购物清单\n牛奶、面包");
+  assert.deepEqual(draft?.tags, ["采购"]);
+});
+
+test("quick capture ignores hash inside words and deduplicates tags", () => {
+  const draft = parseQuickCapture("C# 笔记 #a #a #b");
+  assert.deepEqual(draft?.tags, ["a", "b"]);
+  assert.equal(draft?.body, "C# 笔记");
+});
+
+test("quick capture rejects empty input and tag-only input", () => {
+  assert.equal(parseQuickCapture("   "), null);
+  assert.equal(parseQuickCapture("#只有标签"), null);
+});
+
+test("quick capture trims punctuation from tags", () => {
+  const draft = parseQuickCapture("记一笔 #灵感，明天继续");
+  assert.deepEqual(draft?.tags, ["灵感"]);
+  assert.equal(draft?.body, "记一笔 ，明天继续");
+});
+
+test("pinned sticky keeps conversation jump and theme-aware appearance controls", () => {
+  const src = readFileSync(new URL("../src/sticky_window.ts", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../src/notes.css", import.meta.url), "utf8");
+  assert.match(src, /v1_notes_goto_message/);
+  assert.match(src, /id="sticky-opacity"/);
+  assert.match(src, /id="sticky-font"/);
+  assert.match(src, /patch: \{ color \}/);
+  const notes = readFileSync(new URL("../src/notes_window.ts", import.meta.url), "utf8");
+  assert.match(notes, /data-action="quick-todo"/);
+  assert.match(notes, /notes-format-tools/);
+  assert.match(notes, /notes-font-select/);
+  assert.match(css, /\.sticky-shell\[data-color="mint"\]/);
+  assert.match(css, /--surface-warm/);
+});
+
+test("markdown format buttons insert markup and keep a usable caret span", () => {
+  const bold = applyMarkdownFormat("开会", 2, 2, "bold");
+  assert.equal(bold.value, "开会**重要内容**");
+  assert.equal(bold.end - bold.start, 4);
+  const todo = applyMarkdownFormat("买牛奶\n买面包", 0, 0, "todo");
+  assert.equal(todo.value, "- [ ] 买牛奶\n买面包");
+  const heading = applyMarkdownFormat("- 旧列表", 0, 0, "heading");
+  assert.equal(heading.value, "## 旧列表");
+});
+
+test("font stacks fall back to the Qbird theme font", () => {
+  assert.equal(fontStack(""), "var(--font-ui)");
+  assert.match(fontStack("serif"), /SimSun/);
+});
+
+test("reminder presets stay in the future and round to the hour", () => {
+  const now = Date.UTC(2026, 0, 2, 10, 30) / 1000;
+  assert.equal(reminderPresetEpoch("", now), null);
+  const today = reminderPresetEpoch("today", now);
+  const tomorrow = reminderPresetEpoch("tomorrow", now);
+  const week = reminderPresetEpoch("week", now);
+  assert.ok(today > now && today - now < 2 * 3600);
+  assert.ok(tomorrow > now && tomorrow - now > 12 * 3600 && tomorrow - now < 36 * 3600);
+  assert.ok(week - tomorrow >= 6 * 86400 - 3600);
+  assert.equal(new Date(today * 1000).getMinutes(), 0);
+});

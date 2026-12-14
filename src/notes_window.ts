@@ -12,6 +12,16 @@ import { t, trError } from "./i18n";
 import { showImage } from "./image_viewer";
 import { gotoMessage } from "./notes_bridge";
 import { renderMarkdown } from "./markdown";
+import { parseQuickCapture } from "./notes_quick_capture";
+import { applyMarkdownFormat, type FormatAction } from "./notes_format";
+import {
+  NOTE_FONTS,
+  REMIND_PRESETS,
+  fontStack,
+  readNoteFont,
+  reminderPresetEpoch,
+  writeNoteFont,
+} from "./notes_prefs";
 import { toolIcon } from "./ui_icons";
 
 type SourceRef = { messageId: string; sender: string; ts: number; preview: string };
@@ -51,6 +61,7 @@ const app = document.getElementById("app") as HTMLElement;
 let items: NoteItem[] = [];
 let selectedId: string | null = null;
 let filter: Filter = "all";
+let activeTag: string | null = null;
 let query = "";
 let saveTimer = 0;
 let statusText = "";
@@ -79,13 +90,26 @@ function filtered(): NoteItem[] {
     if (filter === "note" && item.kind !== "note") return false;
     if (filter === "todo" && item.kind !== "todo") return false;
     if (filter === "open" && item.done) return false;
+    if (activeTag && !item.tags.includes(activeTag)) return false;
     if (!needle) return true;
     return (
       item.title.toLowerCase().includes(needle) ||
       item.body.toLowerCase().includes(needle) ||
+      item.tags.some((tag) => tag.toLowerCase().includes(needle)) ||
       item.sourceRefs.some((ref) => ref.preview.toLowerCase().includes(needle))
     );
   });
+}
+
+/** Tags sorted by frequency: the most used way to find a note comes first. */
+function allTags(): { tag: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    for (const tag of item.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 }
 
 function notify(message: string): void {
@@ -106,10 +130,39 @@ async function load(): Promise<void> {
 }
 
 function paint(): void {
+  paintTagFilters();
   paintList();
   paintDetail();
   const status = app.querySelector<HTMLElement>("#notes-status");
   if (status) status.textContent = statusText;
+}
+
+function paintTagFilters(): void {
+  const row = app.querySelector<HTMLElement>("#notes-tag-filters");
+  if (!row) return;
+  row.replaceChildren();
+  const tags = allTags();
+  if (!tags.length) return;
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.className = `notes-tag-filter${activeTag === null ? " selected" : ""}`;
+  clear.textContent = t("全部");
+  clear.addEventListener("click", () => {
+    activeTag = null;
+    paint();
+  });
+  row.append(clear);
+  for (const { tag, count } of tags) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = `notes-tag-filter${activeTag === tag ? " selected" : ""}`;
+    chip.textContent = `#${tag} ${count}`;
+    chip.addEventListener("click", () => {
+      activeTag = activeTag === tag ? null : tag;
+      paint();
+    });
+    row.append(chip);
+  }
 }
 
 function paintList(): void {
@@ -122,7 +175,7 @@ function paintList(): void {
     empty.className = "notes-empty";
     empty.textContent = items.length
       ? t("没有匹配的便签")
-      : t("还没有便签，选中聊天消息转发到「转到便签/待办」即可创建");
+      : t("在上方随手写一句就能记下；也可以在聊天里选中消息，转发到「转到便签/待办」");
     list.append(empty);
     return;
   }
@@ -139,6 +192,15 @@ function paintList(): void {
     kind.innerHTML = toolIcon(item.kind === "todo" ? "todo" : "note");
     kind.title = t(item.kind === "todo" ? "待办" : "便签");
     head.append(kind);
+    // Keep the chat-conversation link visible in the list: this is the note
+    // feature that can jump back to the exact message it came from.
+    if (item.sourceKind && item.sourceRefs.length) {
+      const source = document.createElement("span");
+      source.className = "notes-card-source";
+      source.textContent = t("聊天");
+      source.title = t("来自聊天消息，可跳转查看上下文");
+      head.append(source);
+    }
     if (item.kind === "todo") {
       const check = document.createElement("span");
       check.className = `notes-check${item.done ? " on" : ""}`;
@@ -258,15 +320,71 @@ function paintDetail(): void {
     });
     bodyTools.append(tab);
   }
-  const mdHint = document.createElement("span");
-  mdHint.className = "notes-body-hint";
-  mdHint.textContent = t("支持 Markdown：# 标题、**粗体**、- 列表、`代码`");
-  bodyTools.append(mdHint);
+  // Typography without memorising syntax: a font picker plus one-click format
+  // buttons that write the Markdown for the user.
+  const fontSelect = document.createElement("select");
+  fontSelect.className = "notes-font-select";
+  fontSelect.title = t("字体");
+  for (const font of NOTE_FONTS) {
+    const option = document.createElement("option");
+    option.value = font.value;
+    option.textContent = t(font.label);
+    fontSelect.append(option);
+  }
+  fontSelect.value = readNoteFont(item.id);
+  fontSelect.addEventListener("change", () => {
+    writeNoteFont(item.id, fontSelect.value);
+    const stack = fontStack(fontSelect.value);
+    const area = bodyBlock.querySelector<HTMLTextAreaElement>(".notes-body-input");
+    if (area) area.style.fontFamily = stack;
+    const preview = bodyBlock.querySelector<HTMLElement>(".md-body");
+    if (preview) preview.style.fontFamily = stack;
+  });
+  bodyTools.append(fontSelect);
+  if (!bodyPreview) {
+    const formats = document.createElement("div");
+    formats.className = "notes-format-tools";
+    for (const [action, label] of [
+      ["heading", t("标题")],
+      ["bold", t("加粗")],
+      ["bullet", t("列表")],
+      ["todo", t("待办")],
+      ["quote", t("引用")],
+      ["code", t("代码")],
+    ] as const) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "notes-format-btn";
+      button.textContent = label;
+      // Keep the textarea selection while the button is clicked.
+      button.addEventListener("mousedown", (event) => event.preventDefault());
+      button.addEventListener("click", () => {
+        const area = bodyBlock.querySelector<HTMLTextAreaElement>(".notes-body-input");
+        if (!area) return;
+        const result = applyMarkdownFormat(
+          area.value,
+          area.selectionStart,
+          area.selectionEnd,
+          action as FormatAction,
+        );
+        area.value = result.value;
+        item.body = result.value;
+        area.focus();
+        area.setSelectionRange(result.start, result.end);
+        scheduleSave(item);
+        const preview = bodyBlock.querySelector<HTMLElement>(".md-body");
+        if (preview) preview.innerHTML = renderMarkdown(item.body);
+      });
+      formats.append(button);
+    }
+    bodyTools.append(formats);
+  }
 
   const body = document.createElement("textarea");
   body.className = "notes-body-input";
+  body.style.fontFamily = fontStack(readNoteFont(item.id));
   body.value = item.body;
-  body.placeholder = t("写点什么…（支持 Markdown）");
+  body.placeholder = t("写点什么…（用上面的按钮排版，不用记语法）");
   body.hidden = bodyPreview;
   body.addEventListener("input", () => {
     item.body = body.value;
@@ -288,6 +406,7 @@ function paintDetail(): void {
 
   const previewNode = document.createElement("div");
   previewNode.className = "notes-body-preview md-body";
+  previewNode.style.fontFamily = fontStack(readNoteFont(item.id));
   previewNode.innerHTML = renderMarkdown(item.body);
   previewNode.hidden = !bodyPreview;
   bodyBlock.append(bodyTools, body, previewNode);
@@ -640,12 +759,54 @@ async function removeImage(item: NoteItem, image: NoteImage): Promise<void> {
   }
 }
 
+async function createQuickCapture(kind: "note" | "todo"): Promise<void> {
+  const input = app.querySelector<HTMLInputElement>("#notes-capture");
+  const draft = parseQuickCapture(input?.value ?? "");
+  if (!draft) {
+    notify(t("写点内容再记下"));
+    input?.focus();
+    return;
+  }
+  const preset = app.querySelector<HTMLSelectElement>("#notes-remind-preset")?.value ?? "";
+  const remindAt = kind === "todo" ? reminderPresetEpoch(preset, Date.now() / 1000) : null;
+  try {
+    const item = await invoke<NoteItem>("v1_notes_create", {
+      input: {
+        kind,
+        title: draft.title,
+        body: draft.body,
+        tags: draft.tags,
+        remindAt,
+      },
+    });
+    items.unshift(item);
+    selectedId = item.id;
+    filter = "all";
+    activeTag = null;
+    query = "";
+    if (input) input.value = "";
+    const search = app.querySelector<HTMLInputElement>("#notes-search");
+    if (search) search.value = "";
+    for (const node of app.querySelectorAll<HTMLElement>(".notes-filter")) {
+      node.classList.toggle("selected", node.dataset.filter === "all");
+    }
+    const presetSelect = app.querySelector<HTMLSelectElement>("#notes-remind-preset");
+    if (presetSelect) presetSelect.value = "";
+    paint();
+    notify(kind === "todo" ? t("待办已记下") : t("已记下，可以继续写"));
+    input?.focus();
+  } catch (error) {
+    notify(trError(error, t("保存失败")));
+  }
+}
+
 async function createNote(): Promise<void> {
   try {
     const item = await invoke<NoteItem>("v1_notes_create", { input: { kind: "note" } });
     items.unshift(item);
     selectedId = item.id;
     filter = "all";
+    activeTag = null;
     paint();
     app.querySelector<HTMLInputElement>(".notes-title-input")?.focus();
   } catch (error) {
@@ -658,7 +819,19 @@ function shell(): void {
     <div class="notes-shell">
       <div class="notes-toolbar">
         <h1>${t("便签")}</h1>
-        <input id="notes-search" class="notes-search" type="search" placeholder="${t("搜索便签")}" aria-label="${t("搜索便签")}">
+        <div class="notes-capture">
+          <input id="notes-capture" class="notes-capture-input" type="text" placeholder="${t("随手写一句，回车就记下（#标签 便于以后整理）")}" aria-label="${t("速记")}">
+          <button type="button" class="notes-capture-btn" data-action="quick-capture">${t("记下")}</button>
+          <button type="button" class="notes-capture-todo" data-action="quick-todo">${t("记待办")}</button>
+          <select id="notes-remind-preset" class="notes-remind-preset" aria-label="${t("提醒时间")}">
+            ${REMIND_PRESETS.map(
+              (preset) => `<option value="${preset.value}">${t(preset.label)}</option>`,
+            ).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="notes-subbar">
+        <input id="notes-search" class="notes-search" type="search" placeholder="${t("搜索标题、内容、标签")}" aria-label="${t("搜索便签")}">
         <div class="notes-filters" role="tablist">
           ${(["all", "note", "todo", "open"] as Filter[])
             .map(
@@ -675,8 +848,9 @@ function shell(): void {
             )
             .join("")}
         </div>
-        <button type="button" class="notes-new" data-action="new">＋ ${t("新建")}</button>
+        <button type="button" class="notes-new" data-action="new">＋ ${t("空白便签")}</button>
       </div>
+      <div id="notes-tag-filters" class="notes-tag-filters" aria-label="${t("按标签筛选")}"></div>
       <div class="notes-body">
         <div id="notes-list" class="notes-list"></div>
         <div id="notes-detail" class="notes-detail"></div>
@@ -684,6 +858,17 @@ function shell(): void {
       <div class="notes-footer"><span id="notes-status" role="status"></span></div>
     </div>`;
 
+  app.querySelector<HTMLInputElement>("#notes-capture")?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void createQuickCapture("note");
+  });
+  app.querySelector('[data-action="quick-capture"]')?.addEventListener("click", () => {
+    void createQuickCapture("note");
+  });
+  app.querySelector('[data-action="quick-todo"]')?.addEventListener("click", () => {
+    void createQuickCapture("todo");
+  });
   app.querySelector("#notes-search")?.addEventListener("input", (event) => {
     query = (event.target as HTMLInputElement).value.trim();
     paintList();
@@ -712,6 +897,17 @@ export async function runNotesWindow(): Promise<void> {
     if (!items.some((item) => item.id === selectedId)) void load();
     else paint();
   }).catch(() => undefined);
+  // A desktop sticky can edit a note while this window stays open. Refresh the
+  // list in place so focus in the detail editor is never stolen.
+  void listen("qbird://notes-changed", () => {
+    void invoke<NoteItem[]>("v1_notes_list")
+      .then((fresh) => {
+        items = fresh;
+        paintTagFilters();
+        paintList();
+      })
+      .catch(() => undefined);
+  }).catch(() => undefined);
   // Flush the WAL when the window loses focus or closes: the editor's last
   // debounced write is also forced on blur, so nothing waits for a timer.
   window.addEventListener("blur", () => {
@@ -723,4 +919,7 @@ export async function runNotesWindow(): Promise<void> {
     void invoke("v1_notes_flush").catch(() => undefined);
   });
   await load();
+  // Opening notes from the chat should land on the quick-capture box, not on
+  // a random old note: writing takes one keystroke without hunting for a form.
+  if (!initialId) app.querySelector<HTMLInputElement>("#notes-capture")?.focus();
 }
