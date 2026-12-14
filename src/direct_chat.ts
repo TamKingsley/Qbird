@@ -28,6 +28,7 @@ import { ChatInfoPanel } from "./chat_info";
 import { readUiPref, writeUiPref } from "./chat_prefs";
 import { VoicePanel } from "./voice_panel";
 import type { VoiceRecording } from "./voice_recorder";
+import { formatSpeed, remainingSeconds, SpeedTracker } from "./file_speed";
 import { disposeVoicePlayers, mountVoicePlayer, voiceDuration } from "./voice_bubble";
 import { DIRECT_INFO_PREF, parseInfoPanel, serializeInfoPanel } from "./side_panel";
 import {
@@ -58,7 +59,7 @@ type DirectMessage = {
   file_name: string | null;
   file_size: number | null;
   file_sha256: string | null;
-  file_status: "pending" | "transferring" | "completed" | "failed" | null;
+  file_status: "pending" | "transferring" | "paused" | "completed" | "failed" | null;
   file_transferred: number | null;
   file_error: string | null;
   recalled_at: number | null;
@@ -92,7 +93,7 @@ const cursorOf = (message: DirectMessage): Cursor => ({
 const compare = (a: Cursor, b: Cursor): number =>
   a.logical - b.logical ||
   (a.sender < b.sender ? -1 : a.sender > b.sender ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-const POLL_INTERVAL = 1500;
+const POLL_INTERVAL = 700;
 
 export class DirectChat {
   peer = "";
@@ -119,8 +120,16 @@ export class DirectChat {
   private refreshBefore: Cursor | null = null;
   private previews = new Map<string, string>();
   private previewPending = new Set<string>();
+  private speeds = new SpeedTracker();
+  /// Whether the viewport should keep hugging the newest message. Image
+  /// previews grow the history after paint, so a one-shot scrollTop write is
+  /// not enough to stay at the bottom.
+  private followBottom = true;
   private poll: number | null = null;
   private offers: FileOffer[] = [];
+  /// Accepted offers stay visible here until the sender actually starts the
+  /// transfer; otherwise the receiver sees a blank gap after clicking Accept.
+  private confirmedOffers = new Map<string, FileOffer>();
   private staged: Staged[] = [];
   private batches = new Map<string, string>();
   private batchCaptions = new Map<string, string>();
@@ -183,6 +192,19 @@ export class DirectChat {
         const on = this.forward.isSelected(id);
         row.classList.toggle("selected", on);
         row.querySelector(".select-circle")?.classList.toggle("on", on);
+      },
+      true,
+    );
+    // Scroll does not bubble, so listen in the capture phase. Programmatic
+    // bottom scrolls land here too and simply keep followBottom true; anchor
+    // restores (older history) and manual scrolling up turn it off.
+    this.root.addEventListener(
+      "scroll",
+      (event) => {
+        const history = event.target as HTMLElement | null;
+        if (history?.id !== "direct-history") return;
+        this.followBottom =
+          history.scrollHeight - history.clientHeight - history.scrollTop < 40;
       },
       true,
     );
@@ -454,6 +476,7 @@ export class DirectChat {
       this.hasOlder = false;
       this.refreshBefore = null;
       this.offers = [];
+      this.confirmedOffers.clear();
       this.searchResults = [];
       this.paint("bottom");
       this.paintSearchResults();
@@ -564,6 +587,7 @@ export class DirectChat {
     this.peer = "";
     this.generation++;
     this.offers = [];
+    this.confirmedOffers.clear();
     this.staged = [];
     this.editorSnapshot = "";
     this.quoted = null;
@@ -716,6 +740,9 @@ export class DirectChat {
     this.status("#direct-error", "");
     try {
       if (staged.length) {
+        // Show an immediate, visible busy state before the blocking checksum
+        // work; otherwise a small file looks frozen for several seconds.
+        this.status("#direct-file-status", t("正在计算校验值…"), true);
         const images = staged.filter((item) => item.image);
         const files = staged.filter((item) => !item.image).map((item) => item.path);
         if (images.length) {
@@ -904,7 +931,7 @@ export class DirectChat {
   private async queuePath(path: string): Promise<void> {
     const peer = this.peer,
       generation = this.generation;
-    this.status("#direct-file-status", t("正在计算校验值…"));
+    this.status("#direct-file-status", t("正在计算校验值…"), true);
     try {
       const message = await invoke<DirectMessage>("v1_queue_direct_file", { peer, path });
       if (generation !== this.generation) return;
@@ -1494,6 +1521,7 @@ export class DirectChat {
     this.previews.clear();
     this.previewPending.clear();
     this.offers = [];
+    this.confirmedOffers.clear();
     this.staged = [];
     this.editorSnapshot = "";
     this.paintStaging();
@@ -1579,6 +1607,7 @@ export class DirectChat {
       const next = [...merged.values()].sort(compare);
       const changed = !sameMessages(next, this.messages);
       this.messages = next;
+      if (this.pruneConfirmedOffers()) this.paintOffers();
       await this.loadBatches();
       if (older || initial) this.hasOlder = batch.length === 200;
       if (changed || older || initial) this.paint(initial ? "bottom" : older ? "preserve" : "auto");
@@ -1628,9 +1657,11 @@ export class DirectChat {
     }
   }
 
-  private status(selector: string, value: string): void {
+  private status(selector: string, value: string, busy = false): void {
     const target = this.root.querySelector<HTMLElement>(selector);
-    if (target) target.textContent = value;
+    if (!target) return;
+    target.textContent = value;
+    target.classList.toggle("busy", busy);
   }
 
   /// Image previews are fetched once per message and only after the transfer completed.
@@ -1652,14 +1683,20 @@ export class DirectChat {
       .catch(() => this.previewPending.delete(message.id));
   }
 
-  private paintPreview(id: string): void {
+  private paintPreview(id: string, stick = true): void {
     const url = this.previews.get(id);
     const holder = this.root.querySelector<HTMLElement>(`[data-preview="${id}"]`);
     if (!url || !holder || holder.firstChild) return;
+    const history = this.root.querySelector<HTMLElement>("#direct-history");
     const image = document.createElement("img");
     image.src = url;
     image.alt = t("聊天图片");
     image.className = "message-image";
+    // The <img> has no intrinsic size until it loads. Re-stick when that
+    // happens, but only while the user has not scrolled away from the bottom.
+    image.addEventListener("load", () => {
+      if (this.followBottom && history?.isConnected) history.scrollTop = history.scrollHeight;
+    });
     image.addEventListener("click", (event) => {
       event.stopPropagation();
       const message = this.messages.find((item) => item.id === id);
@@ -1670,6 +1707,8 @@ export class DirectChat {
       showImage(url, t("聊天图片"));
     });
     holder.append(image);
+    // The repaint loop scrolls once after all previews are back in the DOM.
+    if (stick && this.followBottom && history) history.scrollTop = history.scrollHeight;
   }
 
   /// Pending file offers that the peer must wait on while per-file confirmation is on.
@@ -1680,11 +1719,20 @@ export class DirectChat {
     try {
       const offers = await invoke<FileOffer[]>("v1_file_offer_requests", { peer });
       if (generation !== this.generation || peer !== this.peer) return;
+      const added = offers.some(
+        (offer) => !this.offers.some((old) => old.message_id === offer.message_id),
+      );
       const changed =
         offers.length !== this.offers.length ||
         offers.some((offer, index) => offer.message_id !== this.offers[index].message_id);
       this.offers = offers;
-      if (changed) this.paintOffers();
+      if (changed) {
+        this.paintOffers();
+        // A new offer card grows the history below the current viewport. Without
+        // an explicit stick the card sits half-hidden under the composer and the
+        // conversation does not jump to the newest item.
+        if (added) this.stickBottom();
+      }
     } catch {
       /* polling; the next tick retries */
     }
@@ -1728,6 +1776,42 @@ export class DirectChat {
       card.append(text, actions);
       box.append(card);
     }
+    for (const offer of this.confirmedOffers.values()) {
+      const card = document.createElement("div");
+      card.className = "offer-card confirmed";
+      const text = document.createElement("div");
+      text.className = "offer-text";
+      const title = document.createElement("div");
+      title.className = "file-title";
+      title.textContent = offer.name;
+      const meta = document.createElement("small");
+      meta.className = "file-meta";
+      meta.textContent = `${formatSize(offer.total)} · ${t("已确认 · 等待对方开始传输")}`;
+      text.append(title, meta);
+      const progress = document.createElement("div");
+      progress.className = "file-progress";
+      const fill = document.createElement("i");
+      fill.style.width = "36%";
+      fill.style.opacity = "0.55";
+      progress.append(fill);
+      card.append(text, progress);
+      box.append(card);
+    }
+    box.hidden = !box.childElementCount;
+  }
+
+  /// Once the real file row exists, the chat bubble takes over from the
+  /// confirmed offer card so the same transfer is never shown twice.
+  private pruneConfirmedOffers(): boolean {
+    let changed = false;
+    for (const id of [...this.confirmedOffers.keys()]) {
+      const message = this.messages.find((item) => item.id === id);
+      if (message?.kind === "file") {
+        this.confirmedOffers.delete(id);
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   /// Accepting only marks the local decision; the sender retries and then proceeds.
@@ -1743,13 +1827,16 @@ export class DirectChat {
       if (options.remember && this.peer)
         await invoke("v1_remember_file_source", { source: this.peer });
       await invoke("v1_resolve_file_offer", { id, accept, dir: options.dir ?? null });
+      const accepted = this.offers.find((offer) => offer.message_id === id);
       this.offers = this.offers.filter((offer) => offer.message_id !== id);
+      if (accept && accepted) this.confirmedOffers.set(id, accepted);
+      else this.confirmedOffers.delete(id);
       this.paintOffers();
       document.dispatchEvent(new CustomEvent("qbird:offer-resolved", { detail: id }));
       const saved = options.dir ? t("，将保存到你选择的文件夹") : "";
       this.status(
         "#direct-file-status",
-        accept ? `${t("已接受")}${saved}${t("，等待对方重新发送")}` : t("已拒绝该文件"),
+        accept ? `${t("已确认 · 等待对方开始传输")}${saved}` : t("已拒绝该文件"),
       );
     } catch (error) {
       this.status("#direct-error", trError(error, t("无法更新文件确认状态")));
@@ -1772,6 +1859,15 @@ export class DirectChat {
     }
   }
 
+  /// Scroll the history all the way down after an out-of-band DOM change (a
+  /// newly offered file card) that `paint` does not itself account for.
+  private stickBottom(): void {
+    const history = this.root.querySelector<HTMLElement>("#direct-history");
+    if (!history?.isConnected) return;
+    this.followBottom = true;
+    history.scrollTop = history.scrollHeight;
+  }
+
   private paint(mode: "bottom" | "preserve" | "auto"): void {
     // Any redraw replaces the DOM nodes hosting voice players; stop audio and
     // revoke object URLs before they are detached.
@@ -1780,7 +1876,17 @@ export class DirectChat {
     const list = this.root.querySelector<HTMLElement>("#direct-messages");
     const older = this.root.querySelector<HTMLButtonElement>('button[data-action="direct-older"]');
     if (!history || !list || !older) return;
+    for (const message of this.messages) {
+      if (message.kind !== "file") continue;
+      this.speeds.sample(
+        message.id,
+        message.file_transferred ?? 0,
+        message.file_status === "transferring",
+      );
+    }
     const atBottom = history.scrollHeight - history.clientHeight - history.scrollTop < 40;
+    if (mode === "bottom") this.followBottom = true;
+    else if (mode === "auto") this.followBottom = atBottom;
     const top = history.getBoundingClientRect().top;
     const anchor = [...list.children].find((node) => node.getBoundingClientRect().bottom > top) as
       HTMLElement | undefined;
@@ -1936,6 +2042,26 @@ export class DirectChat {
         name.className = "file-title";
         name.textContent = message.file_name ?? message.body;
         bubble.append(name);
+        const awaitingConfirm =
+          message.file_status === "paused" && message.file_error === t("等待对方确认接收");
+        if (message.file_status === "transferring" || awaitingConfirm) {
+          const percent = awaitingConfirm
+            ? 36
+            : message.file_size
+              ? Math.min(100, Math.round(((message.file_transferred ?? 0) / message.file_size) * 100))
+              : 0;
+          const progress = document.createElement("div");
+          progress.className = "file-progress";
+          progress.setAttribute("role", "progressbar");
+          progress.setAttribute("aria-valuemin", "0");
+          progress.setAttribute("aria-valuemax", "100");
+          progress.setAttribute("aria-valuenow", String(percent));
+          const fill = document.createElement("i");
+          fill.style.width = `${percent}%`;
+          if (awaitingConfirm) fill.style.opacity = "0.55";
+          progress.append(fill);
+          bubble.append(progress);
+        }
         const preview = document.createElement("div");
         preview.className = "file-preview";
         preview.dataset.preview = message.id;
@@ -1944,7 +2070,7 @@ export class DirectChat {
         if (!(this.isImageMessage(message) && message.file_status === "completed")) {
           const meta = document.createElement("small");
           meta.className = "file-meta";
-          meta.textContent = fileMeta(message, incoming);
+          meta.textContent = fileMeta(message, incoming, this.speeds.speedOf(message.id));
           bubble.append(meta);
         }
         bubble.addEventListener("contextmenu", (event) => this.fileMenu(event, message));
@@ -2042,6 +2168,10 @@ export class DirectChat {
       previous = message;
     }
     older.hidden = !this.hasOlder;
+    // Paint cached previews before measuring: appending an <img> changes the
+    // history height, and scrolling first left the newest message above the
+    // fold until the next poll (or forever when polling kept the old anchor).
+    for (const id of this.previews.keys()) this.paintPreview(id, false);
     if (mode === "bottom" || (mode === "auto" && atBottom))
       history.scrollTop = history.scrollHeight;
     else {
@@ -2052,7 +2182,6 @@ export class DirectChat {
         ? previousTop + restored.getBoundingClientRect().top - top - anchorOffset
         : previousTop + history.scrollHeight - previousHeight;
     }
-    for (const id of this.previews.keys()) this.paintPreview(id);
   }
 
   render(): void {
@@ -2204,22 +2333,38 @@ function formatSize(bytes: number | null): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-function fileMeta(message: DirectMessage, incoming: boolean): string {
+function fileMeta(message: DirectMessage, incoming: boolean, speed = 0): string {
   const size = formatSize(message.file_size);
-  const percent = message.file_size
-    ? Math.min(100, Math.round(((message.file_transferred ?? 0) / message.file_size) * 100))
-    : 0;
+  const done = message.file_transferred ?? 0;
+  const percent = message.file_size ? Math.min(100, Math.round((done / message.file_size) * 100)) : 0;
   const label = (() => {
     switch (message.file_status) {
       case "completed":
-        return incoming ? t("已接收") : t("已发送");
-      case "transferring":
-        return `${incoming ? t("接收中") : t("发送中")} ${percent}%`;
+        return incoming ? t("已接收") : t("对方已接收文件");
+      case "transferring": {
+        const bits = speed > 0 ? ` · ${formatSpeed(speed)}` : "";
+        const eta = remainingSeconds(done, message.file_size ?? 0, speed);
+        const etaText =
+          eta >= 60
+            ? ` · ${t("剩余 {minutes} 分钟", { minutes: Math.ceil(eta / 60) })}`
+            : eta > 0
+              ? ` · ${t("剩余 {seconds} 秒", { seconds: Math.ceil(eta) })}`
+              : "";
+        return `${incoming ? t("接收中") : t("发送中")} ${percent}%${bits}${etaText}`;
+      }
+      case "paused":
+        if (message.file_error === t("等待对方确认接收"))
+          return incoming ? t("等待你确认接收") : t("邀请已送达 · 等待对方确认");
+        return message.file_error ?? t("已暂停");
+      case "pending":
+        if (message.file_error === t("等待对方确认接收"))
+          return incoming ? t("等待你确认接收") : t("邀请已送达 · 等待对方确认");
+        return incoming ? t("等待接收") : t("排队中 · 等待连接");
       case "failed":
         return `${incoming ? t("接收中断") : t("发送失败")}${message.file_error ? `：${message.file_error}` : t(" · 重新连接后可续传")}`;
       default:
         if (message.file_error) return message.file_error;
-        return incoming ? t("等待接收") : t("等待对方在线");
+        return incoming ? t("等待对方") : t("排队中 · 等待连接");
     }
   })();
   return `${size} · ${label}`;

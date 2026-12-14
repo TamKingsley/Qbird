@@ -1024,6 +1024,11 @@ button:focus-visible {
   color: var(--text-3);
   font-size: 11px;
 }
+.file-progress { height: 4px; margin: 6px 0 2px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.file-progress i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width 180ms linear; }
+.chat-compose p.busy { display: flex; align-items: center; gap: 8px; color: var(--accent); }
+.chat-compose p.busy::after { content: ""; flex: 0 0 72px; height: 4px; border-radius: 999px; background: linear-gradient(90deg, var(--accent) 0 40%, var(--accent-soft) 40% 100%); background-size: 200% 100%; animation: qbird-transfer-pulse 900ms linear infinite; }
+@keyframes qbird-transfer-pulse { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 .file-preview:empty {
   display: none;
 }
@@ -2592,6 +2597,8 @@ body.ws-dragging {
   align-items: center;
   margin-top: 0;
 }
+.offer-card.confirmed { border-style: solid; border-color: var(--accent-soft); }
+.offer-card.confirmed .file-progress { flex: 1 1 100%; margin: 2px 0 0; }
 
 /* Group avatar */
 .chat-identity {

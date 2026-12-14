@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Direct chat scroll regression</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <style>
+      body {
+        margin: 16px;
+      }
+      #chat {
+        height: 360px;
+        width: 720px;
+        border: 1px solid #ddd;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Direct chat scroll regression</h1>
+    <p id="result">Running…</p>
+    <div id="chat"></div>
+    <script type="module">
+      const peer = "b".repeat(64),
+        self = "a".repeat(64);
+      const now = Math.floor(Date.now() / 1000);
+      const messages = [];
+      for (let i = 0; i < 40; i++) {
+        messages.push({
+          id: `m${i}`,
+          peer,
+          sender: i % 2 ? self : peer,
+          body: `message ${i}`,
+          created_at: now - 100 + i,
+          logical: 1000 + i,
+          status: "delivered",
+          kind: "text",
+          file_name: null,
+          file_size: null,
+          file_sha256: null,
+          file_status: null,
+          file_transferred: null,
+          file_error: null,
+          recalled_at: null,
+          reply_to: null,
+          reply_preview: null,
+          reply_sender: null,
+        });
+      }
+      // One early image pushes the history down only after its <img> loads.
+      messages[10] = {
+        ...messages[10],
+        kind: "file",
+        file_name: "picture.png",
+        file_size: 100,
+        file_status: "completed",
+      };
+      const png = Array.from(
+        Uint8Array.from(
+          atob(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII=",
+          ),
+          (c) => c.charCodeAt(0),
+        ),
+      );
+      const bigImage =
+        "data:image/svg+xml;utf8," +
+        encodeURIComponent(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="220" height="220"><rect width="220" height="220" fill="brown"/></svg>`,
+        );
+      const invoke = async (command, args) => {
+        switch (command) {
+          case "identity_fingerprint":
+            return self;
+          case "v1_list_direct":
+            return structuredClone(messages);
+          case "v1_list_contacts":
+          case "v1_image_batches":
+          case "v1_file_offer_requests":
+            return [];
+          case "v1_contact_address":
+            return null;
+          case "v1_read_attachment":
+            return { name: "picture.png", data_url: bigImage };
+          case "v1_avatar":
+          case "v1_peer_avatar":
+            return png;
+          case "v1_fetch_peer_avatar":
+            return false;
+          case "v1_queue_direct": {
+            const added = {
+              ...messages.at(-1),
+              id: "new-message",
+              sender: self,
+              body: "just sent",
+              created_at: now + 100,
+              logical: 2000,
+            };
+            messages.push(added);
+            return added;
+          }
+          default:
+            return true;
+        }
+      };
+      window.isTauri = true;
+      window.__TAURI_INTERNALS__ = { invoke };
+      const assert = (ok, msg) => {
+        if (!ok) throw Error(msg);
+      };
+      const tick = () => new Promise((resolve) => setTimeout(resolve, 50));
+      const distance = (history) => history.scrollHeight - history.clientHeight - history.scrollTop;
+      try {
+        const { DirectChat } = await import("/src/direct_chat.ts");
+        const root = document.querySelector("#chat");
+        const direct = new DirectChat(root, () => {});
+        root.innerHTML = direct.view();
+        await direct.open(peer, "Alice");
+        const history = root.querySelector("#direct-history");
+        await tick();
+        const image = root.querySelector(".message-image");
+        assert(
+          image,
+          `image preview was never painted (file bubbles=${root.querySelectorAll(".file-bubble").length}, holders=${root.querySelectorAll("[data-preview]").length}, rows=${root.querySelectorAll(".message-row").length})`,
+        );
+        if (!image.complete)
+          await new Promise((resolve) => image.addEventListener("load", resolve, { once: true }));
+        await tick();
+        const before = distance(history);
+
+        const input = root.querySelector("#direct-input");
+        input.textContent = "just sent";
+        await direct.send();
+        await tick();
+        const after = distance(history);
+        assert(before < 2 && after < 2, `not at bottom (open ${before}px, send ${after}px away)`);
+        document.querySelector("#result").textContent =
+          `PASS: stayed at bottom (open ${before}px, send ${after}px)`;
+      } catch (error) {
+        document.querySelector("#result").textContent = "FAIL: " + error.message;
+        console.error(error);
+      }
+    </script>
+  </body>
+</html>

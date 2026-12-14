@@ -5,7 +5,10 @@ use crate::{address, chat_transport, identity::Identity, storage::Store};
 
 const POLL: Duration = Duration::from_millis(250);
 const WORK_PAUSE: Duration = Duration::from_millis(10);
-const MAX_BACKOFF_SECONDS: u64 = 60;
+/// A deferred file used to wait a full 5 seconds after the receiver accepted,
+/// which looked like a stalled transfer. Start at 500 ms and double up to 30 s.
+const INITIAL_BACKOFF_MS: u64 = 500;
+const MAX_BACKOFF_MS: u64 = 30_000;
 /// Caps memory used by failures; the oldest entry is evicted when full.
 const MAX_BACKOFF_PEERS: usize = 1024;
 
@@ -20,7 +23,7 @@ impl Drop for Gate {
 
 struct Backoff {
     next: Instant,
-    seconds: u64,
+    millis: u64,
 }
 
 /// One key covers a direct peer, a group recipient, or a control target.
@@ -30,13 +33,13 @@ fn ready(backoff: &BTreeMap<String, Backoff>, key: &str) -> bool {
 
 fn record(backoff: &mut BTreeMap<String, Backoff>, key: String, success: bool) {
     if success { backoff.remove(&key); return; }
-    let seconds = backoff.get(&key).map_or(5, |entry| (entry.seconds * 2).min(MAX_BACKOFF_SECONDS));
+    let millis = backoff.get(&key).map_or(INITIAL_BACKOFF_MS, |entry| (entry.millis * 2).min(MAX_BACKOFF_MS));
     if !backoff.contains_key(&key) && backoff.len() >= MAX_BACKOFF_PEERS {
         if let Some(oldest) = backoff.iter().min_by_key(|(_, entry)| entry.next).map(|(key, _)| key.clone()) {
             backoff.remove(&oldest);
         }
     }
-    backoff.insert(key, Backoff { next: Instant::now() + Duration::from_secs(seconds), seconds });
+    backoff.insert(key, Backoff { next: Instant::now() + Duration::from_millis(millis), millis });
 }
 
 pub struct RetryQueue {

@@ -2500,7 +2500,7 @@ impl Store {
             name: self.contact_label(peer), group: String::new(), sender: self.contact_label(peer), created_at,
         };
         let dir = self.incoming_dir_for(id, RecvKind::Direct, Some(&layout_vars))?;
-        let target = crate::files::incoming_target(&dir, id, &clean);
+        let target = crate::files::incoming_target(&dir, &clean);
         let partial = crate::files::incoming_partial(&dir, id);
         let existing: Option<(String, String, Option<String>, Option<i64>, Option<String>, i64, i64, Option<String>, Option<String>, Option<String>)> = tx.query_row(
             "SELECT peer, sender, kind, file_size, file_sha256, created_at, logical, reply_to, reply_sender, reply_preview FROM direct_messages WHERE id = ?1", [id],
@@ -2513,10 +2513,15 @@ impl Store {
                 || old_reply_preview.as_deref() != reply_preview {
                 return Ok(FileOfferDecision::Conflict);
             }
-            let (status, _): (String, i64) = tx.query_row(
-                "SELECT status, transferred FROM file_transfers WHERE message_id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)),
+            let (status, _, stored_target): (String, i64, Option<String>) = tx.query_row(
+                "SELECT status, transferred, target_path FROM file_transfers WHERE message_id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             ).optional()?.ok_or(rusqlite::Error::InvalidQuery)?;
             if status == "completed" { return Ok(FileOfferDecision::Complete); }
+            // Keep the exact path reserved for this message when resuming;
+            // recomputing from the name alone could pick a different suffix.
+            let target = stored_target.map(PathBuf::from)
+                .filter(|path| path.parent() == Some(dir.as_path()) && path.file_name().is_some())
+                .unwrap_or(target);
             let offset = match std::fs::metadata(&partial) {
                 Ok(metadata) if metadata.is_file() && metadata.len() <= size => metadata.len(),
                 Ok(_) => { crate::files::remove_quietly(&partial); 0 }
@@ -4307,7 +4312,7 @@ impl Store {
             name: name.to_owned(), group: name.to_owned(), sender: self.contact_label(peer), created_at,
         };
         let dir = self.incoming_dir_for(id, RecvKind::Group, Some(&layout_vars))?;
-        let target = crate::files::incoming_target(&dir, id, &clean);
+        let target = crate::files::incoming_target(&dir, &clean);
         let partial = crate::files::incoming_partial(&dir, id);
         // A partial download may already occupy space; count the full offer conservatively.
         if self.within_attachments(&dir) && self.storage_used().saturating_add(size) > self.storage_quota()? {
@@ -4339,12 +4344,15 @@ impl Store {
                 && old_reply_to.as_deref() == reply_to && old_reply_sender.as_deref() == reply_sender
                 && old_reply_preview.as_deref() == reply_preview);
         if !same { return Ok(GroupFileDecision::Conflict); }
-        let state: Option<(String, i64)> = self.connection.query_row(
-            "SELECT status, transferred FROM group_file_transfers WHERE message_id = ?1", [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+        let state: Option<(String, i64, Option<String>)> = self.connection.query_row(
+            "SELECT status, transferred, target_path FROM group_file_transfers WHERE message_id = ?1", [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()?;
-        let Some((status, _)) = state else { return Ok(GroupFileDecision::Conflict); };
+        let Some((status, _, stored_target)) = state else { return Ok(GroupFileDecision::Conflict); };
         if status == "completed" { return Ok(GroupFileDecision::Complete); }
+        let target = stored_target.map(PathBuf::from)
+            .filter(|path| path.parent() == Some(dir.as_path()) && path.file_name().is_some())
+            .unwrap_or(target);
         let offset = match std::fs::metadata(&partial) {
             Ok(metadata) if metadata.is_file() && metadata.len() <= size => metadata.len(),
             Ok(_) => { crate::files::remove_quietly(&partial); 0 }
