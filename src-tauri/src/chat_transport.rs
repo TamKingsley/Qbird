@@ -861,9 +861,12 @@ fn send_group_file(identity: &Identity, store: &Mutex<Store>, member: &str, addr
         Ok(()) => Ok(()),
         Err(error) => {
             if let Ok(store) = store.lock() {
-                if store.group_file_transfer(&message_id).ok().flatten()
-                    .is_some_and(|transfer| transfer.status != "failed" && transfer.status != "paused") {
-                    let _ = store.pause_group_file_transfer(&message_id, "连接中断，等待重试", unix_now());
+                if let Some(transfer) = store.group_file_transfer(&message_id).ok().flatten() {
+                    // Keep the defer status set above; see send_file's Err branch.
+                    let deferred = transfer.error.as_deref() == Some("等待对方确认接收");
+                    if !deferred && transfer.status != "failed" && transfer.status != "paused" {
+                        let _ = store.pause_group_file_transfer(&message_id, "连接中断，等待重试", unix_now());
+                    }
                 }
             }
             Err(error)
@@ -1394,10 +1397,15 @@ fn send_file(identity: &Identity, store: &Mutex<Store>, peer: &str, address: Soc
         Ok(()) => Ok(()),
         Err(error) => {
             // Only transient transport failures stay retryable; permanent ones were already recorded.
+            // A deferred offer already stored the meaningful "等待对方确认接收" status above;
+            // overwriting it with a generic network error made the sender fall back to
+            // "排队中 · 等待连接" even after the recipient had accepted.
             if let Ok(store) = store.lock() {
-                if store.file_transfer(&message.id).ok().flatten()
-                    .is_some_and(|transfer| transfer.status != "failed" && transfer.status != "paused") {
-                    let _ = store.pause_file_transfer(&message.id, "连接中断，等待重试", unix_now());
+                if let Some(transfer) = store.file_transfer(&message.id).ok().flatten() {
+                    let deferred = transfer.error.as_deref() == Some("等待对方确认接收");
+                    if !deferred && transfer.status != "failed" && transfer.status != "paused" {
+                        let _ = store.pause_file_transfer(&message.id, "连接中断，等待重试", unix_now());
+                    }
                 }
             }
             Err(error)

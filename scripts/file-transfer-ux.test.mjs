@@ -75,3 +75,17 @@ test("direct chat derives live speed and ETA for file transfers", () => {
   assert.match(direct, /this\.speeds\.sample\(/);
   assert.match(direct, /fileMeta\(message, incoming, this\.speeds\.speedOf\(message\.id\)\)/);
 });
+
+test("new file offers scroll into view instead of staying half-hidden", () => {
+  assert.match(direct, /if \(added\) this\.stickBottom\(\)/);
+  assert.match(direct, /private stickBottom\(\): void/);
+  assert.match(direct, /history\.scrollTop = history\.scrollHeight/);
+  assert.match(group, /if \(added\) \{/);
+  assert.match(group, /box\?\.scrollIntoView\(\{ block: "nearest" \}\)/);
+});
+
+test("a deferred offer keeps its confirmation state after a transport error", () => {
+  assert.match(transport, /deferred = transfer\.error\.as_deref\(\) == Some\("等待对方确认接收"\)/);
+  // Both the direct and group Err branches must guard before overwriting.
+  assert.equal((transport.match(/let deferred = transfer\.error\.as_deref/g) || []).length, 2);
+});

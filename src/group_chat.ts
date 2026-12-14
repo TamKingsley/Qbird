@@ -702,8 +702,17 @@ export class GroupChat {
     try {
       const offers = await invoke<FileOffer[]>("v1_group_file_offer_requests", { groupId });
       if (generation !== this.generation || groupId !== this.groupId) return;
+      const added = offers.some(
+        (offer) => !this.offers.some((old) => old.message_id === offer.message_id),
+      );
       this.offers = offers;
       this.paintOffers();
+      // Group offer cards sit at the top of the history. Reveal a fresh one so
+      // the pending file is visible instead of scrolling off above the viewport.
+      if (added) {
+        const box = this.root.querySelector<HTMLElement>("#group-offers");
+        box?.scrollIntoView({ block: "nearest" });
+      }
     } catch {
       /* the group view still works without the pending list */
     }

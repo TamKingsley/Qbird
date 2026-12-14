@@ -705,3 +705,35 @@ fn declined_file_is_not_resent_and_keeps_the_reason() {
     assert!(store.next_pending_delivery(None).unwrap().is_none());
     crate::files::remove_quietly(&path);
 }
+
+#[test]
+fn deferred_offer_keeps_confirmation_status_not_generic_retry_label() {
+    let alice = side("defer-status-alice");
+    let bob = side("defer-status-bob");
+    trust(&alice, &bob);
+    trust(&bob, &alice);
+    bob.store.lock().unwrap().set_file_accept_mode(crate::storage::FileAcceptMode::Remember).unwrap();
+    let bob_id = bob.identity.fingerprint();
+    let path = file_fixture("defer-status-file", b"ordinary document");
+    let hash = crate::files::sha256_file(&path).unwrap();
+    let id = alice.store.lock().unwrap().queue_direct_file(
+        &alice.identity.fingerprint(), &bob_id, "report.pdf",
+        fs::metadata(&path).unwrap().len(), &hash, &path, 10,
+    ).unwrap().id;
+
+    // Receiver defers. The sender's transfer must retain the meaningful status
+    // so the UI shows "invite delivered" instead of falling back to "queued".
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (identity, store) = (Arc::clone(&bob.identity), Arc::clone(&bob.store));
+    let worker = thread::spawn(move || accept_one(&identity, &store, listener.accept().unwrap().0).is_err());
+    assert!(send_one(&alice.identity, &alice.store, &bob_id, address, &id).is_err());
+    assert!(worker.join().unwrap());
+
+    let store = alice.store.lock().unwrap();
+    let transfer = store.file_transfer(&id).unwrap().unwrap();
+    assert_eq!(transfer.status, "pending");
+    assert_eq!(transfer.error.as_deref(), Some("等待对方确认接收"));
+    drop(store);
+    crate::files::remove_quietly(&path);
+}

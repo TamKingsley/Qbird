@@ -1719,11 +1719,20 @@ export class DirectChat {
     try {
       const offers = await invoke<FileOffer[]>("v1_file_offer_requests", { peer });
       if (generation !== this.generation || peer !== this.peer) return;
+      const added = offers.some(
+        (offer) => !this.offers.some((old) => old.message_id === offer.message_id),
+      );
       const changed =
         offers.length !== this.offers.length ||
         offers.some((offer, index) => offer.message_id !== this.offers[index].message_id);
       this.offers = offers;
-      if (changed) this.paintOffers();
+      if (changed) {
+        this.paintOffers();
+        // A new offer card grows the history below the current viewport. Without
+        // an explicit stick the card sits half-hidden under the composer and the
+        // conversation does not jump to the newest item.
+        if (added) this.stickBottom();
+      }
     } catch {
       /* polling; the next tick retries */
     }
@@ -1848,6 +1857,15 @@ export class DirectChat {
     } catch (error) {
       this.status("#direct-error", trError(error, t("无法选择保存位置")));
     }
+  }
+
+  /// Scroll the history all the way down after an out-of-band DOM change (a
+  /// newly offered file card) that `paint` does not itself account for.
+  private stickBottom(): void {
+    const history = this.root.querySelector<HTMLElement>("#direct-history");
+    if (!history?.isConnected) return;
+    this.followBottom = true;
+    history.scrollTop = history.scrollHeight;
   }
 
   private paint(mode: "bottom" | "preserve" | "auto"): void {
