@@ -7,12 +7,17 @@
 
 import "./style.css";
 import "./task.css";
+// The shared WYSIWYG editor styles live with the notes center; task bodies use
+// the same editor so a mixed text/image body looks identical in both windows.
+import "./notes.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { t } from "./i18n";
 import { showAlert } from "./notes_dialog";
 import { showImage } from "./image_viewer";
-import { renderMarkdown } from "./markdown";
+import { taskBodyHtml, taskBodySnippet } from "./task_body";
+import { createRichEditor, fileToThumbnailDataUrl } from "./notes_richtext_editor";
+import { wrapRichHtml } from "./notes_richtext";
 
 type Role = "initiator" | "manager" | "executor";
 type SourceRef = {
@@ -525,6 +530,28 @@ function wireImagePaste(textarea: HTMLTextAreaElement | null): void {
     event.preventDefault();
     attachImageToTextarea(textarea, file);
   });
+}
+
+/** Mount the notes-style WYSIWYG editor over a hidden textarea. Every existing
+ *  save path keeps reading `#<id>`.value, which now carries wrapped rich HTML;
+ *  old Markdown bodies still open as formatted text via taskBodyHtml(). */
+function wireRichBody(dialog: HTMLElement, id: string, initialBody: string): void {
+  const input = dialog.querySelector<HTMLTextAreaElement>(`#${id}`);
+  const host = dialog.querySelector<HTMLElement>(`#${id}Host`);
+  if (!input || !host) return;
+  input.value = initialBody;
+  const editor = createRichEditor({
+    html: taskBodyHtml(initialBody),
+    onChange: (html) => {
+      input.value = wrapRichHtml(html);
+    },
+    onImage: async (file) => ({
+      id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      dataUrl: await fileToThumbnailDataUrl(file, 900),
+    }),
+    placeholder: t("task.body.placeholder"),
+  });
+  host.replaceChildren(editor);
 }
 
 /** Alias kept for clarity: render() itself now preserves scroll. */
@@ -1062,7 +1089,7 @@ function renderDetail(task: Task): string {
           <h2 class="task-detail-title">${esc(task.title)}</h2>
           ${!locked && role !== "executor" ? `<button class="task-btn tiny ghost" data-act="task-edit">${esc(t("task.action.edit"))}</button>` : ""}
         </div>
-        <div class="task-detail-body md-body">${renderMarkdown(task.body)}</div>
+        <div class="task-detail-body md-body">${taskBodyHtml(task.body)}</div>
       </div>
       <aside class="task-detail-side">
         <div class="task-side-label">${esc(t("task.field.members"))}</div>
@@ -1429,7 +1456,7 @@ async function openTaskPreview(id: string): Promise<void> {
     bodyHtml: `<div class="task-preview-card">
       <div class="task-detail-group">${esc(groupLabel(task.group))}</div>
       <h3 class="task-preview-title">${esc(task.title)}</h3>
-      <div class="task-preview-body">${esc(task.body || t("task.field.none"))}</div>
+      <div class="task-preview-body">${esc(taskBodySnippet(task.body) || t("task.field.none"))}</div>
       <div class="task-preview-meta">
         <span class="task-pill">${esc(t("task.subtask.progress"))} ${prog[0]}/${prog[1]}</span>
         ${task.dueAt ? `<span class="task-pill">${esc(t("task.field.due"))} ${esc(formatDueZh(task.dueAt))}</span>` : ""}
@@ -1531,7 +1558,7 @@ function renderSubtasks(): void {
   box.innerHTML = subtasksCache
     .map((s) => {
       const brief = s.body
-        ? `<span class="task-subtask-brief">${esc(s.body.slice(0, 60))}</span>`
+        ? `<span class="task-subtask-brief">${esc(taskBodySnippet(s.body))}</span>`
         : "";
       const src = s.sourceRefs.length
         ? `<button class="task-subtask-src" data-sub-src="${esc(s.id)}" title="${esc(t("task.subtask.sourceJump"))}">💬 ${s.sourceRefs.length}</button>`
@@ -1769,7 +1796,7 @@ function showSubtaskDetail(sub: Subtask): void {
     <h3>${esc(sub.title)}</h3>
     <div class="task-subtask-detail">
       <div class="task-source-line"><span class="task-pill">${esc(t("task.subtask.assignee"))} ${esc(nameOfFingerprint(sub.assigneeFingerprint))}</span><span class="task-pill">${sub.done ? t("task.subtask.done") : t("task.subtask.open")}</span></div>
-      <div class="task-subtask-detail-body md-body">${sub.body ? renderMarkdown(sub.body) : esc(t("task.subtask.noBody"))}</div>
+      <div class="task-subtask-detail-body md-body">${sub.body ? taskBodyHtml(sub.body) : esc(t("task.subtask.noBody"))}</div>
       ${sub.sourceRefs.length ? `<div class="task-sub-detail-sources"><div class="task-side-label">${esc(t("task.field.sourceChat"))}</div>${sourceRows}</div>` : ""}
     </div>
     <div class="task-dialog-actions"><button class="task-btn" data-sub-detail-close>${esc(t("task.action.cancel"))}</button></div>
@@ -1808,7 +1835,8 @@ function subtaskFormHtml(
   return `<label class="task-label" for="subTitle">${esc(t("task.field.title"))}</label>
     <input id="subTitle" type="text" value="${esc(sub?.title ?? "")}" autofocus />
     <label class="task-label" for="subBody">${esc(t("task.field.body"))}</label>
-    <textarea id="subBody" rows="3">${esc(sub?.body ?? "")}</textarea>
+    <textarea id="subBody" rows="3" hidden></textarea>
+    <div id="subBodyHost"></div>
     <label class="task-label" for="subAssignee">${esc(t("task.subtask.assignee"))}</label>
     <select id="subAssignee">${assigneeOptions || `<option value="${esc(myFingerprint || "local")}">${esc(t("task.field.none"))}</option>`}</select>
     <label class="task-label">${esc(t("task.subtask.sourceChat"))}</label>
@@ -1863,8 +1891,8 @@ async function addSubtask(): Promise<void> {
 }
 
 /** Bind the source-message button inside a subtask dialog. */
-function wireSubSources(dialog: HTMLElement): void {
-  wireImagePaste(dialog.querySelector<HTMLTextAreaElement>("#subBody"));
+function wireSubSources(dialog: HTMLElement, initialBody = ""): void {
+  wireRichBody(dialog, "subBody", initialBody);
   dialog.querySelector<HTMLElement>("#subSourcesBtn")?.addEventListener("click", () => {
     pickSourceMessages(subFormSources).then((picked) => {
       subFormSources = picked;
@@ -1901,7 +1929,7 @@ async function openSubtaskEdit(sub: Subtask): Promise<void> {
       await loadSubtasks(taskId);
     },
   });
-  wireSubSources(dialog);
+  wireSubSources(dialog, sub.body);
 }
 
 async function loadComments(taskId: string): Promise<void> {
@@ -1964,7 +1992,7 @@ function renderComments(): void {
       return `<div class="task-comment" data-comment="${esc(c.id)}">
         <div class="task-comment-meta"><span>${esc(nameOfFingerprint(c.authorFingerprint))} ${scopeTag}</span><span class="task-comment-time">${formatTimeZh(c.createdAt)}${c.editedAt ? " · " : ""}</span></div>
         ${reply}
-        <div class="task-comment-body md-body">${renderMarkdown(c.body)}</div>
+        <div class="task-comment-body md-body">${taskBodyHtml(c.body)}</div>
         ${locked ? "" : `<button class="task-btn ghost task-reply-btn" data-reply="${esc(c.id)}">${esc(t("task.comment.reply"))}</button>`}
       </div>`;
     })
@@ -2400,7 +2428,8 @@ async function openCreate(): Promise<void> {
     bodyHtml: `<label class="task-label" for="newTitle">${esc(t("task.field.title"))}</label>
       <input id="newTitle" type="text" autofocus />
       <label class="task-label" for="newBody">${esc(t("task.field.body"))}</label>
-      <textarea id="newBody" rows="3"></textarea>
+      <textarea id="newBody" rows="3" hidden></textarea>
+      <div id="newBodyHost"></div>
       ${dueFieldHtml(null)}
       <label class="task-label" for="newDueRemind">${esc(t("task.dueRemind"))}</label>
       <select id="newDueRemind">
@@ -2457,7 +2486,7 @@ async function openCreate(): Promise<void> {
   });
 
   readDue = wireDueField(dialog, null);
-  wireImagePaste(dialog.querySelector<HTMLTextAreaElement>("#newBody"));
+  wireRichBody(dialog, "newBody", "");
   dialog.querySelector<HTMLElement>("#newChatBtn")?.addEventListener("click", () => {
     pickSourceMessages(chosenSources).then((picked) => {
       chosenSources = picked;
@@ -2487,7 +2516,8 @@ async function openEdit(): Promise<void> {
     bodyHtml: `<label class="task-label" for="editTitle">${esc(t("task.field.title"))}</label>
       <input id="editTitle" type="text" value="${esc(task.title)}" autofocus />
       <label class="task-label" for="editBody">${esc(t("task.field.body"))}</label>
-      <textarea id="editBody" rows="4">${esc(task.body)}</textarea>
+      <textarea id="editBody" rows="4" hidden></textarea>
+      <div id="editBodyHost"></div>
       ${dueFieldHtml(task.dueAt)}
       <label class="task-label">${esc(t("task.field.sourceChat"))}</label>
       <button type="button" class="task-pick-trigger" id="editSourcesBtn">${esc(editSourcesLabel)}</button>`,
@@ -2513,7 +2543,7 @@ async function openEdit(): Promise<void> {
     },
   });
   readDue = wireDueField(dialog, task.dueAt);
-  wireImagePaste(dialog.querySelector<HTMLTextAreaElement>("#editBody"));
+  wireRichBody(dialog, "editBody", task.body);
   dialog.querySelector<HTMLElement>("#editSourcesBtn")?.addEventListener("click", () => {
     pickSourceMessages(editSources).then((picked) => {
       editSources = picked;

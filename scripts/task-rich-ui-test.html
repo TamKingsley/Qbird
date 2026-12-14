@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Task rich body regression</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <link rel="stylesheet" href="/src/task.css" />
+    <link rel="stylesheet" href="/src/notes.css" />
+  </head>
+  <body>
+    <div style="padding: 20px; max-width: 760px">
+      <textarea id="body" hidden></textarea>
+      <div id="host"></div>
+    </div>
+    <pre id="result">Running…</pre>
+    <script type="module">
+      import { createRichEditor, fileToThumbnailDataUrl } from "/src/notes_richtext_editor.ts";
+      import { wrapRichHtml } from "/src/notes_richtext.ts";
+      import { taskBodyHtml } from "/src/task_body.ts";
+
+      const out = [];
+      const check = (name, ok) => out.push(`${ok ? "PASS" : "FAIL"} ${name}`);
+      const input = document.querySelector("#body");
+      const host = document.querySelector("#host");
+      const initial = wrapRichHtml("<p>文字说明</p>");
+      input.value = initial;
+      const editor = createRichEditor({
+        html: taskBodyHtml(initial),
+        onChange: (html) => { input.value = wrapRichHtml(html); },
+        onImage: async (file) => ({
+          id: `task-${Date.now()}`,
+          dataUrl: await fileToThumbnailDataUrl(file, 900),
+        }),
+        placeholder: "直接输入文字，粘贴或拖入图片即可图文混排",
+      });
+      host.append(editor);
+      const area = editor.querySelector(".rich-area");
+      check("editor renders stored rich HTML", area.innerHTML.includes("文字说明"));
+      check("toolbar has an image button", [...editor.querySelectorAll(".rich-tool")].some((b) => b.textContent === "图片"));
+      check("body stays wrapped on save", input.value.startsWith("<!--qbird-richtext-->"));
+
+      const png = Uint8Array.from(
+        atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII="),
+        (c) => c.charCodeAt(0),
+      );
+      const file = new File([png], "sample.png", { type: "image/png" });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      area.focus();
+      area.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+      for (let i = 0; i < 60 && !area.querySelector("img[data-note-image]"); i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      check("pasted image becomes an inline image", !!area.querySelector("img[data-note-image]"));
+      check("pasted image persists as wrapped rich HTML", input.value.includes("data-note-image"));
+      check("image src is a data URL", (area.querySelector("img[data-note-image]")?.getAttribute("src") ?? "").startsWith("data:image/"));
+
+      const rendered = document.createElement("div");
+      rendered.innerHTML = taskBodyHtml(input.value);
+      check("detail view renders stored image", !!rendered.querySelector("img[data-note-image]"));
+      document.querySelector("#result").textContent = out.join("\n");
+      document.title = out.every((x) => x.startsWith("PASS")) ? "rich body: PASS" : "rich body: FAIL";
+    </script>
+  </body>
+</html>
