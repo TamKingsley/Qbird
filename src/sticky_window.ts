@@ -164,6 +164,20 @@ function bodyHtml(body: string): string {
   return isRichBody(body) ? unwrapRichHtml(body) : renderMarkdown(body);
 }
 
+function persistStickyImageSource(item: NoteItem, id: string, url: string): void {
+  const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  const safeId = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const next = item.body.replace(
+    new RegExp(`<img data-note-image="${safeId}"[^>]*>`, "g"),
+    `<img data-note-image="${id}" src="${escaped}">`,
+  );
+  if (next !== item.body) {
+    item.body = next;
+    richDirty = true;
+    scheduleStickySave();
+  }
+}
+
 async function loadStickyImage(id: string): Promise<string | null> {
   try {
     const preview = await invoke<{ data_url: string } | null>("v1_notes_image", { imageId: id });
@@ -276,9 +290,13 @@ function paint(item: NoteItem): void {
         paint(item);
       });
     });
-    void hydrateRichImages(rich, loadStickyImage);
+    void hydrateRichImages(rich, loadStickyImage, (id, url) =>
+      persistStickyImageSource(item, id, url),
+    );
   }
-  void hydrateRichImages(app, loadStickyImage).then(() => {
+  void hydrateRichImages(app, loadStickyImage, (id, url) =>
+    persistStickyImageSource(item, id, url),
+  ).then(() => {
     for (const image of app.querySelectorAll<HTMLImageElement>(
       ".sticky-text img[data-note-image]",
     )) {

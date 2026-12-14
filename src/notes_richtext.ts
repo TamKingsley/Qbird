@@ -33,6 +33,7 @@ export function sanitizeRichHtml(html: string): string {
     "PRE",
     "A",
     "SPAN",
+    "IMG",
   ]);
   const clean = (parent: Element): void => {
     for (const child of [...parent.children]) {

@@ -106,6 +106,19 @@ function snippet(item: NoteItem): string {
   return noteSnippet(item.body) || noteSnippet(item.sourceRefs[0]?.preview ?? "");
 }
 
+function persistInlineImageSource(item: NoteItem, id: string, url: string): void {
+  const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  const safeId = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const next = item.body.replace(
+    new RegExp(`<img data-note-image="${safeId}"[^>]*>`, "g"),
+    `<img data-note-image="${id}" src="${escaped}">`,
+  );
+  if (next !== item.body) {
+    item.body = next;
+    scheduleSave(item);
+  }
+}
+
 async function loadInlineImage(id: string): Promise<string | null> {
   const cached = imageCache.get(id);
   if (cached) return cached;
@@ -657,7 +670,9 @@ function paintDetail(): void {
     });
     rich.style.fontFamily = font;
     bodyBlock.append(rich);
-    void hydrateRichImages(rich, loadInlineImage);
+    void hydrateRichImages(rich, loadInlineImage, (id, url) =>
+      persistInlineImageSource(item, id, url),
+    );
   } else {
     const body = document.createElement("textarea");
     body.className = "notes-body-input";

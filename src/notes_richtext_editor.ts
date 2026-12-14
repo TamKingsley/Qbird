@@ -129,19 +129,29 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
     fileInput.value = "";
   });
 
+  const currentBlock = (): string => {
+    try {
+      return document.queryCommandValue("formatBlock").toLowerCase().replace(/[<>]/g, "");
+    } catch {
+      return "";
+    }
+  };
+  const toggleBlock = (tag: "h2" | "h3"): void => {
+    command("formatBlock", currentBlock() === tag ? "<p>" : `<${tag}>`);
+  };
   const commands: Command[] = [
     { label: "↶", title: "撤销", run: () => command("undo") },
     { label: "↷", title: "重做", run: () => command("redo") },
     {
       label: "H2",
-      title: "二级标题",
-      run: () => command("formatBlock", "<h2>"),
+      title: "二级标题（再点取消）",
+      run: () => toggleBlock("h2"),
       stateCommand: "block:h2",
     },
     {
       label: "H3",
-      title: "三级标题",
-      run: () => command("formatBlock", "<h3>"),
+      title: "三级标题（再点取消）",
+      run: () => toggleBlock("h3"),
       stateCommand: "block:h3",
     },
     { label: "B", title: "加粗", run: () => command("bold"), stateCommand: "bold" },
@@ -199,7 +209,10 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
       button.dataset.state = item.stateCommand;
       stateButtons.push(button);
     }
-    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      remember();
+    });
     button.addEventListener("click", item.run);
     toolbar.append(button);
   }
@@ -282,11 +295,14 @@ export function createRichEditor(options: RichEditorOptions): HTMLElement {
 export async function hydrateRichImages(
   root: ParentNode,
   load: (id: string) => Promise<string | null>,
+  onLoaded?: (id: string, url: string) => void,
 ): Promise<void> {
   for (const image of root.querySelectorAll<HTMLImageElement>("img[data-note-image]")) {
     const id = image.dataset.noteImage;
     if (!id || image.src) continue;
     const url = await load(id);
-    if (url) image.src = url;
+    if (!url) continue;
+    image.src = url;
+    onLoaded?.(id, url);
   }
 }

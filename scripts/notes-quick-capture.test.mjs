@@ -110,3 +110,9 @@ test("markdown shortcuts upgrade plain typing into rich formats", () => {
   assert.deepEqual(markdownShortcut("1. "), { tag: "ol", prefixLength: 3 });
   assert.equal(markdownShortcut("hello"), null);
 });
+
+test("rich text sanitizer keeps inline images and their data URLs", () => {
+  const source = readFileSync(new URL("../src/notes_richtext.ts", import.meta.url), "utf8");
+  assert.match(source, /"IMG",/);
+  assert.match(source, /\^data:image\\\//);
+});
