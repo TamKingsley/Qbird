@@ -47,7 +47,9 @@ export type ForwardHooks = {
     target: ForwardTarget,
   ) => Promise<{ missingFiles: number } | void>;
   /** Experimental: save the selection as a local note/reminder. Absent = no entry. */
-  sendToNotes?: (payload: NoteForwardPayload) => Promise<{ id?: string; missingFiles?: number } | void>;
+  sendToNotes?: (
+    payload: NoteForwardPayload,
+  ) => Promise<{ id?: string; missingFiles?: number } | void>;
   /** Experimental: save the selection as a task linked to the source messages. */
   sendToTask?: (payload: NoteForwardPayload) => Promise<{ id?: string } | void>;
   /** Re-render the message list so selection circles appear or disappear. */
@@ -219,15 +221,26 @@ export class ForwardFlow {
     search.placeholder = t("搜索");
     left.append(search);
 
-    // Experimental notes target: a fixed row above the conversation lists so
-    // "forward to note" needs no second dialog.
-    let notesRow: HTMLButtonElement | null = null;
+    // Archiving targets: three independent rows above the conversation lists.
+    // Saving to note/reminder/task is a different intent from messaging a
+    // person — no caption is asked here; the draft is built from the messages.
+    type SaveKind = "note" | "todo" | "task";
+    const archiveRows = new Map<SaveKind, HTMLButtonElement>();
     if (this.hooks.sendToNotes && notesExperimentEnabled()) {
-      notesRow = document.createElement("button");
-      notesRow.type = "button";
-      notesRow.className = "forward-notes-row";
-      notesRow.textContent = t("转到便签/提醒/任务");
-      left.append(notesRow);
+      const archiveTargets: [SaveKind, string][] = [
+        ["note", t("存为便签")],
+        ["todo", t("存为提醒")],
+      ];
+      if (this.hooks.sendToTask) archiveTargets.push(["task", t("存为任务")]);
+      for (const [kind, label] of archiveTargets) {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "forward-notes-row";
+        row.dataset.kind = kind;
+        row.textContent = label;
+        archiveRows.set(kind, row);
+        left.append(row);
+      }
     }
 
     const recentLabel = document.createElement("div");
@@ -256,40 +269,12 @@ export class ForwardFlow {
     caption.type = "text";
     caption.maxLength = 200;
     caption.placeholder = t("给朋友留言");
-    // Notes-only form: title + note/todo toggle, hidden until the notes row is
-    // selected. The caption doubles as the note's optional comment.
-    const notesForm = document.createElement("div");
-    notesForm.className = "forward-notes-form";
-    notesForm.hidden = true;
-    const notesTitle = document.createElement("input");
-    notesTitle.className = "forward-caption";
-    notesTitle.type = "text";
-    notesTitle.maxLength = 60;
-    notesTitle.placeholder = t("便签标题（留空自动生成）");
-    const notesKind = document.createElement("div");
-    notesKind.className = "forward-notes-kind";
-    type SaveKind = "note" | "todo" | "task";
-    let notesKindValue: SaveKind = "note";
-    const kindOptions: [SaveKind, string][] = [
-      ["note", t("便签")],
-      ["todo", t("提醒")],
-    ];
-    if (this.hooks.sendToTask) kindOptions.push(["task", t("任务")]);
-    for (const [value, label] of kindOptions) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = `forward-notes-kind-chip${value === notesKindValue ? " selected" : ""}`;
-      chip.dataset.kind = value;
-      chip.textContent = label;
-      chip.addEventListener("click", () => {
-        notesKindValue = value;
-        for (const node of notesKind.querySelectorAll<HTMLElement>(".forward-notes-kind-chip")) {
-          node.classList.toggle("selected", node.dataset.kind === value);
-        }
-      });
-      notesKind.append(chip);
-    }
-    notesForm.append(notesTitle, notesKind);
+    // Archive mode asks for nothing: the draft (title + source quotes) is
+    // generated from the selected messages and opened in the target editor.
+    const archiveHint = document.createElement("p");
+    archiveHint.className = "forward-archive-hint";
+    archiveHint.textContent = t("将用消息内容自动生成标题与来源引用，创建后打开编辑界面继续补充");
+    archiveHint.hidden = true;
     const status = document.createElement("p");
     status.className = "forward-picker-status";
     status.setAttribute("role", "status");
@@ -306,7 +291,7 @@ export class ForwardFlow {
     cancel.textContent = t("取消");
     cancel.addEventListener("click", () => this.closePicker());
     actions.append(send, cancel);
-    right.append(heading, preview, notesForm, caption, status, actions);
+    right.append(heading, preview, archiveHint, caption, status, actions);
 
     panel.append(left, right);
     overlay.append(panel);
@@ -322,16 +307,21 @@ export class ForwardFlow {
     let target: ForwardTarget | null = null;
     let rows: { id: string; kind: "direct" | "group"; name: string; unread: number }[] = [];
 
-    let notesMode = false;
-    const selectNotes = (): void => {
-      notesMode = true;
+    let archiveKind: SaveKind | null = null;
+    const selectArchive = (kind: SaveKind): void => {
+      archiveKind = kind;
       target = null;
-      heading.textContent = t("存为便签/提醒/任务");
-      send.textContent = t("保存并打开");
+      const titleKey: Record<SaveKind, string> = {
+        note: "存为便签",
+        todo: "存为提醒",
+        task: "存为任务",
+      };
+      heading.textContent = `${t(titleKey[kind])} · ${items.length} ${t("条消息")}`;
+      send.textContent = t("创建并打开");
       send.disabled = false;
-      notesForm.hidden = false;
-      caption.placeholder = t("给便签留言（可选）");
-      notesRow?.classList.add("selected");
+      caption.hidden = true;
+      archiveHint.hidden = false;
+      for (const [key, row] of archiveRows) row.classList.toggle("selected", key === kind);
       for (const node of panel.querySelectorAll<HTMLElement>(
         ".forward-row, .forward-recent-item",
       )) {
@@ -341,13 +331,14 @@ export class ForwardFlow {
 
     const select = (next: { id: string; kind: "direct" | "group"; name: string }): void => {
       target = next;
-      notesMode = false;
+      archiveKind = null;
       heading.textContent = `${t("发送给")} ${next.name}`;
       send.textContent = t("发送");
       send.disabled = false;
-      notesForm.hidden = true;
-      caption.placeholder = t("给朋友留言");
-      notesRow?.classList.remove("selected");
+      caption.hidden = false;
+      caption.placeholder = next.kind === "group" ? t("给群留言") : t("给朋友留言");
+      archiveHint.hidden = true;
+      for (const row of archiveRows.values()) row.classList.remove("selected");
       for (const node of list.querySelectorAll<HTMLElement>(".forward-row")) {
         node.classList.toggle("selected", node.dataset.target === `${next.kind}:${next.id}`);
       }
@@ -356,7 +347,9 @@ export class ForwardFlow {
       }
     };
 
-    notesRow?.addEventListener("click", () => selectNotes());
+    for (const [kind, row] of archiveRows) {
+      row.addEventListener("click", () => selectArchive(kind));
+    }
 
     const paintRecent = (): void => {
       recentRow.replaceChildren();
@@ -420,14 +413,13 @@ export class ForwardFlow {
     search.addEventListener("input", () => paintRows(search.value.trim()));
 
     send.addEventListener("click", () => {
-      const note = caption.value.trim();
-      if (notesMode && this.hooks.sendToNotes) {
+      if (archiveKind) {
         void this.deliverNotes(
           items,
           merged,
-          note,
-          notesTitle.value.trim(),
-          notesKindValue,
+          "", // no caption in archive mode
+          "", // no title — generated from the messages
+          archiveKind,
           status,
           send,
         );
@@ -435,7 +427,7 @@ export class ForwardFlow {
       }
       if (!target) return;
       const chosen = target;
-      void this.deliver(items, chosen, note, merged, status, send);
+      void this.deliver(items, chosen, caption.value.trim(), merged, status, send);
     });
 
     paintRecent();
@@ -535,13 +527,15 @@ export class ForwardFlow {
         kind === "task" ? t("已转发到任务") : kind === "todo" ? t("已存为提醒") : t("已存为便签");
       this.hooks.notify(label);
       if (missingFiles)
-        this.hooks.notify(
-          t("有 {n} 个图片已不在原位置，未能随消息保存", { n: missingFiles }),
-        );
+        this.hooks.notify(t("有 {n} 个图片已不在原位置，未能随消息保存", { n: missingFiles }));
       // Open the saved item so the user lands straight in the editor instead
       // of hunting for it in the notes/task centre.
       if (savedId) {
-        void (kind === "task" ? openTaskWindow(savedId) : openNotesWindow(savedId)).catch(() => {});
+        const opened = kind === "task" ? openTaskWindow(savedId) : openNotesWindow(savedId);
+        void opened.catch(() => {
+          // The item is still created; tell the user where to find it.
+          this.hooks.notify(t("已创建，可在对应中心找到"));
+        });
       }
     } catch (error) {
       status.textContent = trError(error, t("保存失败"));
