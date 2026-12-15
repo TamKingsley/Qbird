@@ -2,6 +2,7 @@ import './style.css';
 import './profile_card.css';
 import { openProfileCard } from './profile_card';
 import { formatStamp, loadChatDisplay, setShowSeconds, getShowSeconds, readCaptureHideMain, writeCaptureHideMain, readUiPref, writeUiPref } from './chat_prefs';
+import { formatConversationTime } from './conversation_time';
 import { pluginSettingsHtml, type PluginEntry } from './plugin_settings';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
@@ -332,7 +333,7 @@ let qbirdId = "";
 let contactNotice = "";
 /// Browser-only visual check of the first-run flow (`?demo=1`); desktop builds ignore it.
 const demoMode = !isTauri() && new URLSearchParams(location.search).get('demo') === '1';
-type Conversation = { id: string; last_body: string; last_logical: number; kind: string; unread: number; muted: boolean; pinned: boolean };
+type Conversation = { id: string; last_body: string; last_logical: number; last_created_at: number; kind: string; unread: number; muted: boolean; pinned: boolean };
 type Group = { id: string; name: string; owner: string; member_count: number; hidden: boolean; is_owner: boolean; last_body: string; last_logical: number };
 let groups: Group[] = [];
 /// Fixtures so the message list can be reviewed in a browser without the desktop shell.
@@ -366,10 +367,11 @@ const demoGroupList: Group[] = [
     last_logical: 30,
   },
 ];
+const demoNow = Math.floor(Date.now() / 1000);
 const demoConversationList: Conversation[] = [
-  { id: 'self', last_body: t('记一下：周三交周报'), last_logical: 40, kind: 'self', unread: 0, muted: true, pinned: false },
-  { id: 'a'.repeat(64), last_body: t('晚点把接口文档发你'), last_logical: 35, kind: 'direct', unread: 3, muted: false, pinned: false },
-  { id: 'd'.repeat(32), last_body: t('周隐：明天十点评审'), last_logical: 30, kind: 'group', unread: 12, muted: true, pinned: false },
+  { id: 'self', last_body: t('记一下：周三交周报'), last_logical: 40, last_created_at: demoNow - 120, kind: 'self', unread: 0, muted: true, pinned: false },
+  { id: 'a'.repeat(64), last_body: t('晚点把接口文档发你'), last_logical: 35, last_created_at: demoNow - 7200, kind: 'direct', unread: 3, muted: false, pinned: false },
+  { id: 'd'.repeat(32), last_body: t('周隐：明天十点评审'), last_logical: 30, last_created_at: demoNow - 3 * 86400, kind: 'group', unread: 12, muted: true, pinned: false },
 ];
 type LocalMessage = {
   id: string;
@@ -607,6 +609,16 @@ async function sendSelf(): Promise<void> {
     selfBusy = false;
     if (button?.isConnected) button.disabled = false;
   }
+}
+
+function appendConversationTime(button: HTMLButtonElement, conversation: Conversation): void {
+  const label = formatConversationTime(conversation.last_created_at, { yesterday: t("昨天") });
+  if (!label) return;
+  const time = document.createElement("span");
+  time.className = "conversation-time";
+  time.textContent = label;
+  time.setAttribute("aria-label", `${t("最后消息")} ${label}`);
+  button.append(time);
 }
 
 function appendUnread(button: HTMLButtonElement, count: number, muted = false): void {
@@ -855,6 +867,7 @@ async function refreshConversations(): Promise<void> {
         if (conversation.pinned) button.classList.add('pinned');
         button.append(name, preview);
         if (conversation.muted) preview.prepend(muteMark());
+        appendConversationTime(button, conversation);
         appendUnread(button, conversation.unread, conversation.muted);
         button.addEventListener("contextmenu", (event) =>
           conversationMenu(event, conversation, group.name),
@@ -875,6 +888,7 @@ async function refreshConversations(): Promise<void> {
       const preview = document.createElement('span'); preview.textContent = conversation.last_body;
       button.append(name, preview);
       if (conversation.muted) preview.prepend(muteMark());
+      appendConversationTime(button, conversation);
       appendUnread(button, conversation.unread, conversation.muted);
       button.addEventListener('contextmenu', (event) => conversationMenu(event, conversation, contactName));
       list.append(button);

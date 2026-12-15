@@ -18,6 +18,7 @@ import {
 } from "./forward_parts";
 import { isForwardCard, openForwardDetail, sendMergedForward } from "./merged_forward";
 import { createNoteFromForward } from "./notes_bridge";
+import { createTaskFromForward } from "./task_bridge";
 import { t, trError } from "./i18n";
 import { showConfirm } from "./notes_dialog";
 import { formatStamp } from "./chat_prefs";
@@ -109,6 +110,10 @@ export class DirectChat {
   private messages: DirectMessage[] = [];
   private hasOlder = false;
   private loading = false;
+  /// Serialise history loads. A forward/send finishes by calling load() to show
+  /// the freshly queued bubble; without a queue, a poll already in flight hits
+  /// the `loading` guard and the new bubble never appears until the next tick.
+  private loadTail: Promise<void> = Promise.resolve();
   private sending = false;
   private shaking = false;
   private voicePanel: VoicePanel;
@@ -172,6 +177,7 @@ export class DirectChat {
           id: this.peer,
           name: this.displayName(),
         }),
+      sendToTask: (payload) => createTaskFromForward(payload),
       repaint: () => this.paint("preserve"),
       notify: (message) => workspace.notify(message),
       refresh: async () => {
@@ -1577,7 +1583,15 @@ export class DirectChat {
     }
   }
 
+  /// Public entry: queue the read behind any in-flight load so a refresh after
+  /// a local write always runs and picks up the new message.
   async load(older = false, initial = false): Promise<void> {
+    const run = () => this.loadNow(older, initial);
+    this.loadTail = this.loadTail.then(run, run);
+    return this.loadTail;
+  }
+
+  private async loadNow(older = false, initial = false): Promise<void> {
     if (!isTauri() || !this.peer || this.loading) return;
     void this.refreshAddress();
     const peer = this.peer,

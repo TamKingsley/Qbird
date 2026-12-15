@@ -9,9 +9,14 @@ const source = readFileSync(i18nPath, "utf8");
 
 const unescape = (value) => value.replace(/\\'/g, "'").replace(/\\\\/g, "\\");
 
-// Every dictionary entry is one line: 'key': { zh: '...', tw: '...', en: '...' },
+// Dictionary entries are either one line or a short multi-line form:
+//   'key': { zh: '...', tw: '...', en: '...' },
+//   'key': { zh: '...',
+//            tw: '...',
+//            en: '...', },
+// Whitespace (including newlines) and a trailing comma after `en` must not hide a key.
 const ENTRY =
-  /^\s*'((?:\\.|[^'])*)':\s*\{\s*zh:\s*'((?:\\.|[^'])*)',\s*tw:\s*'((?:\\.|[^'])*)',\s*en:\s*'((?:\\.|[^'])*)'\s*\},?\s*$/gm;
+  /'((?:\\.|[^'])*)':\s*\{\s*zh:\s*'((?:\\.|[^'])*)',\s*tw:\s*'((?:\\.|[^'])*)',\s*en:\s*'((?:\\.|[^'])*)'\s*,?\s*\}/g;
 
 const entries = new Map();
 for (const match of source.matchAll(ENTRY)) {

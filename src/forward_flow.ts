@@ -9,7 +9,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { t, trError } from "./i18n";
 import { showConfirm } from "./notes_dialog";
-import { notesExperimentEnabled, type NoteForwardPayload } from "./notes_bridge";
+import { notesExperimentEnabled, openNotesWindow, type NoteForwardPayload } from "./notes_bridge";
+import { openTaskWindow } from "./task_bridge";
 import { partsCopyText, type ForwardPart } from "./forward_parts";
 
 export type ForwardItem = {
@@ -45,8 +46,10 @@ export type ForwardHooks = {
     items: ForwardItem[],
     target: ForwardTarget,
   ) => Promise<{ missingFiles: number } | void>;
-  /** Experimental: save the selection as a local note/todo. Absent = no entry. */
-  sendToNotes?: (payload: NoteForwardPayload) => Promise<{ missingFiles?: number } | void>;
+  /** Experimental: save the selection as a local note/reminder. Absent = no entry. */
+  sendToNotes?: (payload: NoteForwardPayload) => Promise<{ id?: string; missingFiles?: number } | void>;
+  /** Experimental: save the selection as a task linked to the source messages. */
+  sendToTask?: (payload: NoteForwardPayload) => Promise<{ id?: string } | void>;
   /** Re-render the message list so selection circles appear or disappear. */
   repaint: () => void;
   notify: ForwardNotify;
@@ -223,7 +226,7 @@ export class ForwardFlow {
       notesRow = document.createElement("button");
       notesRow.type = "button";
       notesRow.className = "forward-notes-row";
-      notesRow.textContent = t("转到便签/待办");
+      notesRow.textContent = t("转到便签/提醒/任务");
       left.append(notesRow);
     }
 
@@ -265,11 +268,14 @@ export class ForwardFlow {
     notesTitle.placeholder = t("便签标题（留空自动生成）");
     const notesKind = document.createElement("div");
     notesKind.className = "forward-notes-kind";
-    let notesKindValue: "note" | "todo" = "note";
-    for (const [value, label] of [
+    type SaveKind = "note" | "todo" | "task";
+    let notesKindValue: SaveKind = "note";
+    const kindOptions: [SaveKind, string][] = [
       ["note", t("便签")],
-      ["todo", t("待办")],
-    ] as const) {
+      ["todo", t("提醒")],
+    ];
+    if (this.hooks.sendToTask) kindOptions.push(["task", t("任务")]);
+    for (const [value, label] of kindOptions) {
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = `forward-notes-kind-chip${value === notesKindValue ? " selected" : ""}`;
@@ -320,8 +326,8 @@ export class ForwardFlow {
     const selectNotes = (): void => {
       notesMode = true;
       target = null;
-      heading.textContent = t("存为便签/待办");
-      send.textContent = t("保存");
+      heading.textContent = t("存为便签/提醒/任务");
+      send.textContent = t("保存并打开");
       send.disabled = false;
       notesForm.hidden = false;
       caption.placeholder = t("给便签留言（可选）");
@@ -497,23 +503,46 @@ export class ForwardFlow {
     merged: boolean,
     comment: string,
     title: string,
-    kind: "note" | "todo",
+    kind: "note" | "todo" | "task",
     status: HTMLElement,
     button: HTMLButtonElement,
   ): Promise<void> {
-    const send = this.hooks.sendToNotes;
-    if (!send) return;
     button.disabled = true;
     this.sending = true;
     try {
       status.textContent = t("正在保存");
-      const result = await send({ items, merged, comment, title, kind });
+      const payload = {
+        items,
+        merged,
+        comment,
+        title,
+        // The task target shares the note draft; only note/reminder map to a
+        // note-store kind.
+        kind: kind === "task" ? ("note" as const) : kind,
+      };
+      let savedId: string | undefined;
+      let missingFiles = 0;
+      if (kind === "task" && this.hooks.sendToTask) {
+        const result = await this.hooks.sendToTask(payload);
+        savedId = result?.id;
+      } else if (this.hooks.sendToNotes) {
+        const result = await this.hooks.sendToNotes(payload);
+        savedId = result?.id;
+        missingFiles = result?.missingFiles ?? 0;
+      }
       this.cancel();
-      this.hooks.notify(kind === "todo" ? t("已存为待办") : t("已存为便签"));
-      if (result?.missingFiles)
+      const label =
+        kind === "task" ? t("已转发到任务") : kind === "todo" ? t("已存为提醒") : t("已存为便签");
+      this.hooks.notify(label);
+      if (missingFiles)
         this.hooks.notify(
-          t("有 {n} 个图片已不在原位置，未能随消息保存", { n: result.missingFiles }),
+          t("有 {n} 个图片已不在原位置，未能随消息保存", { n: missingFiles }),
         );
+      // Open the saved item so the user lands straight in the editor instead
+      // of hunting for it in the notes/task centre.
+      if (savedId) {
+        void (kind === "task" ? openTaskWindow(savedId) : openNotesWindow(savedId)).catch(() => {});
+      }
     } catch (error) {
       status.textContent = trError(error, t("保存失败"));
       button.disabled = false;

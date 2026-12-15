@@ -8,6 +8,7 @@ import { ForwardFlow, type ForwardItem, type ForwardTarget } from './forward_flo
 import { isImagePart, partsCopyText, partsFromBatch, partsFromManifest, partsMessageIds, partsText, type ForwardPart } from './forward_parts';
 import { isForwardCard, openForwardDetail, sendMergedForward } from './merged_forward';
 import { createNoteFromForward } from './notes_bridge';
+import { createTaskFromForward } from './task_bridge';
 import { workspace, type LoadedTab } from './workspace';
 import { linkifiedText } from './linkify';
 import { t, trError } from './i18n';
@@ -125,6 +126,9 @@ export class GroupChat {
   private contacts: Contact[] = [];
   private hasOlder = false;
   private loading = false;
+  /// Serialise history loads so a forward/send refresh is never swallowed by a
+  /// poll already in flight — otherwise the new bubble waits for the next tick.
+  private loadTail: Promise<void> = Promise.resolve();
   private sending = false;
   private generation = 0;
   private drafts = new Map<string, string>();
@@ -187,6 +191,7 @@ export class GroupChat {
           id: this.groupId,
           name: this.name,
         }),
+      sendToTask: (payload) => createTaskFromForward(payload),
       repaint: () => this.paint('preserve'),
       notify: (message) => this.notify(message),
       refresh: async () => { await this.load(false, true); },
@@ -596,7 +601,15 @@ export class GroupChat {
     void this.loadLocalNotes(); void this.loadGroupFlags();
   }
 
+  /// Public entry: queue behind any in-flight load so a refresh after a local
+  /// write always runs and picks up the new message.
   async load(older = false, initial = false): Promise<void> {
+    const run = () => this.loadNow(older, initial);
+    this.loadTail = this.loadTail.then(run, run);
+    return this.loadTail;
+  }
+
+  private async loadNow(older = false, initial = false): Promise<void> {
     if (!isTauri() || !this.groupId || this.loading) return;
     const groupId = this.groupId,
       generation = this.generation;

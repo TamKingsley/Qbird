@@ -200,6 +200,8 @@ pub struct Conversation {
     pub hidden: bool,
     pub last_body: String,
     pub last_logical: i64,
+    /// Unix seconds of the newest message, for the list's "last message" time.
+    pub last_created_at: i64,
     /// "self", "direct" or "group"; the UI uses it to route a conversation row.
     pub kind: String,
     /// Incoming messages not yet read in this conversation.
@@ -2716,20 +2718,20 @@ impl Store {
     pub fn list_conversations(&self, self_id: &str) -> Result<Vec<Conversation>> {
         if !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
         let mut statement = self.connection.prepare(
-            "SELECT c.id AS id, c.hidden AS hidden, CASE WHEN m.recalled_at IS NULL THEN m.body ELSE '你撤回了一条消息' END AS body, m.logical AS logical, 'self' AS kind, 0 AS unread, c.muted AS muted, c.pinned AS pinned FROM conversations c
+            "SELECT c.id AS id, c.hidden AS hidden, CASE WHEN m.recalled_at IS NULL THEN m.body ELSE '你撤回了一条消息' END AS body, m.logical AS logical, m.created_at AS created_at, 'self' AS kind, 0 AS unread, c.muted AS muted, c.pinned AS pinned FROM conversations c
              JOIN local_messages m ON m.id = (
                SELECT id FROM local_messages WHERE conversation_id = c.id
                ORDER BY logical DESC, sender DESC, id DESC LIMIT 1
              ) WHERE c.hidden = 0
              UNION ALL
-             SELECT c.peer AS id, c.hidden AS hidden, m.body AS body, m.logical AS logical, 'direct' AS kind, c.unread AS unread, c.muted AS muted, c.pinned AS pinned FROM direct_conversations c
+             SELECT c.peer AS id, c.hidden AS hidden, m.body AS body, m.logical AS logical, m.created_at AS created_at, 'direct' AS kind, c.unread AS unread, c.muted AS muted, c.pinned AS pinned FROM direct_conversations c
              JOIN direct_messages m ON m.id = (
                SELECT id FROM direct_messages WHERE peer = c.peer
                ORDER BY logical DESC, sender DESC, id DESC LIMIT 1
              ) WHERE c.hidden = 0
              UNION ALL
              SELECT g.id AS id, gm.hidden AS hidden, COALESCE(m.body, '') AS body,
-                    COALESCE(m.logical, 0) AS logical, 'group' AS kind, gm.unread AS unread, gm.muted AS muted, gm.pinned AS pinned
+                    COALESCE(m.logical, 0) AS logical, COALESCE(m.created_at, 0) AS created_at, 'group' AS kind, gm.unread AS unread, gm.muted AS muted, gm.pinned AS pinned
              FROM groups g JOIN group_members gm ON gm.group_id = g.id
              LEFT JOIN group_messages m ON m.id = (
                SELECT id FROM group_messages WHERE group_id = g.id
@@ -2739,8 +2741,9 @@ impl Store {
              ORDER BY pinned DESC, logical DESC, id"
         )?;
         let rows = statement.query_map([self_id], |row| Ok(Conversation {
-            id: row.get(0)?, hidden: row.get(1)?, last_body: row.get(2)?, last_logical: row.get(3)?, kind: row.get(4)?,
-            unread: row.get(5)?, muted: row.get(6)?, pinned: row.get(7)?,
+            id: row.get(0)?, hidden: row.get(1)?, last_body: row.get(2)?, last_logical: row.get(3)?,
+            last_created_at: row.get(4)?, kind: row.get(5)?,
+            unread: row.get(6)?, muted: row.get(7)?, pinned: row.get(8)?,
         }))?;
         rows.collect()
     }
@@ -6619,6 +6622,9 @@ mod tests {
         assert_ne!(first.id, second.id);
         assert_eq!((first.logical, second.logical), (1, 2));
         assert_eq!(store.list_self_messages(20, 0).unwrap()[0].body, "second");
+        // The list stamp must reflect the newest message's real Unix time, not
+        // its logical clock, so the UI can show today/yesterday/M-D.
+        assert_eq!(store.list_conversations(&sender).unwrap()[0].last_created_at, 100);
         assert_eq!(store.list_conversations(&sender).unwrap()[0].last_body, "second");
         assert!(store.hide_self_conversation().unwrap());
         store.open_self_conversation().unwrap();
