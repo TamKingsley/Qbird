@@ -105,6 +105,24 @@ pub fn flush_outbox() {
     }
 }
 
+/// Whether an incoming event may skip the local membership re-check.
+///
+/// `create` and a `member_add` carrying a task snapshot both bootstrap a task
+/// on a replica that has no roster yet — the recipient is defined by the
+/// payload, not by local state. This mirrors `task_sync::validate`'s
+/// `carries_snapshot` decision, so the two layers cannot disagree again.
+fn bypasses_membership_check(event: &crate::task_store::TaskEvent) -> bool {
+    if event.op == "create" {
+        return true;
+    }
+    if event.op != "member_add" {
+        return false;
+    }
+    let payload: serde_json::Value =
+        serde_json::from_str(&event.payload).unwrap_or(serde_json::Value::Null);
+    payload.get("_task").is_some_and(|v| !v.is_null())
+}
+
 /// Handle a `TaskEvent` received over the wire. Validates and merges it locally,
 /// then raises a task notification (never a chat notification). Returns whether
 /// the event was applied so the transport can Ack it.
@@ -115,10 +133,12 @@ pub fn handle_incoming(event_json: &str, from_peer: &str) -> bool {
         Err(_) => return false,
     };
     // Only the task's members receive this event; re-check on receipt so a
-    // removed peer's stale routing cannot inject data. A `create` event is the
-    // exception: the recipient has no roster yet, and the payload itself carries
-    // the initiator + member snapshot that task_sync validates and installs.
-    if event.op != "create" {
+    // removed peer's stale routing cannot inject data. Bootstrap events
+    // (`create`, or `member_add` with a task snapshot) are exempt: the recipient
+    // has no roster yet, and the payload itself is validated and installed by
+    // task_sync::receive. Previously member_add was not exempt, so a newly added
+    // peer discarded the very event that would have materialised its task.
+    if !bypasses_membership_check(&event) {
         let is_member = {
             let Ok(guard) = store.lock() else { return false };
             guard.members(&event.task_id).map(|members| {
@@ -147,6 +167,22 @@ pub fn handle_incoming(event_json: &str, from_peer: &str) -> bool {
     true // Ack even duplicates/stale events so the sender can drop them.
 }
 
+/// Pull the human-readable comment body out of a `comment_add` payload.
+/// The wire payload is `{"_kind":"comment","_data":{...,"body":"..."}}`;
+/// showing the raw JSON string in a notification leaked code to users.
+fn comment_body_preview(payload: &str) -> String {
+    let body = serde_json::from_str::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|value| value.get("_data").and_then(|data| data.get("body"))
+            .and_then(|body| body.as_str()).map(str::to_owned))
+        .unwrap_or_default();
+    if body.trim().is_empty() {
+        "评论".to_owned()
+    } else {
+        crate::notice::preview(&body)
+    }
+}
+
 fn raise_notice(event: &crate::task_store::TaskEvent) {
     let Some(app) = APP.get() else { return };
     let Some(store) = store_handle() else { return };
@@ -155,7 +191,7 @@ fn raise_notice(event: &crate::task_store::TaskEvent) {
         guard.get(&event.task_id).ok().flatten().map(|t| t.title).unwrap_or_default()
     };
     let preview = match event.op.as_str() {
-        "comment_add" => format!("新评论：{}", crate::notice::preview(&event.payload)),
+        "comment_add" => format!("新评论：{}", comment_body_preview(&event.payload)),
         "advance" | "regress" | "done" | "terminate" | "restart" => {
             format!("状态更新：{}", if event.reason.is_empty() { "任务变更" } else { &event.reason })
         }
@@ -181,5 +217,67 @@ mod tests {
         assert!(store_handle().is_none());
         assert!(!handle_incoming("not json", "peer"));
         flush_outbox();
+    }
+
+    fn event(op: &str, payload: &str) -> crate::task_store::TaskEvent {
+        crate::task_store::TaskEvent {
+            id: "e1".into(),
+            task_id: "t1".into(),
+            lamport: 1,
+            actor_fingerprint: "owner".into(),
+            op: op.into(),
+            payload: payload.into(),
+            reason: String::new(),
+            before: String::new(),
+            after: String::new(),
+            signature: "signed".into(),
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn create_always_bypasses_membership_check() {
+        assert!(bypasses_membership_check(&event("create", "{}")));
+    }
+
+    #[test]
+    fn member_add_with_task_snapshot_bypasses_membership_check() {
+        // Regression: a newly added peer has no local roster, so this must be
+        // exempt or the bootstrap event is dropped and they never see the task.
+        let payload = r#"{"_kind":"member_add","_data":"new-peer","_task":{"id":"t1"}}"#;
+        assert!(bypasses_membership_check(&event("member_add", payload)));
+    }
+
+    #[test]
+    fn member_add_without_snapshot_still_requires_membership() {
+        let payload = r#"{"_kind":"member_add","_data":"new-peer"}"#;
+        assert!(!bypasses_membership_check(&event("member_add", payload)));
+    }
+
+    #[test]
+    fn ordinary_ops_still_require_membership() {
+        assert!(!bypasses_membership_check(&event("comment_add", "{}")));
+        assert!(!bypasses_membership_check(&event("member_remove", "{}")));
+    }
+
+    #[test]
+    fn null_task_snapshot_does_not_bypass_membership() {
+        let payload = r#"{"_kind":"member_add","_data":"new-peer","_task":null}"#;
+        assert!(!bypasses_membership_check(&event("member_add", payload)));
+    }
+
+    #[test]
+    fn comment_preview_extracts_body_not_raw_json() {
+        // Regression: the notification must show the comment text, never the
+        // serialized `{"_data":{...}}` event payload.
+        let payload = r#"{"_kind":"comment","_data":{"id":"c1","body":"新版本已发布，请查看"}}"#;
+        assert_eq!(comment_body_preview(payload), "新版本已发布，请查看");
+    }
+
+    #[test]
+    fn comment_preview_falls_back_for_invalid_or_empty_payload() {
+        assert_eq!(comment_body_preview("not json"), "评论");
+        assert_eq!(comment_body_preview(r#"{"_data":{"body":"   "}}"#), "评论");
+        assert_eq!(comment_body_preview(r#"{}"#), "评论");
     }
 }

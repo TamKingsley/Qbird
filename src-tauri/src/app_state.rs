@@ -930,6 +930,53 @@ pub fn v1_set_ui_pref(state: tauri::State<'_, AppState>, key: String, value: Opt
     Ok(())
 }
 
+/// Read a persisted window size ("WxH" in logical pixels) for a task/notes
+/// popup. Returns None when there is nothing saved or the value is invalid.
+pub fn saved_window_size(app: &tauri::AppHandle, key: &str) -> Option<(f64, f64)> {
+    let state = app.try_state::<AppState>()?;
+    let raw = state.store.lock().ok()?.get_setting(key).ok().flatten()?;
+    let mut parts = raw.split('x');
+    let w = parts.next()?.parse::<f64>().ok()?;
+    let h = parts.next()?.parse::<f64>().ok()?;
+    if w >= 100.0 && h >= 100.0 { Some((w, h)) } else { None }
+}
+
+/// Persist a window's logical size so the next open restores it.
+pub fn save_window_size(app: &tauri::AppHandle, key: &str, w: f64, h: f64) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(store) = state.store.lock() {
+            let _ = store.set_setting(key, Some(&format!("{}x{}", w.round() as i64, h.round() as i64)));
+        }
+    }
+}
+
+/// Clamp a desired popup size to the monitor work area so a low-resolution
+/// screen never gets fully covered by a task/notes window. Leaves a margin and
+/// caps at 92% of the available area while respecting the supplied minimum.
+pub fn fit_window_to_work_area(
+    app: &tauri::AppHandle,
+    desired_w: f64,
+    desired_h: f64,
+    min_w: f64,
+    min_h: f64,
+) -> (f64, f64) {
+    let mut w = desired_w.max(min_w);
+    let mut h = desired_h.max(min_h);
+    let monitor = app.primary_monitor().ok().flatten();
+    if let Some(monitor) = monitor {
+        let scale = monitor.scale_factor();
+        let area = monitor.work_area();
+        let area_w = area.size.width as f64 / scale;
+        let area_h = area.size.height as f64 / scale;
+        // Keep at least 8% margin so the desktop/taskbar stays visible.
+        let cap_w = (area_w * 0.92).max(min_w);
+        let cap_h = (area_h * 0.92).max(min_h);
+        w = w.min(cap_w);
+        h = h.min(cap_h);
+    }
+    (w, h)
+}
+
 /// Exportable conversations for the archive wizard: self, verified direct
 /// contacts and active groups.
 #[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]

@@ -240,9 +240,18 @@ pub fn v1_tasks_add_member(
     // Carry a task snapshot so a newly added peer materialises the task even if
     // they never saw the original create event.
     let snapshot = s.get(&id).ok().flatten();
+    // Carry the FULL roster, not just the newly added fingerprint. A peer that
+    // receives this event may never have seen the original `create`; without
+    // the full roster their local member table would contain only themselves,
+    // which (a) hides every other member and (b) makes `handle_incoming`
+    // reject later events from the creator (comments, replies, status…).
+    let members_payload: Vec<serde_json::Value> = s.members(&id).unwrap_or_default()
+        .iter()
+        .map(|m| serde_json::json!({ "fingerprint": m.fingerprint, "role": m.role }))
+        .collect();
     let payload = serde_json::json!({
         "_kind": "member_add", "_data": fingerprint, "_role": role,
-        "_task": snapshot,
+        "_task": snapshot, "_members": members_payload,
     }).to_string();
     if let Ok(event) = s.append_event(&NewEvent {
         task_id: id,
@@ -355,23 +364,48 @@ pub async fn v1_tasks_open_window(
         Some(id) => format!("tasks.html?id={id}"),
         None => "tasks.html".to_owned(),
     };
+    const SIZE_KEY: &str = "ui_win_tasks";
+    const DEF_W: f64 = 1120.0;
+    const DEF_H: f64 = 760.0;
+    const MIN_W: f64 = 820.0;
+    const MIN_H: f64 = 560.0;
+    let (saved_w, saved_h) = crate::app_state::saved_window_size(&app, SIZE_KEY)
+        .unwrap_or((DEF_W, DEF_H));
+    // Remembered size, clamped so a low-resolution screen is never fully covered.
+    let (win_w, win_h) = crate::app_state::fit_window_to_work_area(
+        &app, saved_w, saved_h, MIN_W, MIN_H,
+    );
     let mut builder = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::App(url.into()))
         .title("任务")
-        .inner_size(1120.0, 760.0)
-        .min_inner_size(820.0, 560.0)
+        .inner_size(win_w, win_h)
+        .min_inner_size(MIN_W, MIN_H)
         .icon(icon)
         .map_err(|error| error.to_string())?;
     if let Some(main) = app.get_webview_window("main") {
         if let (Ok(position), Ok(size)) = (main.outer_position(), main.outer_size()) {
-            let x = (position.x as f64) + ((size.width as f64) - 1120.0) / 2.0;
-            let y = (position.y as f64) + ((size.height as f64) - 760.0) / 2.0;
+            let x = (position.x as f64) + ((size.width as f64) - win_w) / 2.0;
+            let y = (position.y as f64) + ((size.height as f64) - win_h) / 2.0;
             builder = builder.position(x.max(0.0), y.max(0.0));
         }
     }
-    builder.build().map_err(|error| {
+    let window = builder.build().map_err(|error| {
         crate::log_error!("创建任务窗口失败: {error}");
         error.to_string()
     })?;
+    // Persist the size whenever the user resizes the window, so the next open
+    // restores their preferred dimensions.
+    let app_for_size = app.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::Resized(size) = event {
+            let scale = app_for_size.primary_monitor().ok().flatten()
+                .map(|m| m.scale_factor()).unwrap_or(1.0);
+            let lw = size.width as f64 / scale;
+            let lh = size.height as f64 / scale;
+            if lw >= MIN_W && lh >= MIN_H {
+                crate::app_state::save_window_size(&app_for_size, SIZE_KEY, lw, lh);
+            }
+        }
+    });
     Ok(())
 }
 

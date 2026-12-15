@@ -2052,10 +2052,19 @@ async function loadMembers(taskId: string): Promise<void> {
     box.innerHTML = `<div class="task-muted">—</div>`;
     return;
   }
-  const shown = membersExpanded ? members : members.slice(0, 4);
+  // Keep initiator first regardless of data source ordering.
+  const roleRank: Record<string, number> = { initiator: 0, manager: 1, executor: 2 };
+  const sorted = [...members].sort((a, b) => (roleRank[a.role] ?? 2) - (roleRank[b.role] ?? 2));
+  const shown = membersExpanded ? sorted : sorted.slice(0, 4);
+  const roleBadge: Record<string, string> = {
+    initiator: t("task.badge.initiator"),
+    manager: t("task.badge.manager"),
+  };
   const avatar = (m: Member) => {
     const name = nameOfFingerprint(m.fingerprint);
-    return `<span class="task-member-avatar" title="${esc(name)} · ${esc(t(`task.role.${m.role}`))}">${esc(name.slice(0, 2))}</span>`;
+    const badge = roleBadge[m.role];
+    const cls = `task-member-avatar${m.role === "initiator" ? " owner" : ""}`;
+    return `<span class="${cls}" title="${esc(name)} · ${esc(t(`task.role.${m.role}`))}">${esc(name.slice(0, 2))}${badge ? `<span class="task-member-badge">${esc(badge)}</span>` : ""}</span>`;
   };
   const more =
     members.length > 4 && !membersExpanded
@@ -2104,20 +2113,9 @@ async function openMemberPicker(): Promise<void> {
   const overlay = document.createElement("div");
   overlay.className = "task-modal";
   overlay.id = "memberModal";
-  const rows = available.length
-    ? available
-        .map(
-          (c, i) => `<label class="task-pick-row">
-              <input type="checkbox" data-pick="${i}" />
-              <span class="task-pick-name">${esc(c.displayName || c.username || c.fingerprint.slice(0, 8))}</span>
-              <select data-role="${i}" aria-label="${esc(t("task.field.role"))}">
-                <option value="manager">${esc(t("task.role.manager"))}</option>
-                <option value="executor" selected>${esc(t("task.role.executor"))}</option>
-              </select>
-            </label>`,
-        )
-        .join("")
-    : `<div class="task-muted">${esc(t("task.member.none"))}</div>`;
+  // Reuse the exact same picker as task creation so both flows offer the
+  // manager/executor role choice and render contacts identically.
+  const rows = contactPickerHtml(available, new Set(), "add", true);
   overlay.innerHTML = `<div class="task-dialog task-dialog-wide">
     <h3>${esc(t("task.member.pick"))}</h3>
     <p class="task-pick-hint">${esc(t("task.member.pickHint"))}</p>
@@ -2136,12 +2134,12 @@ async function openMemberPicker(): Promise<void> {
     .querySelector<HTMLElement>("#memberCancel")
     ?.addEventListener("click", () => overlay.remove());
   overlay.querySelector<HTMLElement>("#memberGo")?.addEventListener("click", async () => {
-    const checks = overlay.querySelectorAll<HTMLInputElement>("input[data-pick]");
+    const checks = overlay.querySelectorAll<HTMLInputElement>("input[data-pick^='add-']");
     let added = 0;
     for (const check of checks) {
       if (!check.checked) continue;
-      const i = Number(check.dataset.pick);
-      const roleSel = overlay.querySelector<HTMLSelectElement>(`select[data-role="${i}"]`);
+      const i = Number(check.dataset.pick?.replace(/^add-/, ""));
+      const roleSel = overlay.querySelector<HTMLSelectElement>(`select[data-role="add-${i}"]`);
       try {
         await invoke("v1_tasks_add_member", {
           id: taskId,
@@ -2417,7 +2415,9 @@ function duePreset(kind: "today" | "tomorrow" | "nextweek"): number {
 async function openCreate(): Promise<void> {
   const [contacts, conversations] = await Promise.all([loadContacts(), loadConversations()]);
   const newTaskId = "create";
-  const contactRows = contactPickerHtml(contacts, new Set(), newTaskId, false);
+  // Same picker as "add member" so creating a task and adding a later member
+  // behave identically: both let the user choose manager vs executor.
+  const contactRows = contactPickerHtml(contacts, new Set(), newTaskId, true);
   const taskOptions = tasks
     .map((t) => `<option value="${esc(t.id)}">${esc(t.title)}</option>`)
     .join("");
@@ -2458,12 +2458,19 @@ async function openCreate(): Promise<void> {
         dueAt && remindOffset !== "none"
           ? [{ offsetSec: -Number(remindOffset), remindTo: [], channel: "card" }]
           : [];
-      // Selected executors (role defaults to executor).
+      // Selected members, honouring the per-contact role dropdown (manager or
+      // executor) — the same control used by the "add member" dialog.
       const members = contacts
-        .filter(
-          (_, i) => root.querySelector<HTMLInputElement>(`input[data-pick="create-${i}"]`)?.checked,
-        )
-        .map((c) => ({ fingerprint: c.fingerprint, role: "executor" }));
+        .map((c, i) => {
+          if (!root.querySelector<HTMLInputElement>(`input[data-pick="create-${i}"]`)?.checked) {
+            return null;
+          }
+          const roleSel = root.querySelector<HTMLSelectElement>(
+            `select[data-role="create-${i}"]`,
+          );
+          return { fingerprint: c.fingerprint, role: roleSel?.value ?? "executor" };
+        })
+        .filter((m): m is { fingerprint: string; role: string } => m !== null);
       const sourceRefs = chosenSources;
       const created = await invoke<{ id: string }>("v1_tasks_create", {
         input: {
@@ -2487,6 +2494,9 @@ async function openCreate(): Promise<void> {
       }
       root.closest(".task-modal")?.remove();
       await refresh();
+      // Jump straight to the freshly created task so the user lands on what
+      // they just made instead of staying on the previous selection.
+      await openTask(created.id);
     },
   });
 
@@ -2969,8 +2979,34 @@ export async function runTaskCenter(): Promise<void> {
   });
   // Any task mutation (local or from a peer) refreshes open task centers.
   // Skip while a dialog is open so in-progress editing is not lost.
-  await listen("qbird://tasks-changed", () => {
+  // `refresh()` only re-lists tasks; comments are fetched and cached separately,
+  // so a remote comment alone would never repaint — explicitly reload the
+  // detail data for the selected task as well.
+  const onTaskChanged = () => {
     if (document.querySelector(".task-modal.on")) return;
     void refresh();
+    if (selectedId) {
+      void loadComments(selectedId);
+      void loadEvents(selectedId);
+      void loadLinks(selectedId);
+    }
+  };
+  await listen("qbird://tasks-changed", onTaskChanged);
+
+  // Inline mode: this page is loaded in an <iframe> of the main window. Tauri
+  // dispatches `emit` events only to the window's top-level document, so the
+  // `listen` above never fires here (it does in the standalone window). The
+  // main window listens for the same event and forwards it with postMessage.
+  window.addEventListener("message", (event) => {
+    const kind = (event.data as { type?: string; id?: string } | null)?.type;
+    if (kind === "qbird:tasks-changed") onTaskChanged();
+    if (kind === "qbird:tasks-select" && typeof event.data.id === "string") {
+      const targetId: string = event.data.id;
+      selectedId = targetId;
+      void (async () => {
+        if (isTauri()) await ensureMembers(targetId);
+        await refresh();
+      })();
+    }
   });
 }
