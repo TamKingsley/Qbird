@@ -66,7 +66,7 @@ export async function gotoMessage(target: GotoMessageTarget): Promise<void> {
 export async function createNoteFromForward(
   payload: NoteForwardPayload,
   source: NoteForwardSource,
-): Promise<{ missingFiles: number }> {
+): Promise<{ id: string; missingFiles: number }> {
   let missingFiles = 0;
   const draft = buildNoteDraft(payload);
 
@@ -101,5 +101,5 @@ export async function createNoteFromForward(
       missingFiles += 1;
     }
   }
-  return { missingFiles };
+  return { id: item.id, missingFiles };
 }

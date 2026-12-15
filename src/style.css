@@ -2364,9 +2364,24 @@ body.ws-dragging {
 .conversation-row {
   position: relative;
 }
+/* Reserve room on both lines for the right-side meta (time + unread). */
+.conversation-row > strong,
+.conversation-row > span:not(.conversation-time):not(.unread-badge):not(.unread-dot) {
+  padding-right: 52px;
+}
+.conversation-time {
+  position: absolute;
+  top: 9px;
+  right: 12px;
+  font-size: 10px;
+  color: var(--text-3);
+  line-height: 1.5;
+  white-space: nowrap;
+}
 .unread-badge {
   position: absolute;
-  top: 8px;
+  top: auto;
+  bottom: 9px;
   right: 10px;
   min-width: 18px;
   padding: 1px 5px;
@@ -2385,7 +2400,8 @@ body.ws-dragging {
 /* A muted row whispers: a dot instead of a number, plus a small crossed bell. */
 .conversation-row .unread-dot {
   position: absolute;
-  top: 12px;
+  top: auto;
+  bottom: 13px;
   right: 13px;
   width: 7px;
   height: 7px;

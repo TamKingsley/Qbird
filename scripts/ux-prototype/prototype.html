@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Qbird UI/UX 改动原型 · 待确认</title>
+<style>
+  :root {
+    --surface: #fffdfa;
+    --surface-warm: #fffaf5;
+    --surface-2: #f6efe7;
+    --line: #d9ccba;
+    --line-soft: #ece2d5;
+    --text: #3f352f;
+    --text-2: #8a7c6f;
+    --text-3: #a89a8c;
+    --accent: #a35d42;
+    --accent-soft: #c98868;
+    --accent-wash: #f6e6da;
+    --on-accent: #ffffff;
+    --ok: #4f8a5b;
+    --shadow: 0 24px 60px rgba(60,45,30,.18);
+    --radius: 14px;
+  }
+  [data-theme="dark"] {
+    --surface: #28211d;
+    --surface-warm: #2e2723;
+    --surface-2: #352c26;
+    --line: #3b312a;
+    --line-soft: #44382f;
+    --text: #ece2d8;
+    --text-2: #b6a89c;
+    --text-3: #8d7f73;
+    --accent: #d68f6c;
+    --accent-soft: #a96f52;
+    --accent-wash: #3d2c22;
+    --on-accent: #1a1412;
+    --ok: #7fb98c;
+    --shadow: 0 24px 60px rgba(0,0,0,.5);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--surface-2);
+    color: var(--text);
+    line-height: 1.6;
+    padding: 0 0 80px;
+  }
+  .topbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; padding: 14px 28px;
+    background: var(--surface); border-bottom: 1px solid var(--line);
+  }
+  .topbar h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: .3px; }
+  .topbar .sub { font-size: 12px; color: var(--text-2); }
+  .theme-toggle {
+    border: 1px solid var(--line); background: var(--surface-warm); color: var(--text);
+    border-radius: 999px; padding: 6px 14px; font-size: 12px; cursor: pointer;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px; }
+  .intro {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 20px 24px; margin-bottom: 26px;
+  }
+  .intro h2 { margin: 0 0 8px; font-size: 18px; }
+  .intro p { margin: 4px 0; font-size: 13px; color: var(--text-2); }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 12px; font-size: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .dot.before { background: var(--text-3); }
+  .dot.after { background: var(--ok); }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    margin-bottom: 26px; overflow: hidden;
+  }
+  .card-head {
+    display: flex; align-items: center; gap: 12px; padding: 16px 22px;
+    border-bottom: 1px solid var(--line-soft); background: var(--surface-warm);
+  }
+  .card-head .num {
+    display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px;
+    background: var(--accent); color: var(--on-accent); font-size: 13px; font-weight: 700;
+  }
+  .card-head h3 { margin: 0; font-size: 15px; }
+  .card-head .tag {
+    margin-left: auto; font-size: 11px; padding: 3px 10px; border-radius: 999px;
+    background: var(--accent-wash); color: var(--accent);
+  }
+  .card-body { padding: 22px; }
+  .req { font-size: 13px; color: var(--text-2); margin: 0 0 18px; }
+  .req b { color: var(--text); }
+  .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 900px) { .compare { grid-template-columns: 1fr; } }
+  .pane { border: 1px solid var(--line-soft); border-radius: 12px; overflow: hidden; }
+  .pane-label {
+    display: flex; align-items: center; gap: 8px; padding: 8px 14px; font-size: 12px; font-weight: 600;
+    background: var(--surface-warm); border-bottom: 1px solid var(--line-soft); color: var(--text-2);
+  }
+  .pane-label.after { color: var(--ok); }
+  .pane-inner { padding: 16px; background: var(--surface); min-height: 180px; }
+
+  /* ---- 会话列表 mock ---- */
+  .conv-list { display: flex; flex-direction: column; gap: 4px; }
+  .conv-row {
+    position: relative; display: grid; grid-template-columns: 38px 1fr; gap: 10px; align-items: center;
+    padding: 9px 10px; border-radius: 10px; background: var(--surface-warm);
+  }
+  .conv-row.sel { background: var(--accent-wash); }
+  .avatar {
+    width: 38px; height: 38px; border-radius: 10px; background: var(--accent-soft);
+    color: var(--on-accent); display: grid; place-items: center; font-weight: 700; font-size: 15px;
+  }
+  .avatar.gray { background: var(--text-3); }
+  .conv-main { min-width: 0; }
+  .conv-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 52px; }
+  .conv-preview { font-size: 11px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 52px; }
+  .badge {
+    position: absolute; right: 12px; bottom: 9px; min-width: 17px; height: 17px; padding: 0 4px;
+    border-radius: 9px; background: var(--accent-soft); color: var(--on-accent);
+    font-size: 10px; font-weight: 700; display: grid; place-items: center;
+  }
+  .time {
+    position: absolute; right: 12px; top: 9px; font-size: 10px; color: var(--text-3);
+  }
+  .time.hot { color: var(--accent); font-weight: 600; }
+  .callout {
+    margin-top: 12px; padding: 10px 12px; border-left: 3px solid var(--accent);
+    background: var(--surface-warm); border-radius: 0 8px 8px 0; font-size: 12px; color: var(--text-2);
+  }
+  .callout b { color: var(--text); }
+
+  /* ---- 转发选择器 mock ---- */
+  .picker {
+    display: grid; grid-template-columns: 210px 1fr; min-height: 300px;
+    border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--surface);
+  }
+  .pk-left { background: var(--surface-warm); border-right: 1px solid var(--line); padding: 12px; }
+  .pk-search {
+    width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--surface); color: var(--text); font-size: 12px;
+  }
+  .pk-label { margin: 14px 2px 8px; font-size: 11px; color: var(--text-3); }
+  .pk-row {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px;
+    font-size: 12px; color: var(--text); margin-bottom: 4px; border: 1px solid transparent;
+  }
+  .pk-row.sel { background: var(--accent-wash); border-color: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .pk-row .ic { width: 20px; text-align: center; }
+  .pk-row small { margin-left: auto; color: var(--text-3); font-size: 10px; }
+  .pk-right { padding: 16px; }
+  .pk-h { margin: 0 0 12px; font-size: 14px; font-weight: 600; }
+  .preview {
+    background: var(--surface-warm); border: 1px solid var(--line-soft); border-radius: 10px;
+    padding: 12px 14px; font-size: 12px; margin-bottom: 12px;
+  }
+  .preview .t { font-weight: 600; margin-bottom: 6px; }
+  .preview .l { color: var(--text-2); font-size: 11px; padding: 2px 0; }
+  .field {
+    width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--surface); color: var(--text); font-size: 12px; margin-bottom: 10px;
+  }
+  .chips { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .chip {
+    padding: 5px 13px; border: 1px solid var(--line); border-radius: 999px;
+    background: var(--surface); color: var(--text-2); font-size: 12px; cursor: default;
+  }
+  .chip.sel { border-color: var(--accent); background: var(--accent-soft); color: var(--on-accent); }
+  .pk-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+  .btn { padding: 7px 18px; border-radius: 8px; font-size: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+  .btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+
+  /* ---- 流程 ---- */
+  .flow { display: flex; align-items: stretch; gap: 0; flex-wrap: wrap; margin-top: 16px; }
+  .step {
+    flex: 1 1 0; min-width: 150px; background: var(--surface-warm); border: 1px solid var(--line-soft);
+    border-radius: 10px; padding: 12px 14px; position: relative;
+  }
+  .step + .step { margin-left: 22px; }
+  .step + .step::before {
+    content: "→"; position: absolute; left: -18px; top: 50%; transform: translateY(-50%);
+    color: var(--accent); font-weight: 700;
+  }
+  .step .k { font-size: 10px; color: var(--accent); font-weight: 700; }
+  .step .v { font-size: 12px; margin-top: 4px; }
+  .step .v small { color: var(--text-2); }
+
+  /* ---- 文案 ---- */
+  .copy-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .brand {
+    display: flex; align-items: center; gap: 11px; padding: 20px 24px; border-radius: 12px;
+    background: linear-gradient(160deg, #a35d42, #7c3f2c); color: #fff6ee; min-width: 260px;
+  }
+  .brand .logo { width: 38px; height: 38px; border-radius: 11px; background: #fff6ee; color: #8c4a33;
+    display: grid; place-items: center; font-weight: 800; border-radius: 11px; }
+  .brand strong { display: block; font-size: 14px; }
+  .brand small { display: block; font-size: 11px; color: rgba(255,246,238,.72); }
+  .arrow { color: var(--accent); font-size: 22px; font-weight: 700; }
+  .strike { text-decoration: line-through; text-decoration-color: var(--accent-soft); }
+
+  .confirm {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px;
+  }
+  .confirm h3 { margin: 0 0 12px; font-size: 15px; }
+  .confirm ul { margin: 0; padding-left: 20px; font-size: 13px; }
+  .confirm li { margin: 6px 0; }
+  .confirm li b { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div>
+    <h1>Qbird UI/UX 改动原型 · 待确认</h1>
+    <div class="sub">分支 feat/chat-forward-share-ux · 4 项改动 · 点击右上角切换深浅主题</div>
+  </div>
+  <button class="theme-toggle" id="themeBtn">🌙 切换深色</button>
+</div>
+
+<div class="wrap">
+  <div class="intro">
+    <h2>本次改动总览</h2>
+    <p>按你提的 4 点需求，逐条给出<b>改前 / 改后</b>对比与交互逻辑。所有界面沿用主程序主题语义变量，深浅主题都已验证。</p>
+    <div class="legend">
+      <span><i class="dot before"></i> 改前（现状）</span>
+      <span><i class="dot after"></i> 改后（ proposed ）</span>
+      <span>① 转发刷新　② 会话时间　③ 便签 / 提醒 / 任务　④ 启动页文案</span>
+    </div>
+  </div>
+
+  <!-- ① 转发刷新 -->
+  <div class="card">
+    <div class="card-head">
+      <span class="num">1</span><h3>转发完成后，气泡立即显示最新那条转发消息</h3>
+      <span class="tag">逻辑修复</span>
+    </div>
+    <div class="card-body">
+      <p class="req">现象：转发完成后，<b>聊天气泡列表里不会出现刚转发出去的那条消息</b>（蓝色框位置为空），跟期间有没有新消息无关。正常只要有消息，就应该显示最新那条——<span class="strike">不是转发面板快照的问题</span>。</p>
+      <div class="compare">
+        <div class="pane">
+          <div class="pane-label"><i class="dot before"></i> 改前（转发后不出现）</div>
+          <div class="pane-inner">
+            <div class="conv-list">
+              <div class="conv-row"><div class="avatar">我</div><div class="conv-main"><div class="conv-preview">聊天记录（3条）</div></div><span class="time">01:34</span></div>
+              <div class="conv-row"><div class="avatar">我</div><div class="conv-main"><div class="conv-preview">123</div></div><span class="time">01:34</span></div>
+              <div class="conv-row" style="border:2px dashed var(--accent);background:transparent"><div class="conv-main" style="color:var(--text-3);text-align:center;padding:14px 0">【 刚转发的「聊天记录（2条）」气泡没有出现 】</div></div>
+            </div>
+            <div class="callout">根因：普通消息 send 会立刻 <b>push + paint("bottom")</b>；转发走 <b>refresh() → load(false,true)</b>，但 <b>load 开头 <code>if (this.loading) return</code></b>——转发完成时若赶上轮询的 load 正在跑，刷新被吞掉，气泡就不显示。</div>
+          </div>
+        </div>
+        <div class="pane">
+          <div class="pane-label after"><i class="dot after"></i> 改后（立即显示 + 滚到底）</div>
+          <div class="pane-inner">
+            <div class="conv-list">
+              <div class="conv-row"><div class="avatar">我</div><div class="conv-main"><div class="conv-preview">聊天记录（3条）</div></div><span class="time">01:34</span></div>
+              <div class="conv-row"><div class="avatar">我</div><div class="conv-main"><div class="conv-preview">123</div></div><span class="time">01:34</span></div>
+              <div class="conv-row sel"><div class="avatar">我</div><div class="conv-main"><div class="conv-preview">聊天记录（2条）　<span style="font-size:10px;color:var(--ok)">● 刚转发，已显示</span></div></div><span class="time">01:35</span></div>
+            </div>
+            <div class="callout">修复：转发成功后<b>把后端返回的卡片消息直接插入 messages 并 paint("bottom")</b>（对齐普通 send 的路径），不再依赖可能被吞的 refresh；单聊 + 群聊两处都改，确保气泡立即出现并滚到最新。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ② 会话时间 -->
+  <div class="card">
+    <div class="card-head">
+      <span class="num">2</span><h3>会话右上角显示最新消息时间（类微信）</h3>
+      <span class="tag">UI 改动</span>
+    </div>
+    <div class="card-body">
+      <p class="req">在消息列表每条会话的<b>右上角</b>显示该会话最新一条消息的时间；未读角标下移到右下角，两者不再重叠。今天显示时:分，昨天显示「昨天」，更早显示月/日。</p>
+      <div class="compare">
+        <div class="pane">
+          <div class="pane-label"><i class="dot before"></i> 改前（无时间）</div>
+          <div class="pane-inner">
+            <div class="conv-list">
+              <div class="conv-row sel"><div class="avatar">23</div><div class="conv-main"><div class="conv-name">23PCS</div><div class="conv-preview">聊天记录（3条）</div></div><span class="badge">2</span></div>
+              <div class="conv-row"><div class="avatar gray">到</div><div class="conv-main"><div class="conv-name">到</div><div class="conv-preview">测试</div></div></div>
+              <div class="conv-row"><div class="avatar">测</div><div class="conv-main"><div class="conv-name">测试</div><div class="conv-preview">聊天记录（2条）</div></div></div>
+            </div>
+            <div class="callout">右上角为空白，用户无法判断消息新旧；未读角标独占右上区。</div>
+          </div>
+        </div>
+        <div class="pane">
+          <div class="pane-label after"><i class="dot after"></i> 改后（类微信）</div>
+          <div class="pane-inner">
+            <div class="conv-list">
+              <div class="conv-row sel"><div class="avatar">23</div><div class="conv-main"><div class="conv-name">23PCS</div><div class="conv-preview">聊天记录（3条）</div></div><span class="time hot">01:34</span><span class="badge">2</span></div>
+              <div class="conv-row"><div class="avatar gray">到</div><div class="conv-main"><div class="conv-name">到</div><div class="conv-preview">测试</div></div><span class="time">昨天</span></div>
+              <div class="conv-row"><div class="avatar">测</div><div class="conv-main"><div class="conv-name">测试</div><div class="conv-preview">聊天记录（2条）</div></div><span class="time">12/13</span></div>
+            </div>
+            <div class="callout">时间取自会话 <b>last_logical</b>：今天 HH:mm、昨天「昨天」、更早 M/D；未读角标移到<b>右下</b>，互不遮挡；置顶会话时间同样展示。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ③ 便签/提醒/任务 -->
+  <div class="card">
+    <div class="card-head">
+      <span class="num">3</span><h3>保存到 便签 / 提醒 / 任务 + 跳转继续编辑</h3>
+      <span class="tag">UI + UX 重构</span>
+    </div>
+    <div class="card-body">
+      <p class="req">把「待办」统一改为<b>提醒</b>；新增<b>转发到任务</b>（把消息作为任务的来源引用关联进去）；保存后<b>自动打开对应窗口并定位到新条目</b>，直接继续编辑，而不是只弹一个 toast。</p>
+      <div class="compare">
+        <div class="pane">
+          <div class="pane-label"><i class="dot before"></i> 改前（两个目标 + 只提示）</div>
+          <div class="pane-inner">
+            <div class="picker">
+              <div class="pk-left">
+                <input class="pk-search" placeholder="搜索" />
+                <div class="pk-row sel"><span class="ic">▣</span>转到便签/待办</div>
+                <div class="pk-label">最近转发</div>
+                <div class="pk-row"><span class="ic">2</span>23PCS</div>
+                <div class="pk-label">最近聊天</div>
+                <div class="pk-row"><span class="ic">○</span>23PCS <small>群</small></div>
+              </div>
+              <div class="pk-right">
+                <h4 class="pk-h">存为便签/待办</h4>
+                <div class="preview"><div class="t">聊天记录（3条）</div><div class="l">23PCS：2</div><div class="l">23PCS：43</div></div>
+                <input class="field" value="分享" />
+                <div class="chips"><span class="chip sel">便签</span><span class="chip">待办</span></div>
+                <input class="field" placeholder="给便签留言（可选）" />
+                <div class="pk-actions"><span class="btn">取消</span><span class="btn primary">保存</span></div>
+              </div>
+            </div>
+            <div class="callout">保存后仅显示「已存为便签」→ 用户还得自己去便签中心找刚存的条目。</div>
+          </div>
+        </div>
+        <div class="pane">
+          <div class="pane-label after"><i class="dot after"></i> 改后（三目标 + 保存即跳转）</div>
+          <div class="pane-inner">
+            <div class="picker">
+              <div class="pk-left">
+                <input class="pk-search" placeholder="搜索会话 / 工具" />
+                <div class="pk-label">保存为</div>
+                <div class="pk-row sel"><span class="ic">▤</span>便签<small>随手记</small></div>
+                <div class="pk-row"><span class="ic">⏰</span>提醒<small>到点提醒</small></div>
+                <div class="pk-row"><span class="ic">✓</span>任务<small>关联来源</small></div>
+                <div class="pk-label">最近转发</div>
+                <div class="pk-row"><span class="ic">2</span>23PCS</div>
+                <div class="pk-label">转发到会话</div>
+                <div class="pk-row"><span class="ic">○</span>23PCS <small>群</small></div>
+              </div>
+              <div class="pk-right">
+                <h4 class="pk-h">存为便签 · 3 条消息</h4>
+                <div class="preview"><div class="t">聊天记录（3条）</div><div class="l">23PCS：2　23PCS：43　23PCS：324</div></div>
+                <div class="chips"><span class="chip sel">便签</span><span class="chip">提醒</span><span class="chip">任务</span></div>
+                <input class="field" placeholder="标题（留空自动生成）" />
+                <input class="field" placeholder="备注（可选）" />
+                <div class="pk-actions"><span class="btn">取消</span><span class="btn primary">保存并打开 →</span></div>
+              </div>
+            </div>
+            <div class="callout"><b>选中提醒</b> → 多出「提醒时间」；<b>选中任务</b> → 多出「负责人 / 截止」，并把这 3 条消息作为<b>来源引用</b>写进任务，可一键跳回原消息。</div>
+          </div>
+        </div>
+      </div>
+      <div class="flow">
+        <div class="step"><div class="k">STEP 1</div><div class="v">选目标 · 填标题<br/><small>便签 / 提醒 / 任务</small></div></div>
+        <div class="step"><div class="k">STEP 2</div><div class="v">写库 + 来源引用<br/><small>source_refs 指向这 3 条消息</small></div></div>
+        <div class="step"><div class="k">STEP 3</div><div class="v">打开对应窗口并定位<br/><small>openNotesWindow(id) / openTaskWindow(id)</small></div></div>
+        <div class="step"><div class="k">STEP 4</div><div class="v">光标落在新条目<br/><small>直接续写，无需再找</small></div></div>
+      </div>
+      <div class="callout" style="margin-top:14px">UX 收益：<b>从聊天 → 沉淀 → 继续编辑</b>形成闭环；提醒与任务都保留<b>来源可追溯</b>，点来源引用可回到聊天原消息。</div>
+    </div>
+  </div>
+
+  <!-- ④ 文案 -->
+  <div class="card">
+    <div class="card-head">
+      <span class="num">4</span><h3>启动页副标题文案</h3>
+      <span class="tag">文案</span>
+    </div>
+    <div class="card-body">
+      <p class="req">启动引导页品牌副标题改为更准确的表述，中文 / 繁体 / 英文同步。</p>
+      <div class="copy-row">
+        <div class="brand"><span class="logo">Q</span><div><strong>Qbird 青鸟</strong><small class="strike">局域网聊天和文件</small></div></div>
+        <span class="arrow">→</span>
+        <div class="brand"><span class="logo">Q</span><div><strong>Qbird 青鸟</strong><small style="color:#fff6ee;opacity:1">局域网聊天和协作工具</small></div></div>
+      </div>
+      <div class="callout" style="margin-top:14px">i18n：zh「局域网聊天和协作工具」/ tw「區域網路聊天與協作工具」/ en「LAN chat &amp; collaboration tools」。</div>
+    </div>
+  </div>
+
+  <div class="confirm">
+    <h3>请确认（对齐全流程清单）</h3>
+    <ul>
+      <li><b>①</b> 转发完成后，刚转发的那条气泡<b>立即出现在聊天列表并滚到最新</b>（不再因轮询刷新被吞而缺失）—— 是否是你要的效果？</li>
+      <li><b>②</b> 时间规则：今天 HH:mm / 昨天「昨天」/ 更早 M/D，未读角标移到右下 —— 是否符合微信习惯？</li>
+      <li><b>③</b> 「待办」全量改「提醒」、新增「转发到任务（关联来源）」、<b>保存后自动打开对应窗口续编</b> —— 是否符合你的使用逻辑？</li>
+      <li><b>④</b> 副标题文案是否确认为「局域网聊天和协作工具」？</li>
+      <li>是否需要把这几项<b>拆成多个 PR</b>（按一需求一分支原则），还是合并为一个 UI/UX PR？</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+  const btn = document.getElementById('themeBtn');
+  btn.addEventListener('click', () => {
+    const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+    document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
+    btn.textContent = dark ? '🌙 切换深色' : '☀️ 切换浅色';
+  });
+</script>
+</body>
+</html>
