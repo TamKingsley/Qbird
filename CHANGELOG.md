@@ -8,10 +8,38 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-15
+
+A chat-and-task polish release: task bodies accept mixed text and images, forwarded cards and follow-up actions are refreshed, and several chat, editor and file-transfer issues are fixed.
+
+后续优化版本，聚焦聊天与任务体验：任务正文支持图文混排，转发卡片与后续操作焕新，并修复若干聊天、编辑器与文件传输问题。
+
 ### Added / 新增
 
-- Experimental notes & todos (off by default): forward chat messages into local notes/todos with source references and image attachments, edit them in a standalone center with jump-back to the original chat, pin them as always-on-top desktop stickies, and set one-shot or repeating reminders that also catch up missed ones on startup. Notes use a separate `notes.db` with WAL, crash-safe image writes, daily snapshots and corrupt-file isolation, so the experiment can be removed without touching chat data.
-- 实验功能「便签/待办」（默认关闭）：把聊天消息连来源引用和图片转发成本地便签/待办，在独立便签中心编辑并可跳回原聊天记录；支持钉在桌面、贴图一次性/重复提醒，错过的提醒在下次启动补提示。便签使用独立 `notes.db`（WAL、图片原子写、每日快照、坏库隔离），可整体移除而不影响聊天数据。
+- Task bodies accept mixed text and images, just like notes.
+- 任务正文支持图文混排，与便签一致。
+- Forwarded cards gained refreshed bubbles, timestamps in the list, and links to notes, reminders and tasks.
+- 转发卡片更新了气泡样式、会话列表时间，并支持关联便签、提醒与任务。
+- Follow-up actions got a dedicated UX: archive and forward are separate, tasks open via deep links, a unified member picker, and files can be deleted.
+- 后续操作体验更新：归档与转发拆分、任务可深链打开、统一选人控件，并支持删除文件。
+
+### Changed / 变更
+
+- Sender avatars stay visible on every message.
+- 每条消息都保留显示发送者头像。
+- Task members, comments and replies now sync across peers; initiators and managers get avatar badges, with the initiator listed first. Task windows remember their size, embed into the main app, and adapt to low-resolution screens.
+- 任务成员、评论与回复现可跨端同步；发起人与管理人显示头像角标，发起人排在首位。任务窗口支持尺寸记忆、主程序内嵌模式与低分辨率适配。
+
+### Fixed / 修复
+
+- Rich-text bodies accept headings on the first line.
+- 富文本正文首行现在可以使用标题样式。
+- Narrow windows keep the composer and side drawer proportional.
+- 窄窗口下输入框与侧栏保持合理比例。
+- Chat scroll and file transfers: the newest message stays visible after sending, received files keep their original names, transfer progress appears immediately with continuous states on both sides, deferred retries are shortened, and new offers are revealed with a labelled invited state.
+- 聊天滚动与文件传输：发送后保持最新消息可见，接收文件保留原文件名，传输进度立即显示且双向状态连续，缩短延迟重试，并让新文件请求显现且标注邀请状态。
+- Task comments and replies refresh automatically; task and comment notifications are no longer transparent and show their body text.
+- 任务评论与回复自动刷新；任务与评论通知不再透明，并显示正文。
 
 ## [0.2.1] - 2026-12-14
 
@@ -87,11 +115,6 @@ A milestone release: a plugin system, voice messages, window shake, in-app updat
 - The chat records panel no longer forces the chat out of view when a file preview opens.
 - 修复打开文件预览时聊天记录面板把会话挤出视野的问题。
 
-### Internal / 内部
-
-- New static gates in `pnpm verify` for plugin manifests and sessions, voice bubbles, shake behaviour, recall notices, settings layout, release parsing and file-accept actions; all three CI workflows must be green before merge.
-- `pnpm verify` 新增插件清单与会话、语音气泡、震动、撤回提示、设置布局、Release 解析与文件接收动作的静态门禁；合并前三项 CI 必须全绿。
-
 ## [0.1.19] - 2026-12-06
 
 ### Added / 新增
@@ -124,11 +147,6 @@ A milestone release: a plugin system, voice messages, window shake, in-app updat
 - 修复开启「截图时隐藏主窗口」后画面里仍出现 Qbird 的问题。
 - The notice overlay's dismiss button always showed Chinese, because its label was never applied from the dictionary.
 - 修复通知浮层「忽略全部」按钮始终显示中文的问题（文案从未被赋值）。
-
-### Internal / 内部
-
-- New static gates in `pnpm verify`: `scripts/theme.test.mjs` checks token completeness and WCAG contrast for every palette, `scripts/i18n-keys.test.mjs` checks that every `t()` literal exists, that no English entry contains Chinese, and that placeholders match across languages.
-- `pnpm verify` 新增两项静态门禁：`scripts/theme.test.mjs` 校验四套配色的 token 完整性与 WCAG 对比度，`scripts/i18n-keys.test.mjs` 校验 `t()` 字面量均有定义、英文列无中文、占位符三语一致。
 
 ## [0.1.18] - 2026-12-06
 
