@@ -177,23 +177,46 @@ pub async fn v1_notes_open_window(app: tauri::AppHandle, item_id: Option<String>
         Some(id) => format!("notes.html?id={id}"),
         None => "notes.html".to_owned(),
     };
+    const SIZE_KEY: &str = "ui_win_notes";
+    const DEF_W: f64 = 1000.0;
+    const DEF_H: f64 = 680.0;
+    const MIN_W: f64 = 720.0;
+    const MIN_H: f64 = 480.0;
+    let (saved_w, saved_h) = crate::app_state::saved_window_size(&app, SIZE_KEY)
+        .unwrap_or((DEF_W, DEF_H));
+    // Remembered size, clamped so a low-resolution screen is never fully covered.
+    let (win_w, win_h) = crate::app_state::fit_window_to_work_area(
+        &app, saved_w, saved_h, MIN_W, MIN_H,
+    );
     let mut builder = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::App(url.into()))
         .title("便签")
-        .inner_size(1000.0, 680.0)
-        .min_inner_size(720.0, 480.0)
+        .inner_size(win_w, win_h)
+        .min_inner_size(MIN_W, MIN_H)
         .icon(icon)
         .map_err(|error| error.to_string())?;
     if let Some(main) = app.get_webview_window("main") {
         if let (Ok(position), Ok(size)) = (main.outer_position(), main.outer_size()) {
-            let x = (position.x as f64) + ((size.width as f64) - 1000.0) / 2.0;
-            let y = (position.y as f64) + ((size.height as f64) - 680.0) / 2.0;
+            let x = (position.x as f64) + ((size.width as f64) - win_w) / 2.0;
+            let y = (position.y as f64) + ((size.height as f64) - win_h) / 2.0;
             builder = builder.position(x.max(0.0), y.max(0.0));
         }
     }
-    builder.build().map_err(|error| {
+    let window = builder.build().map_err(|error| {
         crate::log_error!("创建便签窗口失败: {error}");
         error.to_string()
     })?;
+    let app_for_size = app.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::Resized(size) = event {
+            let scale = app_for_size.primary_monitor().ok().flatten()
+                .map(|m| m.scale_factor()).unwrap_or(1.0);
+            let lw = size.width as f64 / scale;
+            let lh = size.height as f64 / scale;
+            if lw >= MIN_W && lh >= MIN_H {
+                crate::app_state::save_window_size(&app_for_size, SIZE_KEY, lw, lh);
+            }
+        }
+    });
     Ok(())
 }
 

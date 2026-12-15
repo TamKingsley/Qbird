@@ -779,7 +779,7 @@ impl TaskStore {
     pub fn members(&self, task_id: &str) -> Result<Vec<TaskMember>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT task_id, fingerprint, role FROM task_members WHERE task_id=?1 ORDER BY role, fingerprint")
+            .prepare("SELECT task_id, fingerprint, role FROM task_members WHERE task_id=?1 ORDER BY CASE role WHEN 'initiator' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END, fingerprint")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![task_id], |row| {
@@ -1831,10 +1831,26 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
             "link" => self.upsert_remote_link(&data),
             "member_add" => {
                 // Materialise the carried task snapshot first (idempotent), so a
-                // peer added later still has the task entity and full roster.
+                // peer added later still has the task entity.
                 if let Some(snapshot) = payload.get("_task").filter(|v| !v.is_null()) {
                     self.upsert_remote_task(snapshot)?;
                 }
+                // Replicate the FULL roster carried by the event. A peer that
+                // joins via a later `member_add` has no prior create event, so
+                // this snapshot is the only way for them to learn about the
+                // initiator and every other member. Without it their roster
+                // would contain only themselves and they would reject every
+                // subsequent event from peers they cannot see. Roles stay
+                // max-wins via set_member_raw, so replay is harmless.
+                let members = payload.get("_members").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                for m in members {
+                    let fp = m.get("fingerprint").and_then(|v| v.as_str()).unwrap_or("");
+                    let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("executor");
+                    if fp.is_empty() { continue; }
+                    self.set_member_raw(&event.task_id, fp, TaskRole::parse(role).unwrap_or(TaskRole::Executor))?;
+                }
+                // Keep the single-member fallback for older senders whose
+                // events carry no `_members` snapshot at all.
                 let fp = data.as_str().unwrap_or("");
                 let role = payload.get("_role").and_then(|v| v.as_str()).unwrap_or("executor");
                 if fp.is_empty() { return Ok(()); }
@@ -2027,6 +2043,25 @@ mod tests {
             "manager"
         );
         assert_eq!(store.members(&task.id).unwrap().len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn members_are_ordered_initiator_manager_executor() {
+        let dir = temp_dir("member-order");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store
+            .create(&NewTask {
+                title: "排序".into(),
+                owner_fingerprint: "fp-init".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.add_member(&task.id, "fp-exec", TaskRole::Executor).unwrap();
+        store.add_member(&task.id, "fp-mgr", TaskRole::Manager).unwrap();
+        let members = store.members(&task.id).unwrap();
+        let roles: Vec<&str> = members.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, vec!["initiator", "manager", "executor"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2544,5 +2579,54 @@ mod tests {
         let task = store.get(&store.list().unwrap()[0].id).unwrap().unwrap();
         assert_eq!(task.approver, "fp-b");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn member_add_snapshot_rebuilds_full_roster_on_joining_peer() {
+        // Regression: a peer added to an existing task only ever receives the
+        // `member_add` event (they never saw the original `create`). The event
+        // must carry the entire roster, otherwise the joining peer's local
+        // member table contains only themselves — hiding the initiator and
+        // causing every later event from peers to be rejected.
+        let dir = temp_dir("member-add-roster");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store.create(&NewTask {
+            title: "协作任务".into(), owner_fingerprint: "fp-init".into(), ..Default::default()
+        }).unwrap();
+        store.add_member(&task.id, "fp-mgr", TaskRole::Manager).unwrap();
+        store.add_member(&task.id, "fp-exec", TaskRole::Executor).unwrap();
+
+        // Simulate the event produced by v1_tasks_add_member: full roster in
+        // `_members`, applied on a fresh replica that has no task yet.
+        let roster: Vec<serde_json::Value> = store.members(&task.id).unwrap().iter()
+            .map(|m| serde_json::json!({ "fingerprint": m.fingerprint, "role": m.role }))
+            .collect();
+        let snapshot = store.get(&task.id).unwrap().unwrap();
+        let evt = TaskEvent {
+            id: "ma-evt".into(), task_id: task.id.clone(), lamport: 5,
+            actor_fingerprint: "fp-init".into(), op: "member_add".into(),
+            payload: serde_json::json!({
+                "_kind": "member_add", "_data": "fp-exec", "_role": "executor",
+                "_task": snapshot, "_members": roster,
+            }).to_string(),
+            reason: String::new(), before: String::new(), after: String::new(),
+            signature: "owner-signed".into(), created_at: 1,
+        };
+
+        // Fresh peer with no task entity at all.
+        let fresh_dir = temp_dir("member-add-roster-fresh");
+        let mut fresh = TaskStore::open(&fresh_dir).unwrap();
+        fresh.apply_remote_event_full(&evt).unwrap();
+        let members = fresh.members(&task.id).unwrap();
+        assert_eq!(members.len(), 3, "joining peer must learn the FULL roster");
+        assert!(members.iter().any(|m| m.fingerprint == "fp-init" && m.role == "initiator"));
+        assert!(members.iter().any(|m| m.fingerprint == "fp-mgr" && m.role == "manager"));
+        assert!(members.iter().any(|m| m.fingerprint == "fp-exec" && m.role == "executor"));
+        // The initiator is now visible locally, so their later comment event
+        // passes the recipient membership check (the root cause of comment
+        // and reply events being dropped).
+        assert_eq!(fresh.role_of(&task.id, "fp-init").unwrap().as_deref(), Some("initiator"));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&fresh_dir);
     }
 }

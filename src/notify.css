@@ -1,3 +1,9 @@
+/* The notice WebView loads notify.css directly (it never imports style.css),
+   so the shared design tokens must be pulled in here. Without this the panel's
+   var(--surface)/var(--line)/var(--text) resolve to nothing and the popup
+   renders fully transparent. */
+@import "./theme.css";
+
 html,
 body {
   margin: 0;

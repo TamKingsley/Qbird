@@ -41,7 +41,7 @@ import { installNativeMenuGuard } from './native_menu_guard';
 void initTheme();
 installNativeMenuGuard();
 
-type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile";
+type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes";
 const root = document.querySelector<HTMLDivElement>("#app");
 if (!root) throw new Error("Application root is missing");
 const app = root;
@@ -127,6 +127,9 @@ type ComposerSettings = { send_shortcut: string; rows: number };
 type ExperimentSettings = { group_file_quote: boolean; notes: boolean; tasks: boolean };
 let experiments: ExperimentSettings = { group_file_quote: false, notes: true, tasks: false };
 let experimentNotice = "";
+/// Where task/notes live: "inline" shows them as a page inside the main window,
+/// "window" opens the existing standalone webview. Loaded from ui_panel_mode.
+let panelMode: "inline" | "window" = "window";
 let composer: ComposerSettings = { send_shortcut: "enter", rows: 3 };
 let composerNotice = "";
 type GroupSearchHit = {
@@ -1045,7 +1048,7 @@ function selfChatView(): string {
   </section>`;
 }
 
-type PlaceholderPage = "messages" | "contacts" | "discover" | "settings" | "about" | "profile";
+type PlaceholderPage = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes";
 const pages: Record<
   PlaceholderPage,
   { title: () => string; eyebrow: string; heading: () => string; copy: () => string }
@@ -1085,6 +1088,18 @@ const pages: Record<
     eyebrow: "PROFILE",
     heading: () => t("page.profile.heading"),
     copy: () => t("page.profile.copy"),
+  },
+  tasks: {
+    title: () => t("nav.tasks"),
+    eyebrow: "TASKS",
+    heading: () => t("nav.tasks"),
+    copy: () => t("nav.tasks"),
+  },
+  notes: {
+    title: () => t("nav.notes"),
+    eyebrow: "NOTES",
+    heading: () => t("nav.notes"),
+    copy: () => t("nav.notes"),
   },
 };
 
@@ -2433,6 +2448,12 @@ function experimentalSettingsHtml(): string {
       <p><label><input id="experiment-notes" type="checkbox" ${experiments.notes ? "checked" : ""}> ${t("exp.notesRail")}</label></p>
       <p><label><input id="experiment-tasks" type="checkbox" ${experiments.tasks ? "checked" : ""}> ${t("exp.tasksRail")}</label></p>
       <p>${t("exp.tasksDesc")}</p>
+      <p><label for="experiment-panel-mode">${t("exp.panelMode")}</label></p>
+      <p><select id="experiment-panel-mode">
+        <option value="inline" ${panelMode === "inline" ? "selected" : ""}>${t("exp.panelMode.inline")}</option>
+        <option value="window" ${panelMode === "window" ? "selected" : ""}>${t("exp.panelMode.window")}</option>
+      </select></p>
+      <p>${t("exp.panelModeDesc")}</p>
       <div class="probe-row exp-center-buttons">
         <button class="outline" data-action="open-notes-exp">${t("exp.notesOpen")}</button>
         <button class="outline" data-action="open-tasks-exp">${t("exp.tasksOpen")}</button>
@@ -2871,6 +2892,8 @@ async function refreshExperiments(): Promise<void> {
   try {
     experiments = await invoke<ExperimentSettings>("v1_experiment_settings");
     setNotesExperimentEnabled(experiments.notes);
+    const mode = await invoke<string | null>("v1_ui_pref", { key: "ui_panel_mode" });
+    panelMode = mode === "inline" ? "inline" : "window";
   } catch {
     experimentNotice = t("status.expReadErr");
   }
@@ -2884,6 +2907,7 @@ async function saveExperiments(): Promise<void> {
     app.querySelector<HTMLInputElement>("#experiment-notes")?.checked ?? experiments.notes;
   const tasksEnabled =
     app.querySelector<HTMLInputElement>("#experiment-tasks")?.checked ?? experiments.tasks;
+  const modeSel = app.querySelector<HTMLSelectElement>("#experiment-panel-mode")?.value;
   try {
     experiments = await invoke<ExperimentSettings>("v1_set_experiment_settings", {
       groupFileQuote: enabled,
@@ -2891,7 +2915,9 @@ async function saveExperiments(): Promise<void> {
       tasks: tasksEnabled,
     });
     setNotesExperimentEnabled(experiments.notes);
-    experimentNotice = enabled ? t("status.quoteOn") : t("status.quoteOff");
+    panelMode = modeSel === "inline" ? "inline" : "window";
+    await invoke("v1_set_ui_pref", { key: "ui_panel_mode", value: panelMode });
+    experimentNotice = t("status.expSaved");
   } catch (error) {
     experimentNotice = displayError(error);
   }
@@ -5426,8 +5452,8 @@ function render(): void {
           <button data-page="messages" class="${page === "messages" ? "active" : ""}" aria-label="${t("nav.messages")}" title="${t("nav.messages")}">${icon("messages")}</button>
           <button data-page="contacts" class="${page === "contacts" ? "active" : ""}" aria-label="${t("nav.contacts")}" title="${t("nav.contacts")}">${icon("contacts")}</button>
           <button data-page="discover" class="${page === "discover" ? "active" : ""}" aria-label="${t("nav.discover")}" title="${t("nav.discover")}">${icon("discover")}</button>
-          ${experiments.notes ? `<button data-action="open-notes" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>` : ""}
-          ${experiments.tasks ? `<button data-action="open-tasks" aria-label="${t("nav.tasks")}" title="${t("nav.tasks")}">${icon("todo")}</button>` : ""}
+          ${experiments.notes ? `<button data-action="open-notes" class="${page === "notes" ? "active" : ""}" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>` : ""}
+          ${experiments.tasks ? `<button data-action="open-tasks" class="${page === "tasks" ? "active" : ""}" aria-label="${t("nav.tasks")}" title="${t("nav.tasks")}">${icon("todo")}</button>` : ""}
         </nav>
         <span class="rail-brand">Qbird</span>
         <button class="rail-bottom" data-action="lock-now" aria-label="${t("nav.lock")}" title="${t("nav.lock")}">${icon("lock")}</button>
@@ -5441,7 +5467,9 @@ function render(): void {
         <div class="side-foot"><span class="dot"></span>${t("side.localDesktop")}</div>
       </aside>
       <main class="workspace${page === "settings" || page === "about" ? " workspace-doc" : ""}">
-        ${page === "messages" && groupChat.groupId ? groupChat.view() : page === "messages" && direct.peer ? direct.view() : page === "messages" && selfOpen ? selfChatView() : page === "discover" ? discoveryView() : page === "settings" ? settingsView() : page === "profile" ? profileView() : page === "contacts" ? contactsPageView() : page === "about" ? aboutView() : `<section class="empty"><div class="empty-mark">${icon("spark")}</div><h2>${current.heading()}</h2><p>${current.copy()}</p></section>`}
+        ${page === "tasks" ? `<iframe class="inline-panel-frame" id="inlineTasksFrame" src="tasks.html" title="${escapeText(t("nav.tasks"))}"></iframe>`
+          : page === "notes" ? `<iframe class="inline-panel-frame" id="inlineNotesFrame" src="notes.html" title="${escapeText(t("nav.notes"))}"></iframe>`
+          : page === "messages" && groupChat.groupId ? groupChat.view() : page === "messages" && direct.peer ? direct.view() : page === "messages" && selfOpen ? selfChatView() : page === "discover" ? discoveryView() : page === "settings" ? settingsView() : page === "profile" ? profileView() : page === "contacts" ? contactsPageView() : page === "about" ? aboutView() : `<section class="empty"><div class="empty-mark">${icon("spark")}</div><h2>${current.heading()}</h2><p>${current.copy()}</p></section>`}
       </main>
     </div>`);
   if (page === "contacts") watchContactsScroll();
@@ -5470,6 +5498,13 @@ function render(): void {
   applyEmojiUI();
   paintNavBadge();
   paintPresenceHeader();
+}
+
+/// Inline tasks/notes pages are plain iframes loading the same HTML used by
+/// the standalone windows, so all their Tauri commands keep working. Nothing
+/// extra to mount — kept as a hook for future inline-specific wiring.
+function mountInlinePanel(): void {
+  // no-op by design
 }
 
 function paintDiscovery(): void {
@@ -6601,14 +6636,25 @@ app.addEventListener("click", (event) => {
   }
   if (action?.dataset.action === 'open-notes') {
     menuOpen = false;
-    render();
-    void openNotesWindow().catch((error) => workspace.notify(displayError(error)));
+    if (panelMode === 'inline') {
+      page = 'notes';
+      render();
+    } else {
+      render();
+      void openNotesWindow().catch((error) => workspace.notify(displayError(error)));
+    }
     return;
   }
   if (action?.dataset.action === 'open-tasks') {
     menuOpen = false;
-    render();
-    void openTaskWindow().catch((error) => workspace.notify(displayError(error)));
+    if (panelMode === 'inline') {
+      page = 'tasks';
+      render();
+      mountInlinePanel();
+    } else {
+      render();
+      void openTaskWindow().catch((error) => workspace.notify(displayError(error)));
+    }
     return;
   }
   if (action?.dataset.action === 'save-file-accept') { void saveFileAccept(); return; }
@@ -6994,6 +7040,20 @@ if (isTauri()) {
   }).catch(() => undefined);
   void listen<{ id: string }>("qbird://open-tasks", (event) => {
     void openTaskWindow(event.payload.id).catch((error) => workspace.notify(displayError(error)));
+  }).catch(() => undefined);
+  // Inline task panel: Tauri events only reach the window's top-level document,
+  // so an <iframe>-hosted task center never sees them. Forward the task events
+  // we care about into the inline frame via postMessage (the standalone window
+  // keeps using its own Tauri listeners and ignores these messages).
+  const forwardToTaskFrame = (message: Record<string, unknown>): void => {
+    const frame = app.querySelector<HTMLIFrameElement>("#inlineTasksFrame");
+    void frame?.contentWindow?.postMessage(message, "*");
+  };
+  void listen("qbird://tasks-changed", () => {
+    forwardToTaskFrame({ type: "qbird:tasks-changed" });
+  }).catch(() => undefined);
+  void listen<{ id: string }>("qbird://tasks-select", (event) => {
+    forwardToTaskFrame({ type: "qbird:tasks-select", id: event.payload.id });
   }).catch(() => undefined);
   // Window shakes: the backend already applied the receive switch and cooldown.
   // Here we only present the capsule and, for incoming shakes, raise the window
