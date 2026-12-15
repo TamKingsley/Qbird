@@ -1029,6 +1029,12 @@ function renderDetail(task: Task): string {
   // Flow: todo → in_progress → review (submit) → done (approved) | terminated.
   // Executors can submit for review; only managers approve / reject.
   const actions: string[] = [];
+  // Edit lives with the other header actions, not squeezed into the title row.
+  if (!locked && role !== "executor") {
+    actions.push(
+      `<button class="task-btn ghost" data-act="task-edit">✎ ${esc(t("task.action.edit"))}</button>`,
+    );
+  }
   // Any member (including executors) can start a task — the person actually
   // doing the work should drive it to in_progress, not just managers.
   if (!locked && task.group === "todo" && isMember) {
@@ -1087,7 +1093,6 @@ function renderDetail(task: Task): string {
         </div>
         <div class="task-detail-title-row">
           <h2 class="task-detail-title">${esc(task.title)}</h2>
-          ${!locked && role !== "executor" ? `<button class="task-btn tiny ghost" data-act="task-edit">${esc(t("task.action.edit"))}</button>` : ""}
         </div>
         <div class="task-detail-body md-body">${taskBodyHtml(task.body)}</div>
       </div>
@@ -2113,7 +2118,7 @@ async function openMemberPicker(): Promise<void> {
         )
         .join("")
     : `<div class="task-muted">${esc(t("task.member.none"))}</div>`;
-  overlay.innerHTML = `<div class="task-dialog">
+  overlay.innerHTML = `<div class="task-dialog task-dialog-wide">
     <h3>${esc(t("task.member.pick"))}</h3>
     <p class="task-pick-hint">${esc(t("task.member.pickHint"))}</p>
     <div class="task-pick-list">${rows}</div>
@@ -2941,7 +2946,17 @@ export async function runTaskCenter(): Promise<void> {
     }
   });
   await loadIdentity();
+  // Deep link: tasks.html?id=<id> on first open should land straight on the
+  // task detail editor, not the task list (mirrors runNotesWindow's ?id=).
+  const initialId = new URLSearchParams(window.location.search).get("id");
+  if (initialId) selectedId = initialId;
   await refresh();
+  // Ensure members are loaded before the first paint so role-based actions
+  // (edit/approve/manage) are correct when we jump straight to a detail.
+  if (selectedId && isTauri()) {
+    await ensureMembers(selectedId);
+    render();
+  }
   if (!isTauri()) return;
   await listen<{ id: string }>("qbird://tasks-select", (event) => {
     selectedId = event.payload.id;

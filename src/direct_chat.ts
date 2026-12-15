@@ -1301,6 +1301,15 @@ export class DirectChat {
     }
   }
 
+  /// File bubbles offer a clearly-labelled local-record delete with confirmation,
+  /// distinct from recall (which also cancels an unsent transfer).
+  private async confirmDeleteFile(messageId: string): Promise<void> {
+    if (!(await showConfirm(t("确定删除这条文件的本机聊天记录吗？对方不受影响，已下载的文件也不会被删除。")))) {
+      return;
+    }
+    await this.deleteLocal(messageId);
+  }
+
   private canRecall(message: DirectMessage): boolean {
     if (message.sender === this.peer || message.recalled_at) return false;
     // An unfinished file never reached the peer, so the 2-minute window does not apply.
@@ -1370,6 +1379,13 @@ export class DirectChat {
         });
       }
       items.push({ label: t("文件尚未接收完成"), run: () => {} });
+      items.push({
+        label: t("删除（仅本机记录）"),
+        danger: true,
+        run: () => {
+          void this.confirmDeleteFile(message.id);
+        },
+      });
       showContextMenu(event, items);
       return;
     }
@@ -1412,6 +1428,13 @@ export class DirectChat {
         label: t("复制文件名"),
         run: () => {
           void navigator.clipboard?.writeText(name).catch(() => {});
+        },
+      },
+      {
+        label: t("删除（仅本机记录）"),
+        danger: true,
+        run: () => {
+          void this.confirmDeleteFile(message.id);
         },
       },
       ...(this.canRecall(message)
