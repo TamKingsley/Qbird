@@ -602,16 +602,18 @@ pub async fn v1_create_backup(state: tauri::State<'_, AppState>, password: Strin
     -> Result<crate::backup::BackupInfo, String> {
     if path.chars().count() > 4096 { return Err("备份路径无效".into()); }
     let store = Arc::clone(&state.store);
+    let fingerprint = state.identity.fingerprint();
     tauri::async_runtime::spawn_blocking(move || {
         let store = store.lock().map_err(|_| "本地存储不可用".to_owned())?;
-        crate::backup::create(&password, &store, std::path::Path::new(&path), include_chat)
+        crate::backup::create(&password, &fingerprint, &store, std::path::Path::new(&path), include_chat)
     }).await.map_err(|_| "备份任务异常".to_owned())?
 }
 
 #[tauri::command]
-pub async fn v1_inspect_backup(password: String, path: String) -> Result<crate::backup::BackupInfo, String> {
+pub async fn v1_inspect_backup(state: tauri::State<'_, AppState>, password: String, path: String) -> Result<crate::backup::BackupInfo, String> {
+    let fingerprint = state.identity.fingerprint();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::backup::inspect(&password, std::path::Path::new(&path))
+        crate::backup::inspect(&password, &fingerprint, std::path::Path::new(&path))
     }).await.map_err(|_| "读取备份任务异常".to_owned())?
 }
 
@@ -619,9 +621,76 @@ pub async fn v1_inspect_backup(password: String, path: String) -> Result<crate::
 pub async fn v1_restore_backup(state: tauri::State<'_, AppState>, password: String, path: String, overwrite: bool)
     -> Result<crate::storage::RestoreReport, String> {
     let store = Arc::clone(&state.store);
+    let fingerprint = state.identity.fingerprint();
     tauri::async_runtime::spawn_blocking(move || {
         let mut store = store.lock().map_err(|_| "本地存储不可用".to_owned())?;
-        crate::backup::restore(&password, std::path::Path::new(&path), &mut store, overwrite)
+        crate::backup::restore(&password, &fingerprint, std::path::Path::new(&path), &mut store, overwrite)
+    }).await.map_err(|_| "恢复任务异常".to_owned())?
+}
+
+// ---- user archive: identity + data migration -------------------------------
+
+#[tauri::command]
+pub async fn v1_export_user_archive(
+    state: tauri::State<'_, AppState>, password: String, path: String, include_chat: bool,
+) -> Result<crate::user_archive::UserArchiveManifest, String> {
+    if path.chars().count() > 4096 { return Err("归档路径无效".into()); }
+    let store = Arc::clone(&state.store);
+    let identity = Arc::clone(&state.identity);
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+        crate::user_archive::export(&password, &store, &identity, std::path::Path::new(&path), include_chat)
+    }).await.map_err(|_| "导出用户归档任务异常".to_owned())?
+}
+
+#[tauri::command]
+pub async fn v1_inspect_user_archive(
+    password: String, path: String,
+) -> Result<crate::user_archive::UserArchiveManifest, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::user_archive::inspect(&password, std::path::Path::new(&path))
+    }).await.map_err(|_| "读取用户归档任务异常".to_owned())?
+}
+
+#[tauri::command]
+pub async fn v1_import_user_archive(
+    state: tauri::State<'_, AppState>, app: tauri::AppHandle, password: String, path: String,
+) -> Result<(), String> {
+    let store = Arc::clone(&state.store);
+    let now = unix_now()?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut store = store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+        crate::user_archive::import(&password, std::path::Path::new(&path), &mut store, now).map(|_| ())
+    }).await.map_err(|_| "导入用户归档任务异常".to_owned())?;
+    if result.is_ok() {
+        // `AppState.identity` still holds the old key in memory; a restart reloads
+        // the restored `identity.bin` before any message is sent under a stale id.
+        crate::log_info!("用户归档导入成功，重启以启用还原的身份");
+        app.restart();
+    }
+    result
+}
+
+// ---- standalone data archives: notes/reminders and tasks ------------------
+
+#[tauri::command]
+pub async fn v1_data_archive_export(
+    password: String, path: String, kind: String, exporter: String, payload: String,
+) -> Result<(), String> {
+    if path.chars().count() > 4096 { return Err("备份路径无效".into()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::data_archive::export(&password, std::path::Path::new(&path), &kind, &exporter, &payload)
+    }).await.map_err(|_| "备份任务异常".to_owned())?
+}
+
+#[tauri::command]
+pub async fn v1_data_archive_import(
+    state: tauri::State<'_, AppState>, password: String, path: String, kind: String,
+) -> Result<crate::data_archive::DataArchiveInfo, String> {
+    if path.chars().count() > 4096 { return Err("备份路径无效".into()); }
+    let fingerprint = state.identity.fingerprint();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::data_archive::import(&password, std::path::Path::new(&path), &kind, &fingerprint)
     }).await.map_err(|_| "恢复任务异常".to_owned())?
 }
 
@@ -1197,6 +1266,11 @@ impl AppState {
         }
         let identity = Arc::new(Identity::load_or_create(&identity_path)?);
         let store = Store::open(&database_path)?;
+        // Pin the identity fingerprint so archives can verify ownership by the
+        // recorded value instead of guessing from group membership.
+        if let Err(error) = store.record_self_fingerprint_once(&identity.fingerprint()) {
+            crate::log_warn!("记录本地身份指纹失败: {error}");
+        }
         // Bug fix: create the default receive folders eagerly so the settings page
         // no longer reports "directory missing" on a fresh install.
         for kind in [crate::storage::RecvKind::Direct, crate::storage::RecvKind::Group] {
@@ -1215,6 +1289,90 @@ pub fn identity_fingerprint(state: tauri::State<'_, AppState>) -> String {
     state.identity.fingerprint()
 }
 
+/// Identity state used by the task center to detect a device change whose data
+/// was restored but whose private key was not (e.g. copying the portable folder
+/// to a new machine, where DPAPI-bound `identity.bin` no longer decrypts).
+///
+/// `self_fingerprint` is pinned once at first launch (`INSERT OR IGNORE`), so a
+/// mismatch means the data belongs to a *different* identity than the one now
+/// loaded. Task events addressed to the recorded fingerprint can never reach
+/// this device, so the UI should nudge the user to import the .quser archive.
+#[derive(serde::Serialize)]
+pub struct TaskIdentityStatus {
+    pub current_fingerprint: String,
+    pub recorded_fingerprint: Option<String>,
+    /// True only when a recorded identity exists and differs from the current
+    /// one. A fresh install (no recorded value) is never flagged.
+    pub mismatch: bool,
+}
+
+/// Pure ownership check: only a *recorded* identity that differs is a mismatch.
+/// A fresh install records the current key on first launch, so `None` is safe.
+fn identity_mismatch(current: &str, recorded: Option<&str>) -> bool {
+    recorded.is_some_and(|value| value != current)
+}
+
+#[tauri::command]
+pub fn v1_task_identity_status(state: tauri::State<'_, AppState>) -> TaskIdentityStatus {
+    let current = state.identity.fingerprint();
+    let recorded = state.store.lock().ok()
+        .and_then(|store| store.recorded_self_fingerprint().ok().flatten());
+    let mismatch = identity_mismatch(&current, recorded.as_deref());
+    TaskIdentityStatus { current_fingerprint: current, recorded_fingerprint: recorded, mismatch }
+}
+
+/// Re-broadcast a task as a bootstrap `member_add` event targeted at one member.
+///
+/// `member_add` carrying a full task snapshot is exempt from the receiver's
+/// membership re-check, so this revives a task on a peer that lost its local
+/// copy (reinstall) or never received the original `create`. It reuses the
+/// durable outbox + 10s flusher, so an offline recipient is covered too.
+#[tauri::command]
+pub fn v1_task_resend_to(
+    state: tauri::State<'_, AppState>,
+    task_id: String,
+    fingerprint: String,
+) -> Result<(), String> {
+    let Some(handle) = crate::task_sync_net::store_handle() else {
+        return Err("任务同步不可用".to_owned());
+    };
+    let mut guard = handle.lock().map_err(|_| "任务存储不可用".to_owned())?;
+    let snapshot = guard.get(&task_id).ok().flatten()
+        .ok_or_else(|| "任务不存在".to_owned())?;
+    if !guard.members(&task_id).unwrap_or_default()
+        .iter().any(|m| m.fingerprint == fingerprint)
+    {
+        return Err("该成员不在任务中".to_owned());
+    }
+    let members_payload: Vec<serde_json::Value> = guard.members(&task_id).unwrap_or_default()
+        .iter()
+        .map(|m| serde_json::json!({ "fingerprint": m.fingerprint, "role": m.role }))
+        .collect();
+    let payload = serde_json::json!({
+        "_kind": "member_add",
+        "_data": fingerprint,
+        "_role": snapshot.owner_fingerprint.clone(),
+        "_task": snapshot,
+        "_members": members_payload,
+        "_resend": true,
+    }).to_string();
+    let event = guard.append_event(&crate::task_store::NewEvent {
+        task_id: task_id.clone(),
+        actor_fingerprint: state.identity.fingerprint(),
+        op: "member_add".into(),
+        payload,
+        reason: Some("重新发送任务快照".to_owned()),
+        before: None,
+        after: None,
+        signature: Some("owner-signed".to_owned()),
+    }).map_err(|_| "无法生成重发事件".to_owned())?;
+    crate::task_sync_net::broadcast_event(&event, &guard);
+    drop(guard);
+    crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
+    Ok(())
+}
+
 #[tauri::command]
 pub fn v1_profile(state: tauri::State<'_, AppState>) -> Result<crate::storage::Profile, String> {
     state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
@@ -1222,7 +1380,7 @@ pub fn v1_profile(state: tauri::State<'_, AppState>) -> Result<crate::storage::P
 }
 
 /// Stable short identifier derived from the identity fingerprint. Display only.
-fn qbird_id(fingerprint: &str) -> String {
+pub(crate) fn qbird_id(fingerprint: &str) -> String {
     let upper = fingerprint.to_ascii_uppercase();
     if upper.len() < 8 { return "QB-0000-0000".to_owned(); }
     format!("QB-{}-{}", &upper[0..4], &upper[4..8])
@@ -2835,7 +2993,7 @@ pub async fn v1_import_chat_archive(state: tauri::State<'_, AppState>, password:
 }
 
 const TEAM_NAME_KEY: &str = "team_name";
-const TEAM_LOGO_FILE: &str = "team-logo.png";
+pub(crate) const TEAM_LOGO_FILE: &str = "team-logo.png";
 
 #[derive(serde::Serialize)]
 pub struct TeamProfile {
@@ -4373,5 +4531,16 @@ mod tests {
         let (mime, bytes) = served_bytes(Some(&pending), 7).unwrap();
         assert_eq!(mime, "image/png");
         assert_eq!(bytes, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn identity_mismatch_only_when_recorded_differs() {
+        // Fresh install: nothing recorded yet -> must never flag a mismatch.
+        assert!(!identity_mismatch("current-fp", None));
+        // Restored data whose recorded key matches the loaded key -> healthy.
+        assert!(!identity_mismatch("same-fp", Some("same-fp")));
+        // Portable folder copied to a new machine: DPAPI-bound key changed while
+        // the recorded fingerprint stayed -> this is the device-change signal.
+        assert!(identity_mismatch("new-fp", Some("old-fp")));
     }
 }

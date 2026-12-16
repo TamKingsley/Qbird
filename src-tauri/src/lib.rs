@@ -15,6 +15,8 @@ mod titlebar;
 mod tray_lang;
 pub mod plugins;
 pub mod backup;
+pub mod user_archive;
+pub mod data_archive;
 mod auto_address;
 pub mod certificate;
 pub mod capture;
@@ -368,6 +370,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_state::identity_fingerprint,
+            app_state::v1_task_identity_status,
+            app_state::v1_task_resend_to,
             app_state::v1_identity_id,
             app_state::v1_profile,
             app_state::v1_set_profile,
@@ -548,6 +552,11 @@ pub fn run() {
             app_state::v1_create_backup,
             app_state::v1_inspect_backup,
             app_state::v1_restore_backup,
+            app_state::v1_export_user_archive,
+            app_state::v1_inspect_user_archive,
+            app_state::v1_import_user_archive,
+            app_state::v1_data_archive_export,
+            app_state::v1_data_archive_import,
             app_state::v1_set_storage_quota,
             app_state::v1_deliver_direct,
             app_state::v1_send_shake,

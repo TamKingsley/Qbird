@@ -1900,6 +1900,22 @@ body.ws-dragging {
   margin: 0 0 6px;
   font-size: var(--fs-h3);
 }
+.backup-center-intro {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-2, rgba(127, 127, 127, 0.08));
+  border-left: 3px solid var(--accent, #c07a4a);
+  margin-bottom: 8px;
+}
+.backup-center-intro p { margin: 2px 0; }
+.backup-section-title {
+  margin: 18px 0 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  font-size: var(--fs-h3);
+  font-weight: 600;
+  color: var(--text-2);
+}
 .settings-card p {
   font-size: var(--fs-meta);
   color: var(--text-3);
@@ -4043,6 +4059,9 @@ body.ws-dragging {
 .ua-dialog>p{margin:0 0 10px}
 .ua-dialog label{display:block;margin-top:12px;font-size:var(--fs-meta);color:var(--text-2)}
 .ua-dialog input{width:100%}
+.ua-verify-row{display:flex;align-items:stretch;gap:8px;margin-top:6px}
+.ua-verify-row input{flex:1;min-width:0;width:auto}
+.ua-verify-row .outline{flex:0 0 auto;margin:0;white-space:nowrap}
 .ua-path{margin:6px 0 0;font-size:11px;color:var(--text-3);word-break:break-all}
 .ua-preview{display:grid;gap:6px;margin:14px 0 0;padding:12px 14px;border:1px dashed var(--line);border-radius:var(--r-md);background:var(--surface-warm);font-size:var(--fs-meta)}
 .ua-preview div{display:flex;justify-content:space-between;gap:12px}
