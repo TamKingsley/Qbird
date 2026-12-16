@@ -20,6 +20,8 @@ pub fn op_label(op: &str) -> &'static str {
         "terminate" => "终止任务",
         "restart" => "重启任务",
         "comment_add" => "发表评论",
+        "comment_edit" => "编辑评论",
+        "comment_delete" => "删除评论",
         "subtask_add" => "添加子任务",
         "subtask_edit" => "编辑子任务",
         "subtask_done" => "完成子任务",
@@ -29,6 +31,7 @@ pub fn op_label(op: &str) -> &'static str {
         "member_remove" => "移除成员",
         "set_approver" => "设置审批人",
         "transfer" => "转移归属",
+        "restore" => "恢复任务",
         _ => "操作",
     }
 }
@@ -40,6 +43,7 @@ const PERMISSION_OPS: &[&str] = &[
     "transfer",
     "set_manager",
     "delete",
+    "restore",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +52,7 @@ pub enum RejectReason {
     Stale,
     MissingSignature,
     NotInitiator,
+    NotAuthor,
     UnknownTask,
 }
 
@@ -108,6 +113,23 @@ where
             &event.signature,
         ) {
             return Ok(ApplyResult::Rejected(RejectReason::NotInitiator));
+        }
+    }
+    // Comment deletion is allowed for the comment's author (or the task
+    // initiator moderating), not for any arbitrary member. Check the carried
+    // author fingerprint so a forged event cannot tombstone someone else's
+    // comment on a replica that has not seen the original `comment_add`.
+    if event.op == "comment_delete" {
+        let author = payload
+            .get("_data")
+            .and_then(|data| data.get("authorFingerprint"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let is_author = !author.is_empty() && author == event.actor_fingerprint;
+        let is_initiator = store.role_of(&event.task_id, &event.actor_fingerprint)?
+            == Some(TaskRole::Initiator.as_str().to_owned());
+        if !is_author && !is_initiator {
+            return Ok(ApplyResult::Rejected(RejectReason::NotAuthor));
         }
     }
     Ok(ApplyResult::Applied)
@@ -172,6 +194,47 @@ mod tests {
         SyncValidator {
             verify_signature: |_actor: &str, _sig: &str| false,
         }
+    }
+
+    #[test]
+    fn comment_delete_requires_author_or_initiator() {
+        let dir = temp_dir("comment-del-sync");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store.create(&NewTask {
+            title: "评论同步".into(),
+            owner_fingerprint: "fp-init".into(),
+            ..Default::default()
+        }).unwrap();
+        let comment = store.add_comment(&crate::task_store::NewComment {
+            task_id: task.id.clone(),
+            author_fingerprint: "fp-author".into(),
+            body: "原文".into(),
+            ..Default::default()
+        }).unwrap();
+        store.add_member(&task.id, "fp-author", TaskRole::Executor).unwrap();
+        store.add_member(&task.id, "fp-other", TaskRole::Executor).unwrap();
+        let payload = format!(
+            r#"{{"_kind":"comment_delete","_data":{{"id":"{}","taskId":"{}","authorFingerprint":"fp-author"}}}}"#,
+            comment.id, task.id
+        );
+        let base = TaskEvent {
+            id: "evt-cd".into(),
+            task_id: task.id.clone(),
+            lamport: 10,
+            actor_fingerprint: "fp-other".into(),
+            op: "comment_delete".into(),
+            payload: payload.clone(),
+            reason: String::new(), before: String::new(), after: String::new(),
+            signature: String::new(), created_at: 1,
+        };
+        let validator = accept_all();
+        assert_eq!(
+            validate(&store, &base, &validator).unwrap(),
+            ApplyResult::Rejected(RejectReason::NotAuthor)
+        );
+        let by_author = TaskEvent { actor_fingerprint: "fp-author".into(), ..base };
+        assert_eq!(validate(&store, &by_author, &validator).unwrap(), ApplyResult::Applied);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

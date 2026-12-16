@@ -35,8 +35,11 @@
 }
 .task-body {
   flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow: auto;
-  padding: 18px 20px 28px;
+  padding: 18px 20px 0;
 }
 
 .task-btn {
@@ -73,17 +76,33 @@
   color: var(--text-3);
   font-size: 14px;
 }
+/* The inline panel in the main window is narrower than the standalone task
+   window. Keep five status columns and scroll horizontally instead of wrapping
+   into a 2x2 grid that pushes the last columns below the viewport. */
+/* The scroll container fills the remaining window height so the horizontal
+   scrollbar sits at the bottom edge and follows window resizes. */
+.task-board-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.task-board-scroll .task-board {
+  min-width: 1040px;
+}
 .task-board {
   display: grid;
-  grid-template-columns: repeat(5, minmax(180px, 1fr));
+  grid-template-columns: repeat(5, minmax(200px, 1fr));
   gap: 12px;
-  align-items: start;
+  align-items: stretch;
+  min-height: 100%;
 }
 .task-col {
   background: var(--surface-warm);
   border: 1px solid var(--line);
   border-radius: 10px;
   min-height: 180px;
+  display: flex;
+  flex-direction: column;
 }
 .task-col-head {
   display: flex;
@@ -93,6 +112,10 @@
   font-size: 13px;
   font-weight: 600;
   border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-warm);
 }
 .task-count {
   color: var(--text-3);
@@ -103,6 +126,17 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  /* Fill the column; many tasks scroll inside it instead of growing the page. */
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.task-col-body::-webkit-scrollbar {
+  width: 6px;
+}
+.task-col-body::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 3px;
 }
 .task-card {
   background: var(--surface);
@@ -159,6 +193,11 @@
   padding: 9px 12px;
   font-size: 12px;
   margin-bottom: 16px;
+}
+.task-deleted-banner {
+  color: var(--text);
+  background: var(--danger-wash, var(--accent-wash));
+  border-color: var(--danger, var(--accent));
 }
 .task-detail-grid {
   display: grid;
@@ -284,9 +323,8 @@
 }
 
 @media (max-width: 900px) {
-  .task-board {
-    grid-template-columns: repeat(2, 1fr);
-  }
+  /* Board columns now scroll horizontally; do not wrap them into a 2-column
+     grid that hides the later status columns in the inline panel. */
   .task-detail-grid {
     grid-template-columns: 1fr;
   }
@@ -353,9 +391,21 @@
   color: var(--text);
   resize: vertical;
 }
+.task-comment-compose textarea::placeholder {
+  color: var(--text-2);
+}
 .task-comment-compose textarea:focus {
   border-color: var(--accent);
   outline: none;
+}
+/* Tombstones stay visible so peers see "该评论已删除" instead of a gap. */
+.task-comment.is-deleted {
+  opacity: 0.78;
+  border-style: dashed;
+}
+.task-comment.is-deleted .task-comment-body {
+  color: var(--text-3);
+  font-style: italic;
 }
 .task-comment-actions {
   display: flex;
@@ -368,12 +418,16 @@
   color: var(--text-3);
 }
 .task-reply-banner {
-  font-size: 11px;
-  color: var(--accent);
-  background: var(--accent-soft);
+  /* Old accent-on-accent-soft was unreadable in the pink themes. */
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--accent-wash);
+  border: 1px solid var(--accent-soft);
+  border-left: 3px solid var(--accent);
   border-radius: 6px;
-  padding: 5px 8px;
-  margin-bottom: 7px;
+  padding: 7px 10px;
+  margin-bottom: 8px;
 }
 
 /* Subtasks (FR11) */
@@ -818,7 +872,18 @@
   font-variant-numeric: tabular-nums;
 }
 .task-board-view {
-  padding: 4px 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 4px 0 0;
+}
+/* Non-board views keep a little breathing room at the window bottom. */
+.task-detail,
+.task-table,
+.task-calendar,
+.task-heat {
+  margin-bottom: 18px;
 }
 .task-board-stats {
   display: grid;
@@ -920,8 +985,7 @@
   font-size: 12px;
 }
 .task-board-view .task-col-body {
-  max-height: 60vh;
-  min-height: 80px;
+  min-height: 0;
   overflow-y: auto;
 }
 .task-board-view .task-col.empty {
@@ -1617,7 +1681,6 @@ body {
   margin: 0 0 8px;
 }
 
-
 /* ---- Four board views: tabs, table, calendar, heatmap -------------------- */
 /* All colours use semantic theme variables so views follow light/dark mode. */
 
@@ -1641,7 +1704,10 @@ body {
   font-size: 13px;
   font-family: inherit;
   cursor: pointer;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
+  transition:
+    background 0.12s,
+    color 0.12s,
+    border-color 0.12s;
 }
 .task-view-tab:hover {
   color: var(--text);
@@ -1663,11 +1729,13 @@ body {
 .task-table-head,
 .task-table-row {
   display: grid;
-  grid-template-columns: minmax(200px, 2.4fr) minmax(90px, 1fr) minmax(110px, 1fr) minmax(100px, 1fr);
+  grid-template-columns:
+    minmax(200px, 2.2fr) minmax(90px, 1fr) minmax(100px, 1fr)
+    minmax(110px, 1fr) minmax(100px, 1fr);
   align-items: center;
   gap: 10px;
   padding: 10px 14px;
-  min-width: 560px;
+  min-width: 680px;
 }
 .task-table-head {
   font-size: 12px;

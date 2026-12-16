@@ -49,3 +49,15 @@ test("the app installs the guard at startup", () => {
   assert.match(main, /import \{ installNativeMenuGuard \} from ['"]\.\/native_menu_guard['"];/);
   assert.match(main, /^installNativeMenuGuard\(\);$/m);
 });
+
+test("every standalone window installs the guard in its own document", () => {
+  for (const entry of ["boot_tasks.ts", "boot_notes.ts", "boot_records.ts", "boot_sticky.ts"]) {
+    const src = readFileSync(new URL(`../src/${entry}`, import.meta.url), "utf8");
+    assert.match(
+      src,
+      /import \{ installNativeMenuGuard \} from ['"]\.\/native_menu_guard['"];/,
+      `${entry} missing import`,
+    );
+    assert.match(src, /^installNativeMenuGuard\(\);$/m, `${entry} missing startup call`);
+  }
+});

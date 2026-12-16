@@ -41,6 +41,9 @@ type Task = {
   lamport: number;
   createdAt: number;
   updatedAt: number;
+  deletedAt: number | null;
+  deletedBy: string;
+  deleteReason: string;
 };
 type Member = { taskId: string; fingerprint: string; role: string };
 type Comment = {
@@ -55,6 +58,9 @@ type Comment = {
   sourceRefs: SourceRef[];
   editedAt: number | null;
   createdAt: number;
+  deletedAt: number | null;
+  deletedBy: string;
+  deleteReason: string;
 };
 
 const GROUPS = ["todo", "in_progress", "review", "done", "terminated"] as const;
@@ -62,6 +68,8 @@ const TERMINAL = new Set<string>(["done", "terminated"]);
 
 const app = document.getElementById("app") as HTMLElement;
 let tasks: Task[] = [];
+let deletedTasks: Task[] = [];
+let showDeleted = false;
 let selectedId: string | null = null;
 let myFingerprint = "";
 let membersCache = new Map<string, Member[]>();
@@ -468,15 +476,27 @@ async function loadIdentity(): Promise<void> {
 
 async function refresh(): Promise<void> {
   if (!isTauri()) return;
-  tasks = await invoke<Task[]>("v1_tasks_list");
+  // Tombstones load alongside active tasks so the "已删除" filter works without
+  // another round trip; they never enter the active board.
+  const [active, deleted] = await Promise.all([
+    invoke<Task[]>("v1_tasks_list"),
+    invoke<Task[]>("v1_tasks_deleted"),
+  ]);
+  tasks = active;
+  deletedTasks = deleted;
   render();
+}
+
+function allTasks(): Task[] {
+  return [...tasks, ...deletedTasks];
 }
 
 function roleOf(taskId: string): Role | null {
   const members = membersCache.get(taskId) ?? [];
   const me = members.find((m) => m.fingerprint === myFingerprint);
   if (me) return me.role as Role;
-  if (tasks.find((x) => x.id === taskId)?.ownerFingerprint === myFingerprint) return "initiator";
+  if (allTasks().find((x) => x.id === taskId)?.ownerFingerprint === myFingerprint)
+    return "initiator";
   return null;
 }
 
@@ -563,7 +583,7 @@ function render(): void {
   // Preserve the scroll position across every re-render (comments, tasks-changed
   // events, filter toggles). Without this the view jumps back to the top.
   const prevScroll = app.querySelector<HTMLElement>(".task-body")?.scrollTop ?? 0;
-  const detail = selectedId ? tasks.find((x) => x.id === selectedId) : null;
+  const detail = selectedId ? allTasks().find((x) => x.id === selectedId) : null;
   app.innerHTML = `
     <div class="task-shell">
       <header class="task-top">
@@ -571,6 +591,7 @@ function render(): void {
         <div class="task-top-actions">
           <button class="task-btn ${viewMode === "tasks" ? "primary" : ""}" data-act="view-tasks">${esc(t("task.view.list"))}</button>
           <button class="task-btn ${viewMode === "board" ? "primary" : ""}" data-act="view-board">${esc(t("task.view.board"))}</button>
+          <button class="task-btn ${showDeleted ? "primary" : ""}" data-act="toggle-deleted" title="${esc(t("task.deleted.hint"))}">${esc(t("task.deleted.filter"))}</button>
           <button class="task-btn" data-act="refresh" title="${esc(t("task.action.refresh"))}">↻ ${esc(t("task.action.refresh"))}</button>
           <button class="task-btn" data-act="export" title="${esc(t("task.export.hint"))}">${esc(t("task.export"))}</button>
           <button class="task-btn" data-act="import" title="${esc(t("task.import.hint"))}">${esc(t("task.import"))}</button>
@@ -610,9 +631,10 @@ function render(): void {
 
 /** Tasks matching the current search box (title/body/member name). */
 function searchMatched(): Task[] {
+  const source = showDeleted ? deletedTasks : tasks;
   const q = taskSearch.trim().toLowerCase();
-  if (!q) return tasks;
-  return tasks.filter((x) => {
+  if (!q) return source;
+  return source.filter((x) => {
     if (x.title.toLowerCase().includes(q) || x.body.toLowerCase().includes(q)) return true;
     return (membersCache.get(x.id) ?? []).some((m) =>
       nameOfFingerprint(m.fingerprint).toLowerCase().includes(q),
@@ -695,37 +717,40 @@ function wireBoardBody(): void {
 }
 
 function renderBoard(): string {
-  const empty = tasks.length === 0;
+  const source = showDeleted ? deletedTasks : tasks;
+  const empty = source.length === 0;
   const list = filteredTasks();
   return `${empty ? "" : toolbarHtml()}
     ${
-      tasks.length === 0
-        ? `<div class="task-empty">${esc(t("task.empty"))}</div>`
+      empty
+        ? `<div class="task-empty">${esc(showDeleted ? t("task.deleted.empty") : t("task.empty"))}</div>`
         : list.length === 0
           ? `<div class="task-empty">${esc(t("task.search.empty"))}</div>`
-          : `<div id="task-columns">${columnsHtml(list, false)}</div>`
+          : `<div id="task-columns" class="task-board-scroll">${columnsHtml(list, false)}</div>`
     }`;
 }
 
 /** Load contacts + every task's roster so the board can show per-member data. */
 async function loadBoardData(): Promise<void> {
   await loadContacts();
-  await Promise.all(tasks.map((x) => ensureMembers(x.id)));
+  await Promise.all(allTasks().map((x) => ensureMembers(x.id)));
 }
 
 /** People to show as filter chips (self first, then contacts appearing in tasks). */
 function boardPeople(): string[] {
   const ids = new Set<string>([myFingerprint]);
-  tasks.forEach((x) => (membersCache.get(x.id) ?? []).forEach((m) => ids.add(m.fingerprint)));
+  allTasks().forEach((x) => (membersCache.get(x.id) ?? []).forEach((m) => ids.add(m.fingerprint)));
   return [...ids].filter(Boolean);
 }
 
 /** Full board: stats + four view tabs + the selected view body. */
 function renderTaskBoard(): string {
-  if (tasks.length === 0) return `<div class="task-empty">${esc(t("task.empty"))}</div>`;
-  const done = tasks.filter((x) => x.group === "done").length;
-  const active = tasks.filter((x) => x.group === "in_progress" || x.group === "review").length;
-  const overdue = tasks.filter((x) => overdueDays(x.dueAt) > 0 && !TERMINAL.has(x.group)).length;
+  const source = showDeleted ? deletedTasks : tasks;
+  if (source.length === 0)
+    return `<div class="task-empty">${esc(showDeleted ? t("task.deleted.empty") : t("task.empty"))}</div>`;
+  const done = source.filter((x) => x.group === "done").length;
+  const active = source.filter((x) => x.group === "in_progress" || x.group === "review").length;
+  const overdue = source.filter((x) => overdueDays(x.dueAt) > 0 && !TERMINAL.has(x.group)).length;
   const tabs: Array<[BoardTab, string]> = [
     ["table", "task.tab.table"],
     ["board", "task.tab.board"],
@@ -734,7 +759,7 @@ function renderTaskBoard(): string {
   ];
   return `<div class="task-board-view">
     <div class="task-board-stats">
-      <div class="task-board-stat"><div class="task-board-stat-num">${tasks.length}</div><div class="task-board-stat-label">${esc(t("task.board.total"))}</div></div>
+      <div class="task-board-stat"><div class="task-board-stat-num">${source.length}</div><div class="task-board-stat-label">${esc(t("task.board.total"))}</div></div>
       <div class="task-board-stat"><div class="task-board-stat-num">${active}</div><div class="task-board-stat-label">${esc(t("task.board.active"))}</div></div>
       <div class="task-board-stat"><div class="task-board-stat-num">${done}</div><div class="task-board-stat-label">${esc(t("task.board.done"))}</div></div>
       <div class="task-board-stat"><div class="task-board-stat-num">${overdue}</div><div class="task-board-stat-label">${esc(t("task.board.overdue"))}</div></div>
@@ -748,7 +773,7 @@ function renderTaskBoard(): string {
         .join("")}
     </div>
     ${toolbarHtml()}
-    <div id="task-columns">${boardBodyHtml()}</div>
+    <div id="task-columns" class="task-board-scroll">${boardBodyHtml()}</div>
   </div>`;
 }
 
@@ -768,7 +793,7 @@ function memberFiltersHtml(): string {
     <button class="task-member-chip ${boardMemberFilter === "" ? "on" : ""}" data-member-filter="">${esc(t("task.board.all"))}</button>
     ${people
       .map((fp) => {
-        const mine = tasks.filter(
+        const mine = (showDeleted ? deletedTasks : tasks).filter(
           (x) =>
             (membersCache.get(x.id) ?? []).some((m) => m.fingerprint === fp) ||
             x.ownerFingerprint === fp,
@@ -790,9 +815,13 @@ function tableHtml(list: Task[]): string {
         .filter((m) => m.role !== "initiator")
         .map((m) => nameOfFingerprint(m.fingerprint));
       const due = x.dueAt ? formatDueZh(x.dueAt) : "—";
+      const tombstone = x.deletedAt
+        ? `<span class="task-pill tiny">${esc(t("task.deleted.badge"))}</span>`
+        : "";
       return `<article class="task-table-row" data-open="${esc(x.id)}" tabindex="0">
-        <span class="task-table-cell task-table-title">${esc(x.title)}</span>
+        <span class="task-table-cell task-table-title">${esc(x.title)} ${tombstone}</span>
         <span class="task-table-cell"><span class="task-status-pill" data-group="${esc(x.group)}">${esc(groupLabel(x.group))}</span></span>
+        <span class="task-table-cell">${esc(nameOfFingerprint(x.ownerFingerprint))}</span>
         <span class="task-table-cell ${overdue ? "task-due-overdue" : ""}">${esc(due)}${overdue ? ` ${esc(t("task.table.overdue"))}` : ""}</span>
         <span class="task-table-cell">${esc(assignees.slice(0, 3).join("、") || "—")}</span>
       </article>`;
@@ -802,6 +831,7 @@ function tableHtml(list: Task[]): string {
     <div class="task-table-head">
       <span class="task-table-cell">${esc(t("task.table.task"))}</span>
       <span class="task-table-cell">${esc(t("task.table.status"))}</span>
+      <span class="task-table-cell">${esc(t("task.field.owner"))}</span>
       <span class="task-table-cell">${esc(t("task.table.due"))}</span>
       <span class="task-table-cell">${esc(t("task.table.assignee"))}</span>
     </div>
@@ -946,7 +976,11 @@ function columnsHtml(list: Task[], dense: boolean): string {
               .map(
                 (x) => `<article class="task-card" data-open="${esc(x.id)}" tabindex="0">
               <div class="task-card-title">${esc(x.title)}</div>
-              <div class="task-card-meta">${x.dueAt ? `<span class="task-pill">${esc(formatDueZh(x.dueAt))}</span>` : ""}</div>
+              <div class="task-card-meta">
+                <span class="task-pill">${esc(t("task.field.owner"))} ${esc(nameOfFingerprint(x.ownerFingerprint))}</span>
+                ${x.dueAt ? `<span class="task-pill">${esc(formatDueZh(x.dueAt))}</span>` : ""}
+                ${x.deletedAt ? `<span class="task-pill tiny">${esc(t("task.deleted.badge"))}</span>` : ""}
+              </div>
             </article>`,
               )
               .join("")}
@@ -965,8 +999,10 @@ function columnsHtml(list: Task[], dense: boolean): string {
                 return `<article class="task-card" data-open="${esc(x.id)}" tabindex="0">
                 <div class="task-card-title">${esc(x.title)}</div>
                 <div class="task-card-meta">
+                  <span class="task-pill">${esc(t("task.field.owner"))} ${esc(nameOfFingerprint(x.ownerFingerprint))}</span>
                   ${x.dueAt ? `<span class="task-pill">${esc(formatDueZh(x.dueAt))}</span>` : ""}
                   ${assignees.length ? `<span class="task-pill">${esc(assignees.slice(0, 2).join("、"))}</span>` : ""}
+                  ${x.deletedAt ? `<span class="task-pill tiny">${esc(t("task.deleted.badge"))}</span>` : ""}
                 </div>
               </article>`;
               })
@@ -1023,7 +1059,8 @@ function commentFilterLabel(): string {
 
 function renderDetail(task: Task): string {
   const role = roleOf(task.id);
-  const locked = TERMINAL.has(task.group);
+  const isDeleted = task.deletedAt != null;
+  const locked = isDeleted || TERMINAL.has(task.group);
   const isManager = role === "initiator" || role === "manager";
   const isMember = role !== null;
   // Flow: todo → in_progress → review (submit) → done (approved) | terminated.
@@ -1059,7 +1096,7 @@ function renderDetail(task: Task): string {
       `<button class="task-btn danger" data-act="advance" data-to="terminated" data-op="terminate">${esc(t("task.action.terminate"))}</button>`,
     );
   }
-  if (locked && role === "initiator") {
+  if (locked && !isDeleted && role === "initiator") {
     actions.push(
       `<button class="task-btn" data-act="advance" data-to="todo" data-op="restart">${esc(t("task.action.restart"))}</button>`,
     );
@@ -1071,9 +1108,16 @@ function renderDetail(task: Task): string {
     );
   }
   if (role === "initiator") {
-    actions.push(
-      `<button class="task-btn" data-act="transfer">${esc(t("task.transfer"))}</button>`,
-    );
+    if (isDeleted) {
+      actions.push(
+        `<button class="task-btn primary" data-act="task-restore">${esc(t("task.action.restore"))}</button>`,
+      );
+    } else {
+      actions.push(
+        `<button class="task-btn" data-act="transfer">${esc(t("task.transfer"))}</button>`,
+        `<button class="task-btn danger" data-act="task-delete">${esc(t("task.action.delete"))}</button>`,
+      );
+    }
   }
 
   return `<div class="task-detail">
@@ -1082,7 +1126,19 @@ function renderDetail(task: Task): string {
       <div class="task-detail-actions">${actions.join("")}</div>
     </div>
     ${renderStepper(task)}
-    ${locked ? `<div class="task-lock">${esc(t("task.locked"))}</div>` : ""}
+    ${
+      isDeleted
+        ? `<div class="task-lock task-deleted-banner">${esc(
+            t("task.deleted.banner", {
+              name: nameOfFingerprint(task.deletedBy),
+              reason: task.deleteReason || "—",
+              time: formatTimeZh(task.deletedAt ?? task.updatedAt),
+            }),
+          )}</div>`
+        : locked
+          ? `<div class="task-lock">${esc(t("task.locked"))}</div>`
+          : ""
+    }
     <div class="task-detail-grid">
       <div class="task-detail-main">
         <div class="task-detail-group">
@@ -1251,6 +1307,20 @@ function wire(): void {
     selectedId = null;
     render();
     void loadBoardData().then(() => render());
+  });
+  app.querySelector<HTMLElement>('[data-act="toggle-deleted"]')?.addEventListener("click", () => {
+    showDeleted = !showDeleted;
+    selectedId = null;
+    render();
+    if (viewMode === "board" && !showDeleted) void loadBoardData().then(() => render());
+  });
+  app.querySelector<HTMLElement>('[data-act="task-delete"]')?.addEventListener("click", () => {
+    const task = selectedId ? allTasks().find((x) => x.id === selectedId) : null;
+    if (task) openTaskDeleteDialog(task);
+  });
+  app.querySelector<HTMLElement>('[data-act="task-restore"]')?.addEventListener("click", () => {
+    const task = selectedId ? allTasks().find((x) => x.id === selectedId) : null;
+    if (task) void restoreTask(task);
   });
   app.querySelectorAll<HTMLElement>("[data-board-tab]").forEach((el) => {
     el.addEventListener("click", () => {
@@ -1980,11 +2050,14 @@ function renderComments(): void {
   }
   box.innerHTML = visible
     .map((c) => {
+      const parent = c.parentId ? commentsCache.find((x) => x.id === c.parentId) : null;
+      const parentDeleted = !!parent?.deletedAt;
       const reply =
         c.parentId && c.replySender
-          ? `<div class="task-reply-ref">${esc(t("task.comment.reply"))} @${esc(nameOfFingerprint(c.replySender))}：${esc(c.replyPreview ?? "")}</div>`
+          ? `<div class="task-reply-ref">${esc(t("task.comment.reply"))} @${esc(nameOfFingerprint(c.replySender))}：${parentDeleted ? esc(t("task.comment.deleted")) : esc(c.replyPreview ?? "")}</div>`
           : "";
-      const locked = TERMINAL.has(tasks.find((x) => x.id === c.taskId)?.group ?? "");
+      const owningTask = allTasks().find((x) => x.id === c.taskId);
+      const locked = !!owningTask?.deletedAt || TERMINAL.has(owningTask?.group ?? "");
       const scopeSub =
         c.scope && c.scope !== "task"
           ? subtasksCache.find((s) => `subtask:${s.id}` === c.scope)
@@ -1994,11 +2067,22 @@ function renderComments(): void {
         : c.scope && c.scope !== "task"
           ? `<span class="task-pill tiny">${esc(t("task.comment.scopeSubtask"))}</span>`
           : "";
+      if (c.deletedAt) {
+        return `<div class="task-comment is-deleted" data-comment="${esc(c.id)}">
+          <div class="task-comment-meta"><span>${esc(nameOfFingerprint(c.authorFingerprint))} ${scopeTag}</span><span class="task-comment-time">${formatTimeZh(c.deletedAt)}</span></div>
+          <div class="task-comment-body">${esc(t("task.comment.deleted"))} · ${esc(nameOfFingerprint(c.deletedBy))}${c.deleteReason ? ` · ${esc(c.deleteReason)}` : ""}</div>
+        </div>`;
+      }
+      const canDelete =
+        !locked && (c.authorFingerprint === myFingerprint || myRole === "initiator");
       return `<div class="task-comment" data-comment="${esc(c.id)}">
         <div class="task-comment-meta"><span>${esc(nameOfFingerprint(c.authorFingerprint))} ${scopeTag}</span><span class="task-comment-time">${formatTimeZh(c.createdAt)}${c.editedAt ? " · " : ""}</span></div>
         ${reply}
         <div class="task-comment-body md-body">${taskBodyHtml(c.body)}</div>
-        ${locked ? "" : `<button class="task-btn ghost task-reply-btn" data-reply="${esc(c.id)}">${esc(t("task.comment.reply"))}</button>`}
+        <div class="task-comment-actions">
+          ${locked ? "" : `<button class="task-btn ghost task-reply-btn" data-reply="${esc(c.id)}">${esc(t("task.comment.reply"))}</button>`}
+          ${canDelete ? `<button class="task-btn ghost task-reply-btn task-comment-del" data-comment-delete="${esc(c.id)}">${esc(t("task.comment.delete"))}</button>` : ""}
+        </div>
       </div>`;
     })
     .join("");
@@ -2012,6 +2096,12 @@ function renderComments(): void {
         banner.textContent = `${t("task.comment.reply")} @${parent ? nameOfFingerprint(parent.authorFingerprint) : ""}`;
       }
       document.querySelector<HTMLTextAreaElement>("#commentInput")?.focus();
+    });
+  });
+  box.querySelectorAll<HTMLElement>("[data-comment-delete]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const comment = commentsCache.find((c) => c.id === el.dataset.commentDelete);
+      if (comment) openCommentDeleteDialog(comment);
     });
   });
 }
@@ -2465,9 +2555,7 @@ async function openCreate(): Promise<void> {
           if (!root.querySelector<HTMLInputElement>(`input[data-pick="create-${i}"]`)?.checked) {
             return null;
           }
-          const roleSel = root.querySelector<HTMLSelectElement>(
-            `select[data-role="create-${i}"]`,
-          );
+          const roleSel = root.querySelector<HTMLSelectElement>(`select[data-role="create-${i}"]`);
           return { fingerprint: c.fingerprint, role: roleSel?.value ?? "executor" };
         })
         .filter((m): m is { fingerprint: string; role: string } => m !== null);
@@ -2891,6 +2979,81 @@ async function openApprove(): Promise<void> {
       });
       root.closest(".task-modal")?.remove();
       await refresh();
+    },
+  });
+}
+
+/** Initiator-only soft delete. The reason is always recorded for the audit log. */
+function openTaskDeleteDialog(task: Task): void {
+  openDialog({
+    title: t("task.action.delete"),
+    confirmLabel: t("task.action.delete"),
+    bodyHtml: `<p class="task-pick-hint">${esc(t("task.delete.hint"))}</p>
+      <label class="task-label" for="deleteReason">${esc(t("task.delete.reason"))}</label>
+      <textarea id="deleteReason" rows="3" placeholder="${esc(t("task.delete.reasonHint"))}"></textarea>`,
+    onConfirm: async (root) => {
+      const reason = root.querySelector<HTMLTextAreaElement>("#deleteReason")!.value.trim();
+      if (!reason) {
+        root.querySelector<HTMLTextAreaElement>("#deleteReason")?.focus();
+        return;
+      }
+      try {
+        await invoke("v1_tasks_delete", {
+          id: task.id,
+          actor: myFingerprint || "local",
+          reason,
+        });
+        root.closest(".task-modal")?.remove();
+        selectedId = null;
+        await refresh();
+        taskNotify(t("task.toast.deleted"));
+      } catch (error) {
+        taskNotify(displayTaskError(error));
+      }
+    },
+  });
+}
+
+/** Restore a tombstoned task from the "已删除" filter. */
+async function restoreTask(task: Task): Promise<void> {
+  try {
+    await invoke("v1_tasks_restore", { id: task.id, actor: myFingerprint || "local" });
+    selectedId = null;
+    showDeleted = false;
+    await refresh();
+    taskNotify(t("task.toast.restored"));
+  } catch (error) {
+    taskNotify(displayTaskError(error));
+  }
+}
+
+/** Author (or initiator) tombstones a comment; every replica shows "已删除". */
+function openCommentDeleteDialog(comment: Comment): void {
+  const other = comment.authorFingerprint !== myFingerprint;
+  openDialog({
+    title: t("task.comment.delete"),
+    confirmLabel: t("task.comment.delete"),
+    bodyHtml: `<p class="task-pick-hint">${esc(t("task.comment.deleteHint"))}</p>
+      <label class="task-label" for="commentDeleteReason">${esc(t("task.comment.deleteReason"))}</label>
+      <textarea id="commentDeleteReason" rows="2" placeholder="${esc(t("task.comment.deleteReasonHint"))}"></textarea>`,
+    onConfirm: async (root) => {
+      const reason = root.querySelector<HTMLTextAreaElement>("#commentDeleteReason")!.value.trim();
+      if (other && !reason) {
+        root.querySelector<HTMLTextAreaElement>("#commentDeleteReason")?.focus();
+        return;
+      }
+      try {
+        await invoke("v1_tasks_comment_delete", {
+          id: comment.id,
+          actor: myFingerprint || "local",
+          reason,
+        });
+        root.closest(".task-modal")?.remove();
+        if (selectedId) await loadComments(selectedId);
+        taskNotify(t("task.toast.commentDeleted"));
+      } catch (error) {
+        taskNotify(displayTaskError(error));
+      }
     },
   });
 }
