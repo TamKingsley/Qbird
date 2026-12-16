@@ -373,9 +373,9 @@ mod tests {
 
         // A backup and an archive never share a magic, in either direction.
         let backup_path = scratch_file("legacy", "qbird");
-        backup::create("correct horse", &store, &backup_path, true).unwrap();
+        backup::create("correct horse", &manifest.fingerprint, &store, &backup_path, true).unwrap();
         assert!(inspect("correct horse", &backup_path).is_err());
-        assert!(backup::inspect("correct horse", &path).is_err());
+        assert!(backup::inspect("correct horse", &manifest.fingerprint, &path).is_err());
 
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(&tampered_path);

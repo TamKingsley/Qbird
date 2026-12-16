@@ -64,7 +64,8 @@ test("pinned sticky keeps conversation jump and theme-aware appearance controls"
   assert.doesNotMatch(notes, /notes-backup-hint/);
   assert.match(notes, /v1_data_archive_export/);
   assert.match(notes, /v1_data_archive_import/);
-  assert.match(notes, /v1_notes_read_json/); // legacy plain JSON still readable
+  assert.doesNotMatch(notes, /v1_notes_read_json/); // legacy plain JSON has no identity proof
+  assert.match(notes, /dataArchive\.legacyRejected/);
   assert.match(css, /\.sticky-shell\[data-color="mint"\]/);
   assert.match(css, /--surface-warm/);
 });
@@ -156,4 +157,25 @@ test("italic formatting has a real em element and an explicit style rule", () =>
   const css = readFileSync(new URL("../src/notes.css", import.meta.url), "utf8");
   assert.match(editor, /toggleInline\("em"\)/);
   assert.match(css, /\.md-body em[\s\S]{0,80}font-style: italic/);
+});
+
+test("every archive export discloses identity binding and legacy incompatibility", () => {
+  const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  const i18n = readFileSync(new URL("../src/i18n.ts", import.meta.url), "utf8");
+  for (const key of [
+    "archive.qbirdIdentityHint",
+    "archive.chatIdentityHint",
+    "archive.chatImportHint",
+    "archive.boundTo",
+    "archive.inspectBound",
+  ]) {
+    assert.match(
+      main,
+      new RegExp(`t\\("${key.replace(/\./g, "\\.")}"`),
+      `${key} must be shown in the backup center`,
+    );
+    assert.ok(i18n.includes(`'${key}':`), `${key} must be translated`);
+  }
+  assert.match(main, /status\.backupGenerated[\s\S]{0,160}id: shortId/);
+  assert.doesNotMatch(main, /兼容旧版文字档案/);
 });

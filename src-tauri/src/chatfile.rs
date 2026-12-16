@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::storage::{ArchiveExport, ArchiveImportReport, ArchiveMessage, Store};
 
 const MAGIC: &[u8; 12] = b"QBIRD-CHAT-1";
-/// v3 binds the archive to the exporting identity fingerprint. v1/v2 are still
-/// importable for backwards compatibility but carry no ownership proof.
+/// v3 binds the archive to the exporting identity fingerprint. v1/v2 carry no
+/// ownership proof and are rejected on import.
 const FORMAT_VERSION: u8 = 3;
 const MIN_PASSWORD: usize = 8;
 const MAX_PASSWORD: usize = 256;
@@ -29,8 +29,8 @@ struct Header {
     target: String,
     name: String,
     owner: Option<String>,
-    /// Fingerprint of the identity that exported the archive. Present from v3;
-    /// v1/v2 archives omit it and skip the ownership check.
+    /// Fingerprint of the identity that exported the archive. Required from v3;
+    /// v1/v2 archives omit it and are refused entirely.
     #[serde(default)]
     exporter: Option<String>,
     exported_at: i64,
@@ -133,15 +133,17 @@ pub fn import(password: &str, path: &Path, store: &Store, self_id: &str) -> Resu
     let data = fs::read(path).map_err(|_| invalid("无法读取聊天记录文件"))?;
     let plaintext = crate::backup::decrypt_with(MAGIC, password, &data, MAX_ARCHIVE)?;
     let header: Header = serde_json::from_slice(&plaintext).map_err(|_| invalid("聊天记录内容损坏"))?;
-    if !matches!(header.version, 1 | 2 | FORMAT_VERSION) { return Err("不支持的聊天记录格式版本".into()); }
-    // v3 archives are bound to the exporting identity. Refuse to restore someone
-    // else's chat history into a different identity; v1/v2 predate this field.
-    if header.version >= 3 {
-        match header.exporter.as_deref() {
-            Some(exporter) if exporter == self_id => {},
-            Some(_) => return Err("聊天记录属于另一个身份，已拒绝导入（请先还原对应身份档案）".into()),
-            None => return Err("聊天记录缺少身份归属信息，已拒绝导入".into()),
-        }
+    if header.version < FORMAT_VERSION {
+        return Err("旧版聊天记录不含身份指纹，已拒绝导入；请用当前版本重新导出".into());
+    }
+    if header.version > FORMAT_VERSION { return Err("不支持的聊天记录格式版本".into()); }
+    // Every accepted archive is bound to the exporting identity. Refuse to
+    // restore someone else's chat history into a different identity.
+    let exporter = header.exporter.as_deref()
+        .filter(|value| crate::storage::valid_fingerprint_public(value))
+        .ok_or_else(|| invalid("聊天记录缺少有效的身份指纹，已拒绝导入"))?;
+    if exporter != self_id {
+        return Err("聊天记录属于另一个身份，已拒绝导入（请先还原对应身份档案）".into());
     }
     if header.messages.len() > MAX_MESSAGES { return Err("聊天记录数量超出限制".into()); }
     let attachments = validate_attachments(&header)?;
@@ -316,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_archive_import_accepts_legacy_v1_text_without_attachment_fields() {
+    fn chat_archive_import_rejects_legacy_v1_without_identity_proof() {
         let (target, target_dir) = memory_store("legacy-v1-target");
         let me = "a".repeat(64);
         let peer = "b".repeat(64);
@@ -327,11 +329,9 @@ mod tests {
         );
         let archive_path = temp_file("legacy-v1");
         std::fs::write(&archive_path, crate::backup::encrypt_with(MAGIC, "password123", legacy.as_bytes()).unwrap()).unwrap();
-        let report = import("password123", &archive_path, &target, &me).unwrap();
-        assert_eq!((report.inserted, report.restored_attachments), (1, 0));
-        let imported = target.list_direct(&peer, 10, None).unwrap();
-        assert_eq!(imported[0].body, "old text");
-        assert!(target.search_all(&me, "old text", "text", Some("direct"), Some(&peer), 100, 0).unwrap().len() == 1);
+        let error = import("password123", &archive_path, &target, &me).unwrap_err();
+        assert!(error.contains("身份指纹"), "unexpected error: {error}");
+        assert!(target.list_direct(&peer, 10, None).unwrap().is_empty());
         let _ = std::fs::remove_file(&archive_path);
         let _ = std::fs::remove_dir_all(&target_dir);
     }

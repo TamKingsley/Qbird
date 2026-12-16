@@ -1127,7 +1127,9 @@ async function exportNotesBackup(): Promise<void> {
       exporter: fingerprint,
       payload: JSON.stringify(backup),
     });
-    notify(t("已导出 {n} 条便签与提醒（加密）", { n: backupItems.length }));
+    notify(
+      `${t("已导出 {n} 条便签与提醒", { n: backupItems.length })}；${t("dataArchive.boundHint")}`,
+    );
   } catch (error) {
     notify(trError(error, t("导出失败")));
   }
@@ -1137,7 +1139,7 @@ async function importNotesBackup(): Promise<void> {
   try {
     const path = await openFileDialog({
       multiple: false,
-      filters: [{ name: t("Qbird 便签备份"), extensions: ["qnote", "json"] }],
+      filters: [{ name: t("Qbird 便签备份"), extensions: ["qnote"] }],
     });
     if (typeof path !== "string") return;
     if (!(await showConfirm(t("导入会追加便签与提醒，不会覆盖现有数据，继续吗？")))) return;
@@ -1148,6 +1150,7 @@ async function importNotesBackup(): Promise<void> {
         password: true,
       });
       if (password === null) return;
+      // The backend verifies the exporter fingerprint before returning any payload.
       const info = await invoke<{ payload: string }>("v1_data_archive_import", {
         password,
         path,
@@ -1155,8 +1158,7 @@ async function importNotesBackup(): Promise<void> {
       });
       raw = info.payload;
     } else {
-      // Legacy plain-JSON backup: still readable, but carries no identity proof.
-      raw = await invoke<string>("v1_notes_read_json", { path });
+      throw new Error(t("dataArchive.legacyRejected"));
     }
     const backup = JSON.parse(raw) as NotesBackup;
     if (backup.version !== 1 || !Array.isArray(backup.items)) throw new Error("invalid backup");
@@ -1255,8 +1257,8 @@ function shell(): void {
       <div class="notes-footer">
         <span id="notes-status" role="status"></span>
         <div class="notes-footer-actions">
-          <button type="button" data-action="notes-export">${t("导出备份")}</button>
-          <button type="button" data-action="notes-import">${t("导入备份")}</button>
+          <button type="button" data-action="notes-export" title="${t("dataArchive.boundHint")}">${t("导出备份")}</button>
+          <button type="button" data-action="notes-import" title="${t("dataArchive.legacyRejected")}">${t("导入备份")}</button>
           <span class="notes-version" title="${t("当前版本")}">${pkg.version}</span>
         </div>
       </div>

@@ -14,7 +14,12 @@ use crate::storage::{RestoreReport, Store};
 const MAGIC: &[u8; 14] = b"QBIRD-BACKUP-1";
 /// Format 2 wraps the v1 payload plus the attachment files, so chat images and
 /// files travel with the backup and are restored to the local attachments dir.
+/// It carries no ownership proof and is no longer accepted on restore.
 const MAGIC2: &[u8; 14] = b"QBIRD-BACKUP-2";
+/// Format 3 binds the whole-library backup to the exporting identity fingerprint.
+/// Restore refuses a file that belongs to a different identity, or one produced
+/// by an older unbound format, before touching the local database.
+const MAGIC3: &[u8; 14] = b"QBIRD-BACKUP-3";
 pub(crate) const MAX_ATTACH_TOTAL: u64 = 512 * 1024 * 1024;
 const SNAP_MAGIC: &[u8; 10] = b"QBIRDSNAP1";
 const FORMAT_VERSION: u8 = 1;
@@ -34,6 +39,10 @@ pub struct BackupInfo {
     pub include_chat: bool,
     pub message_count: u64,
     pub checksum: String,
+    /// Fingerprint of the identity that exported this backup. Present only on
+    /// the identity-bound v3 container; older containers have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exporter: Option<String>,
 }
 
 fn invalid(message: &str) -> String { message.to_owned() }
@@ -140,17 +149,13 @@ fn encrypt(password: &str, payload: &[u8]) -> Result<Vec<u8>, String> {
     encrypt_with(MAGIC, password, payload)
 }
 
-fn decrypt(password: &str, data: &[u8]) -> Result<Vec<u8>, String> {
-    decrypt_with(MAGIC, password, data, MAX_BACKUP)
-}
-
 /// Builds the verified v1 payload layout: magic, flags, creation time, message
 /// count, SHA-256 of the snapshot, then the raw SQLite bytes. The user archive
 /// stores this same payload in `snapshot_b64` so both containers share one
 /// integrity check.
 pub(crate) fn build_payload(snapshot: &[u8], include_chat: bool, message_count: u64, created_at: i64) -> (BackupInfo, Vec<u8>) {
     let checksum = Sha256::digest(snapshot).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let info = BackupInfo { created_at, include_chat, message_count, checksum: checksum.clone() };
+    let info = BackupInfo { created_at, include_chat, message_count, checksum: checksum.clone(), exporter: None };
     let mut payload = Vec::with_capacity(SNAP_MAGIC.len() + 1 + 8 + 8 + CHECKSUM_HEX + snapshot.len());
     payload.extend_from_slice(SNAP_MAGIC);
     payload.push(if include_chat { 1 } else { 0 });
@@ -161,15 +166,9 @@ pub(crate) fn build_payload(snapshot: &[u8], include_chat: bool, message_count: 
     (info, payload)
 }
 
-/// Returns the verified header and the raw snapshot bytes.
-fn parse_payload(password: &str, data: &[u8]) -> Result<(BackupInfo, Vec<u8>), String> {
-    let plaintext = decrypt(password, data)?;
-    parse_plaintext_payload(&plaintext)
-}
-
 /// Parses the verified v1 payload layout (magic + header + checksum + SQLite
-/// snapshot) from already-decrypted bytes. Shared by the v1 path and the
-/// format-2 bundle, whose `snapshot_b64` stores this exact payload, so the
+/// snapshot) from already-decrypted bytes. The identity-bound v3 container and
+/// the user archive both store this exact payload in `snapshot_b64`, so the
 /// returned snapshot is the raw SQLite database and nothing else.
 pub(crate) fn parse_plaintext_payload(plaintext: &[u8]) -> Result<(BackupInfo, Vec<u8>), String> {
     let header = SNAP_MAGIC.len() + 1 + 8 + 8 + CHECKSUM_HEX;
@@ -199,7 +198,7 @@ pub(crate) fn parse_plaintext_payload(plaintext: &[u8]) -> Result<(BackupInfo, V
     if !snapshot.starts_with(b"SQLite format 3\0") {
         return Err("备份中的数据库格式无效".into());
     }
-    Ok((BackupInfo { created_at, include_chat, message_count, checksum }, snapshot))
+    Ok((BackupInfo { created_at, include_chat, message_count, checksum, exporter: None }, snapshot))
 }
 
 pub(crate) fn count_messages(snapshot_path: &Path) -> Result<u64, String> {
@@ -217,9 +216,10 @@ fn temp_path(store: &Store, prefix: &str) -> std::path::PathBuf {
     store.data_dir().join(format!("{prefix}-{nanos}.db"))
 }
 
-pub fn create(password: &str, store: &Store, destination: &Path, include_chat: bool) -> Result<BackupInfo, String> {
+pub fn create(password: &str, exporter: &str, store: &Store, destination: &Path, include_chat: bool) -> Result<BackupInfo, String> {
     validate_password(password)?;
     validate_path(destination)?;
+    if !crate::storage::valid_fingerprint_public(exporter) { return Err("导出身份指纹无效".into()); }
     if destination.exists() { return Err("目标文件已存在，请换一个文件名".into()); }
     let temp = temp_path(store, "backup-src");
     let result = (|| -> Result<BackupInfo, String> {
@@ -228,12 +228,14 @@ pub fn create(password: &str, store: &Store, destination: &Path, include_chat: b
         if size == 0 || size > MAX_SNAPSHOT { return Err("数据库超过备份大小限制".into()); }
         let snapshot = fs::read(&temp).map_err(|_| invalid("无法读取数据库快照"))?;
         let message_count = if include_chat { count_messages(&temp)? } else { 0 };
-        let (info, payload) = build_payload(&snapshot, include_chat, message_count, unix_now());
-        // Format 2 keeps the verified v1 payload and wraps it with attachments.
+        let (mut info, payload) = build_payload(&snapshot, include_chat, message_count, unix_now());
+        info.exporter = Some(exporter.to_owned());
+        // Format 3 keeps the verified v1 payload and wraps it with attachments,
+        // but binds the whole container to the exporting identity.
         let files = if include_chat { collect_attachments(store)? } else { Vec::new() };
         let bundle = BackupBundle { info: info.clone(), snapshot_b64: crate::base64::encode(&payload), files };
         let json = serde_json::to_vec(&bundle).map_err(|_| invalid("无法生成备份内容"))?;
-        let encrypted = encrypt_with(MAGIC2, password, &json)?;
+        let encrypted = encrypt_with(MAGIC3, password, &json)?;
         let mut file = fs::OpenOptions::new().write(true).create_new(true).open(destination)
             .map_err(|_| invalid("无法创建备份文件"))?;
         file.write_all(&encrypted).and_then(|_| file.sync_all()).map_err(|_| invalid("写入备份文件失败"))?;
@@ -243,32 +245,34 @@ pub fn create(password: &str, store: &Store, destination: &Path, include_chat: b
     result
 }
 
-pub fn inspect(password: &str, path: &Path) -> Result<BackupInfo, String> {
+pub fn inspect(password: &str, current_fingerprint: &str, path: &Path) -> Result<BackupInfo, String> {
     validate_password(password)?;
     validate_path(path)?;
     let metadata = fs::metadata(path).map_err(|_| invalid("无法读取备份文件"))?;
     if metadata.len() as u64 > MAX_BACKUP { return Err("备份文件超出大小限制".into()); }
     let data = fs::read(path).map_err(|_| invalid("无法读取备份文件"))?;
-    if data.starts_with(MAGIC2) {
-        return parse_bundle(password, &data).map(|(info, _, _)| info);
+    if data.starts_with(MAGIC3) {
+        return parse_bundle(password, &data, MAGIC3, current_fingerprint).map(|(info, _, _)| info);
     }
-    parse_payload(password, &data).map(|(info, _)| info)
+    if data.starts_with(MAGIC2) || data.starts_with(MAGIC) {
+        return Err("旧版备份不含身份指纹，已拒绝校验；请用原身份重新导出".into());
+    }
+    Err("不是 Qbird 加密文件".into())
 }
 
-pub fn restore(password: &str, path: &Path, store: &mut Store, overwrite: bool) -> Result<RestoreReport, String> {
+pub fn restore(password: &str, current_fingerprint: &str, path: &Path, store: &mut Store, overwrite: bool) -> Result<RestoreReport, String> {
     validate_password(password)?;
     validate_path(path)?;
     let metadata = fs::metadata(path).map_err(|_| invalid("无法读取备份文件"))?;
     if metadata.len() as u64 > MAX_BACKUP { return Err("备份文件超出大小限制".into()); }
     let data = fs::read(path).map_err(|_| invalid("无法读取备份文件"))?;
-    let v2 = data.starts_with(MAGIC2);
-    let (info, snapshot, files) = if v2 {
-        let (info, snapshot, files) = parse_bundle(password, &data)?;
-        (info, snapshot, Some(files))
-    } else {
-        let (info, snapshot) = parse_payload(password, &data)?;
-        (info, snapshot, None)
-    };
+    if !data.starts_with(MAGIC3) {
+        if data.starts_with(MAGIC2) || data.starts_with(MAGIC) {
+            return Err("旧版备份不含身份指纹，已拒绝恢复；请用原身份重新导出".into());
+        }
+        return Err("不是 Qbird 加密文件".into());
+    }
+    let (info, snapshot, files) = parse_bundle(password, &data, MAGIC3, current_fingerprint)?;
     let _ = info;
     let temp = temp_path(store, "restore-src");
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)
@@ -281,7 +285,7 @@ pub fn restore(password: &str, path: &Path, store: &mut Store, overwrite: bool) 
         other => format!("恢复失败：{other}"),
     });
     let result = match (result, files) {
-        (Ok(report), Some(files)) => write_attachments(store, &files).map(|restored| {
+        (Ok(report), files) => write_attachments(store, &files).map(|restored| {
             crate::log_info!("备份恢复附件 {restored} 个文件");
             let _ = remap_attachment_paths(store);
             RestoreReport { restored_attachments: restored, ..report }
@@ -466,15 +470,23 @@ pub(crate) fn neutralize_external_sources(store: &Store, snapshot: &Path) -> Res
     result
 }
 
-fn parse_bundle(password: &str, data: &[u8]) -> Result<(BackupInfo, Vec<u8>, Vec<AttachEntry>), String> {
-    let plaintext = decrypt_with(MAGIC2, password, data, MAX_BACKUP + MAX_ATTACH_TOTAL * 2)?;
+fn parse_bundle(password: &str, data: &[u8], magic: &[u8], current_fingerprint: &str)
+    -> Result<(BackupInfo, Vec<u8>, Vec<AttachEntry>), String> {
+    let plaintext = decrypt_with(magic, password, data, MAX_BACKUP + MAX_ATTACH_TOTAL * 2)?;
     let bundle: BackupBundle = serde_json::from_slice(&plaintext).map_err(|_| invalid("备份内容损坏"))?;
+    let exporter = bundle.info.exporter.as_deref()
+        .filter(|value| crate::storage::valid_fingerprint_public(value))
+        .ok_or_else(|| invalid("备份缺少有效的身份指纹，已拒绝导入"))?;
+    if exporter != current_fingerprint {
+        return Err("备份属于另一个身份，已拒绝导入（请先还原身份档案）".into());
+    }
     // `snapshot_b64` stores the full v1 payload (magic + header + checksum + SQLite
     // snapshot), so it must be parsed the same way as the v1 path to recover the raw
     // SQLite bytes. Returning the payload verbatim would make `restore`'s ATTACH fail
     // with "file is not a database".
     let payload = crate::base64::decode(&bundle.snapshot_b64).ok_or_else(|| invalid("备份内容损坏"))?;
-    let (info, snapshot) = parse_plaintext_payload(&payload)?;
+    let (mut info, snapshot) = parse_plaintext_payload(&payload)?;
+    info.exporter = Some(exporter.to_owned());
     Ok((info, snapshot, bundle.files))
 }
 
@@ -497,6 +509,15 @@ mod tests {
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()))
     }
 
+    /// Builds an identity-bound v3 container from an already modified snapshot.
+    fn bound_backup_from_snapshot(password: &str, exporter: &str, snapshot: &[u8], message_count: u64, path: &Path) {
+        let (mut info, payload) = build_payload(snapshot, true, message_count, unix_now());
+        info.exporter = Some(exporter.to_owned());
+        let bundle = BackupBundle { info, snapshot_b64: crate::base64::encode(&payload), files: Vec::new() };
+        let json = serde_json::to_vec(&bundle).unwrap();
+        fs::write(path, encrypt_with(MAGIC3, password, &json).unwrap()).unwrap();
+    }
+
     #[test]
     fn backup_roundtrip_rejects_wrong_password_and_detects_tampering() {
         let store = make_store();
@@ -508,25 +529,25 @@ mod tests {
         store.send_self(&me, "self note", 11).unwrap();
         let path = backup_path("roundtrip");
 
-        assert!(create("short", &store, &path, true).is_err());
-        let info = create("correct horse", &store, &path, true).unwrap();
+        assert!(create("short", &me, &store, &path, true).is_err());
+        let info = create("correct horse", &me, &store, &path, true).unwrap();
         assert!(info.include_chat);
         assert_eq!(info.message_count, 2);
         assert_eq!(info.checksum.len(), CHECKSUM_HEX);
-        assert!(create("correct horse", &store, &path, true).is_err(), "existing file must not be overwritten");
+        assert!(create("correct horse", &me, &store, &path, true).is_err(), "existing file must not be overwritten");
 
-        assert_eq!(inspect("correct horse", &path).unwrap(), info);
-        assert!(inspect("wrong password", &path).is_err());
+        assert_eq!(inspect("correct horse", &me, &path).unwrap(), info);
+        assert!(inspect("wrong password", &me, &path).is_err());
 
         let mut tampered = fs::read(&path).unwrap();
         let last = tampered.len() - 1;
         tampered[last] ^= 0x01;
         let tampered_path = backup_path("tampered");
         fs::write(&tampered_path, &tampered).unwrap();
-        assert!(inspect("correct horse", &tampered_path).is_err());
+        assert!(inspect("correct horse", &me, &tampered_path).is_err());
 
         let mut target = make_store();
-        let report = restore("correct horse", &path, &mut target, false).unwrap();
+        let report = restore("correct horse", &me, &path, &mut target, false).unwrap();
         assert_eq!(report.mode, "merge");
         assert_eq!(report.inserted, 2);
         assert_eq!(report.conflicts, 0);
@@ -538,6 +559,40 @@ mod tests {
     }
 
     #[test]
+    fn backup_requires_matching_identity_and_rejects_legacy_formats() {
+        let source = make_store();
+        let me = "a".repeat(64);
+        let other = "b".repeat(64);
+        let path = backup_path("identity");
+        create("password123", &me, &source, &path, true).unwrap();
+        assert_eq!(inspect("password123", &me, &path).unwrap().exporter.as_deref(), Some(me.as_str()));
+        assert!(inspect("password123", &other, &path).is_err());
+
+        let mut target = make_store();
+        let before = target.list_contacts().unwrap().len();
+        assert!(restore("password123", &other, &path, &mut target, false).is_err());
+        assert_eq!(target.list_contacts().unwrap().len(), before, "a refused restore must not touch local data");
+
+        // v1 and v2 containers carry no ownership proof and are no longer accepted.
+        let legacy_snapshot = temp_path(&source, "legacy-src");
+        source.snapshot_to(&legacy_snapshot, true).unwrap();
+        let snapshot = fs::read(&legacy_snapshot).unwrap();
+        let (info, payload) = build_payload(&snapshot, true, 0, unix_now());
+        let legacy_v1 = backup_path("legacy-v1");
+        fs::write(&legacy_v1, encrypt("password123", &payload).unwrap()).unwrap();
+        let legacy_v2 = backup_path("legacy-v2");
+        let bundle = BackupBundle { info, snapshot_b64: crate::base64::encode(&payload), files: Vec::new() };
+        let json = serde_json::to_vec(&bundle).unwrap();
+        fs::write(&legacy_v2, encrypt_with(MAGIC2, "password123", &json).unwrap()).unwrap();
+        for legacy in [&legacy_v1, &legacy_v2] {
+            assert!(inspect("password123", &me, legacy).is_err());
+            assert!(restore("password123", &me, legacy, &mut target, false).is_err());
+        }
+
+        for obsolete in [&path, &legacy_v1, &legacy_v2, &legacy_snapshot] { let _ = fs::remove_file(obsolete); }
+    }
+
+    #[test]
     fn merge_skip_overwrite_and_conflicts_are_reported() {
         let source = make_store();
         let me = "a".repeat(64);
@@ -546,19 +601,19 @@ mod tests {
         source.confirm_candidate(&peer).unwrap();
         source.queue_direct(&me, &peer, "first", 10).unwrap();
         let path = backup_path("merge");
-        create("password123", &source, &path, true).unwrap();
+        create("password123", &me, &source, &path, true).unwrap();
 
         // Restoring the same backup twice skips the already present message id.
         let mut target = make_store();
-        let first = restore("password123", &path, &mut target, false).unwrap();
+        let first = restore("password123", &me, &path, &mut target, false).unwrap();
         assert_eq!((first.inserted, first.skipped, first.conflicts), (1, 0, 0));
-        let second = restore("password123", &path, &mut target, false).unwrap();
+        let second = restore("password123", &me, &path, &mut target, false).unwrap();
         assert_eq!((second.inserted, second.skipped, second.conflicts), (0, 1, 0));
         assert_eq!(target.list_direct(&peer, 10, None).unwrap().len(), 1);
 
         // The same message id with different content aborts the merge without writing.
         let mut conflicting = make_store();
-        restore("password123", &path, &mut conflicting, false).unwrap();
+        restore("password123", &me, &path, &mut conflicting, false).unwrap();
         let snapshot = temp_path(&source, "conflict-src");
         source.snapshot_to(&snapshot, true).unwrap();
         let connection = rusqlite::Connection::open(&snapshot).unwrap();
@@ -566,17 +621,15 @@ mod tests {
         connection.execute("UPDATE direct_messages SET body = 'changed' WHERE id = ?1", [&message_id]).unwrap();
         drop(connection);
         let snapshot_bytes = fs::read(&snapshot).unwrap();
-        let (_, payload) = build_payload(&snapshot_bytes, true, 1, unix_now());
-        let encrypted = encrypt("password123", &payload).unwrap();
         let conflict_path = backup_path("conflict");
-        fs::write(&conflict_path, encrypted).unwrap();
-        let report = restore("password123", &conflict_path, &mut conflicting, false).unwrap();
+        bound_backup_from_snapshot("password123", &me, &snapshot_bytes, 1, &conflict_path);
+        let report = restore("password123", &me, &conflict_path, &mut conflicting, false).unwrap();
         assert_eq!(report.conflicts, 1);
         assert_eq!(report.inserted, 0);
         assert_eq!(conflicting.list_direct(&peer, 10, None).unwrap().len(), 1);
 
         // Overwrite replaces local data and leaves a pre-restore snapshot.
-        let report = restore("password123", &path, &mut target, true).unwrap();
+        let report = restore("password123", &me, &path, &mut target, true).unwrap();
         assert_eq!(report.mode, "overwrite");
         assert!(report.snapshot_path.is_some());
         assert_eq!(target.list_direct(&peer, 10, None).unwrap().len(), 1);
@@ -637,8 +690,8 @@ mod restore_safety_tests {
         let id_carried = source.queue_direct_file(&me, &peer, "kept.png", 4, &"1".repeat(64), &carried, 11).unwrap().id;
         let id_traversal = source.queue_direct_file(&me, &peer, "key.bin", 4, &"2".repeat(64), &traversal, 12).unwrap().id;
         let backup_file = restored_dir.join("backup.qbird");
-        create("password123", &source, &backup_file, true).unwrap();
-        restore("password123", &backup_file, &mut restored, false).unwrap();
+        create("password123", &me, &source, &backup_file, true).unwrap();
+        restore("password123", &me, &backup_file, &mut restored, false).unwrap();
         let row = |id: &str| -> (Option<String>, String) {
             restored.raw_connection().query_row("SELECT source_path, status FROM file_transfers WHERE message_id = ?1", [id],
                 |r| Ok((r.get(0)?, r.get(1)?))).unwrap()

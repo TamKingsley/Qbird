@@ -2485,7 +2485,7 @@ async function importTasks(): Promise<void> {
   try {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const path = await open({
-      filters: [{ name: t("dataArchive.taskBackup"), extensions: ["qtask", "json"] }],
+      filters: [{ name: t("dataArchive.taskBackup"), extensions: ["qtask"] }],
     });
     if (!path || typeof path !== "string") return;
     let payload: string;
@@ -2504,8 +2504,7 @@ async function importTasks(): Promise<void> {
       });
       payload = info.payload;
     } else {
-      // Legacy plain-JSON pack: readable, but carries no identity proof.
-      payload = await invoke<string>("v1_notes_read_json", { path });
+      throw new Error(t("dataArchive.legacyRejected"));
     }
     const added = await invoke<number>("v1_tasks_import", { json: payload });
     await refresh();

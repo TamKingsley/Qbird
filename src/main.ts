@@ -439,6 +439,7 @@ type BackupInfo = {
   include_chat: boolean;
   message_count: number;
   checksum: string;
+  exporter?: string | null;
 };
 type RestoreReport = {
   mode: string;
@@ -2248,12 +2249,13 @@ async function runExportWizard(): Promise<void> {
 }
 
 function backupSettingsHtml(): string {
+  const backupOwner = backupInfo?.exporter ? ` · ${t("archive.boundTo", { id: shortId(backupInfo.exporter) })}` : "";
   const backupSummary = backupInfo
     ? t("pr.verifiedBackup", {
         n: backupInfo.message_count,
         time: new Date(backupInfo.created_at * 1000).toLocaleString(),
         chat: backupInfo.include_chat ? t("pr.withChat") : t("pr.noChat"),
-      })
+      }) + backupOwner
     : t("pr.noBackupYet");
   const targetRows = exportTargets
     .map((item) => {
@@ -2273,6 +2275,7 @@ function backupSettingsHtml(): string {
     <div class="backup-section-title">${t("backupCenter.sectionChat")}</div>
     <div class="probe-box"><h3>${t("pr.backup")}</h3>
       <p>${t("pr.backupIntro")}${backupSummary}</p>
+      <p class="hint">${t("archive.qbirdIdentityHint")}</p>
       <label for="backup-password">${t("pr.backupPassword")}</label>
       <input id="backup-password" type="password" maxlength="256" autocomplete="new-password" value="${backupPassword.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}">
       <p><label><input id="backup-include-chat" type="checkbox" checked> ${t("pr.includeChat")}</label></p>
@@ -2285,6 +2288,7 @@ function backupSettingsHtml(): string {
     </div>
     <div class="probe-box"><h3>${t("导出会话")}</h3>
       <p>${t("按联系人（单聊/群聊/自聊）选择会话，导出全部聊天记录；每个会话分别生成加密的 .qchat 文件。")}</p>
+      <p class="hint">${t("archive.chatIdentityHint")}</p>
       <label for="chat-archive-password">${t("pr.archivePassword")}</label>
       <input id="chat-archive-password" type="password" maxlength="256" autocomplete="new-password">
       <div class="probe-row">
@@ -2309,6 +2313,7 @@ function backupSettingsHtml(): string {
     </div>
     <div class="probe-box"><h3>${t("导入聊天记录")}</h3>
       <p>${t("pr.archiveIntro")}</p>
+      <p class="hint">${t("archive.chatImportHint")}</p>
       <label for="chat-archive-import-password">${t("请输入导出时使用的密码")}</label>
       <input id="chat-archive-import-password" type="password" maxlength="256" autocomplete="off">
       <div class="probe-row"><button class="outline" data-action="import-chat-archive" ${chatArchiveBusy ? "disabled" : ""}>${t("pr.importArchive")}</button></div>
@@ -2328,12 +2333,13 @@ function privacySettingsHtml(): string {
   const remembered = fileAccept.remembered.length
     ? t("pr.remembered", { n: fileAccept.remembered.length })
     : t("pr.noneRemembered");
+  const backupOwner = backupInfo?.exporter ? ` · ${t("archive.boundTo", { id: shortId(backupInfo.exporter) })}` : "";
   const backupSummary = backupInfo
     ? t("pr.verifiedBackup", {
         n: backupInfo.message_count,
         time: new Date(backupInfo.created_at * 1000).toLocaleString(),
         chat: backupInfo.include_chat ? t("pr.withChat") : t("pr.noChat"),
-      })
+      }) + backupOwner
     : t("pr.noBackupYet");
   return `<div class="probe-box"><h3>${t("pr.requests")}</h3>
       <p>${t("pr.currentPolicy")}：<strong>${contactRequestMode === "auto" ? t("pr.autoAccept") : t("pr.needConfirm")}</strong>；${t("pr.lanVisibility")}：<strong>${lanVisible ? t("pr.visible") : t("pr.hidden")}</strong>。</p>
@@ -3041,7 +3047,10 @@ async function exportBackup(): Promise<void> {
     });
     backupInfo = info;
     backupPath = target;
-    backupNotice = t("status.backupGenerated", { n: info.message_count });
+    backupNotice = t("status.backupGenerated", {
+      n: info.message_count,
+      id: shortId(info.exporter || fingerprint),
+    });
   } catch (error) {
     backupNotice = trError(error, t("status.backupExportErr"));
   } finally {
@@ -3073,7 +3082,9 @@ async function inspectBackup(): Promise<void> {
       password: backupPassword,
       path: backupPath,
     });
-    backupNotice = t("密码正确，备份完整性校验通过。");
+    backupNotice = t("archive.inspectBound", {
+      id: shortId(backupInfo.exporter || fingerprint),
+    });
   } catch (error) {
     backupInfo = null;
     backupNotice = trError(error, t("校验失败"));
