@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::storage::{ArchiveExport, ArchiveImportReport, ArchiveMessage, Store};
 
 const MAGIC: &[u8; 12] = b"QBIRD-CHAT-1";
-const FORMAT_VERSION: u8 = 2;
+/// v3 binds the archive to the exporting identity fingerprint. v1/v2 are still
+/// importable for backwards compatibility but carry no ownership proof.
+const FORMAT_VERSION: u8 = 3;
 const MIN_PASSWORD: usize = 8;
 const MAX_PASSWORD: usize = 256;
 const MAX_ATTACH_TOTAL: u64 = 512 * 1024 * 1024;
@@ -27,6 +29,10 @@ struct Header {
     target: String,
     name: String,
     owner: Option<String>,
+    /// Fingerprint of the identity that exported the archive. Present from v3;
+    /// v1/v2 archives omit it and skip the ownership check.
+    #[serde(default)]
+    exporter: Option<String>,
     exported_at: i64,
     messages: Vec<ArchiveMessage>,
     #[serde(default)]
@@ -100,7 +106,7 @@ pub fn export_with_options(kind: &str, target: &str, password: &str, store: &Sto
     }
     let header = Header {
         version: FORMAT_VERSION, kind: kind.clone(), target, name: name.clone(),
-        owner, exported_at: unix_now(), messages, attachments,
+        owner, exporter: Some(self_id.to_owned()), exported_at: unix_now(), messages, attachments,
     };
     let payload = serde_json::to_vec(&header).map_err(|_| invalid("无法生成聊天记录文件"))?;
     if payload.len() as u64 > MAX_ARCHIVE { return Err("聊天记录档案超过 768 MiB 限制".into()); }
@@ -127,7 +133,16 @@ pub fn import(password: &str, path: &Path, store: &Store, self_id: &str) -> Resu
     let data = fs::read(path).map_err(|_| invalid("无法读取聊天记录文件"))?;
     let plaintext = crate::backup::decrypt_with(MAGIC, password, &data, MAX_ARCHIVE)?;
     let header: Header = serde_json::from_slice(&plaintext).map_err(|_| invalid("聊天记录内容损坏"))?;
-    if !matches!(header.version, 1 | FORMAT_VERSION) { return Err("不支持的聊天记录格式版本".into()); }
+    if !matches!(header.version, 1 | 2 | FORMAT_VERSION) { return Err("不支持的聊天记录格式版本".into()); }
+    // v3 archives are bound to the exporting identity. Refuse to restore someone
+    // else's chat history into a different identity; v1/v2 predate this field.
+    if header.version >= 3 {
+        match header.exporter.as_deref() {
+            Some(exporter) if exporter == self_id => {},
+            Some(_) => return Err("聊天记录属于另一个身份，已拒绝导入（请先还原对应身份档案）".into()),
+            None => return Err("聊天记录缺少身份归属信息，已拒绝导入".into()),
+        }
+    }
     if header.messages.len() > MAX_MESSAGES { return Err("聊天记录数量超出限制".into()); }
     let attachments = validate_attachments(&header)?;
     store.archive_import_with_attachments(&header.kind, &header.target, self_id, &header.messages, &attachments, unix_now())
@@ -223,6 +238,9 @@ mod tests {
         // Wrong password and a missing file both fail cleanly.
         assert!(import("wrongpass", &path, &store, &me).is_err());
         assert!(import("password123", &temp_file("missing"), &store, &me).is_err());
+        // A v3 archive is bound to its exporter: a different identity is refused.
+        let other_identity = "f".repeat(64);
+        assert!(import("password123", &path, &store, &other_identity).is_err());
 
         // Importing into a fresh store inserts, then a repeat only skips.
         let (target, target_path) = memory_store("target");

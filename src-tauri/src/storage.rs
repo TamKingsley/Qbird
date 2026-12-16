@@ -2137,6 +2137,119 @@ impl Store {
     /// Direct access for maintenance tasks (backup path remapping); read-write.
     pub fn raw_connection(&self) -> &rusqlite::Connection { &self.connection }
 
+    /// Pins the local identity fingerprint into `settings`. An archive checks
+    /// this first; the fallback to group membership is only for legacy databases.
+    pub fn record_self_fingerprint_once(&self, fingerprint: &str) -> Result<()> {
+        if !valid_fingerprint(fingerprint) { return Err(rusqlite::Error::InvalidQuery); }
+        self.connection.execute(
+            "INSERT OR IGNORE INTO settings(key, value) VALUES ('self_fingerprint', ?1)",
+            [fingerprint],
+        )?;
+        Ok(())
+    }
+
+    pub fn recorded_self_fingerprint(&self) -> Result<Option<String>> {
+        self.connection.query_row(
+            "SELECT value FROM settings WHERE key = 'self_fingerprint'", [], |row| row.get(0),
+        ).optional()
+    }
+
+    /// Counts messages and the conversations visible to `self_id` in one pass,
+    /// used by archive manifests so the preview matches what a restore yields.
+    pub fn archive_counts(&self, self_id: &str) -> Result<(u64, u64)> {
+        if !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
+        let messages: i64 = self.connection.query_row(
+            "SELECT (SELECT count(*) FROM direct_messages) + (SELECT count(*) FROM group_messages)
+                  + (SELECT count(*) FROM local_messages)", [], |row| row.get(0))?;
+        let conversations: i64 = self.connection.query_row(
+            "SELECT (SELECT count(*) FROM conversations WHERE hidden = 0)
+                  + (SELECT count(*) FROM direct_conversations WHERE hidden = 0)
+                  + (SELECT count(*) FROM group_members WHERE member = ?1 AND active = 1 AND hidden = 0)",
+            [self_id], |row| row.get(0))?;
+        Ok(((messages.max(0)) as u64, (conversations.max(0)) as u64))
+    }
+
+    /// Replaces the whole database with a user-archive snapshot: every table,
+    /// including `settings` (identity fingerprint, profile, onboarding). A
+    /// pre-replace snapshot is kept so a mistaken migration can be rolled back.
+    /// Unlike `restore_from` this is never a merge and never skips on conflicts.
+    pub fn replace_all_from(&mut self, snapshot: &Path, now: i64) -> Result<RestoreReport> {
+        // Keep a rollback copy only when the local database actually holds user data.
+        let has_data: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts) OR EXISTS(SELECT 1 FROM groups)
+                  OR EXISTS(SELECT 1 FROM direct_messages) OR EXISTS(SELECT 1 FROM group_messages)
+                  OR EXISTS(SELECT 1 FROM local_messages)", [], |row| row.get(0))?;
+        let mut snapshot_path = None;
+        if has_data {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos()).unwrap_or(0);
+            let target = self.data_dir.join(format!("pre-user-import-{now}-{nanos}.db"));
+            let escaped_target = target.to_string_lossy().replace('\'', "''");
+            self.connection.execute_batch(&format!("VACUUM INTO '{escaped_target}'"))?;
+            snapshot_path = Some(target.to_string_lossy().to_string());
+        }
+
+        let escaped = snapshot.to_string_lossy().replace('\'', "''");
+        self.connection.execute_batch(&format!("ATTACH DATABASE '{escaped}' AS src"))?;
+        let result = (|| -> Result<()> {
+            let tx = self.connection.unchecked_transaction()?;
+            // Delete child tables before parents to respect foreign keys, then
+            // reinsert in the same order restore_from uses.
+            tx.execute_batch(
+                "DELETE FROM main.file_transfers;
+                 DELETE FROM main.direct_messages;
+                 DELETE FROM main.direct_conversations;
+                 DELETE FROM main.group_outbox;
+                 DELETE FROM main.group_control;
+                 DELETE FROM main.group_messages;
+                 DELETE FROM main.group_members;
+                 DELETE FROM main.groups;
+                 DELETE FROM main.local_messages;
+                 DELETE FROM main.messages;
+                 DELETE FROM main.conversations;
+                 DELETE FROM main.contact_addresses;
+                 DELETE FROM main.contacts;
+                 DELETE FROM main.settings;")?;
+            tx.execute_batch(
+                "INSERT INTO main.contacts SELECT * FROM src.contacts;
+                 INSERT INTO main.contact_addresses SELECT * FROM src.contact_addresses;
+                 INSERT INTO main.conversations SELECT * FROM src.conversations;
+                 INSERT INTO main.direct_conversations SELECT * FROM src.direct_conversations;
+                 INSERT INTO main.direct_messages SELECT * FROM src.direct_messages;
+                 INSERT INTO main.file_transfers SELECT * FROM src.file_transfers;
+                 INSERT INTO main.groups SELECT * FROM src.groups;
+                 INSERT INTO main.group_members SELECT * FROM src.group_members;
+                 INSERT INTO main.group_messages SELECT * FROM src.group_messages;
+                 INSERT INTO main.messages SELECT * FROM src.messages;
+                 INSERT INTO main.settings SELECT * FROM src.settings;")?;
+            let has_recalled: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_messages', 'src') WHERE name = 'recalled_at')",
+                [], |row| row.get(0))?;
+            let recalled = if has_recalled { "recalled_at" } else { "NULL" };
+            // `local_messages` has optional columns that differ across schema versions.
+            tx.execute_batch(&format!(
+                "INSERT INTO main.local_messages(id, conversation_id, sender, body, created_at, logical, recalled_at)
+                 SELECT id, conversation_id, sender, body, created_at, logical, {recalled} FROM src.local_messages;"))?;
+            tx.execute_batch(
+                "UPDATE main.logical_clock SET value = max(value,
+                    COALESCE((SELECT max(logical) FROM main.direct_messages), 0),
+                    COALESCE((SELECT max(logical) FROM main.group_messages), 0),
+                    COALESCE((SELECT max(logical) FROM main.local_messages), 0))
+                 WHERE singleton = 1 AND value < 9223372036854775807;")?;
+            tx.commit()?;
+            Ok(())
+        })();
+        let _ = self.connection.execute_batch("DETACH DATABASE src");
+        result?;
+        let inserted: i64 = self.connection.query_row(
+            "SELECT (SELECT count(*) FROM direct_messages) + (SELECT count(*) FROM group_messages)
+                  + (SELECT count(*) FROM local_messages)", [], |row| row.get(0))?;
+        Ok(RestoreReport {
+            mode: "overwrite".into(), inserted: inserted.max(0) as u64,
+            skipped: 0, conflicts: 0, snapshot_path, restored_attachments: 0,
+        })
+    }
+
     /// Writes a consistent SQLite snapshot with `VACUUM INTO`. When chat history is
     /// excluded only contacts/groups remain; the destination must not exist yet.
     pub fn snapshot_to(&self, destination: &Path, include_chat: bool) -> Result<()> {

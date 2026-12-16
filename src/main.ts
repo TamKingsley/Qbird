@@ -2264,7 +2264,13 @@ function backupSettingsHtml(): string {
       return `<label class="export-target"><input type="checkbox" data-export-target="${escapeText(key)}" ${checked}> <span>${escapeText(item.name)}</span><small>${kindLabel}</small></label>`;
     })
     .join("");
-  return `<p>${t("备份使用密码加密并校验完整性；恢复前会校验备份文件。合并恢复会跳过相同同 ID 且内容一致的消息；覆盖恢复会先在本机保存一份恢复前快照。")}</p>
+  return `<div class="backup-center-intro">
+      <p>${t("backupCenter.intro")}</p>
+      <p class="hint">${t("backupCenter.introHint")}</p>
+    </div>
+    <div class="backup-section-title">${t("backupCenter.sectionMigration")}</div>
+    ${userArchiveSettingsHtml()}
+    <div class="backup-section-title">${t("backupCenter.sectionChat")}</div>
     <div class="probe-box"><h3>${t("pr.backup")}</h3>
       <p>${t("pr.backupIntro")}${backupSummary}</p>
       <label for="backup-password">${t("pr.backupPassword")}</label>
@@ -2309,7 +2315,10 @@ function backupSettingsHtml(): string {
       <p id="chat-archive-import-notice" role="status">${chatArchiveNotice}</p>
       <small>${t('pr.archiveHint')}</small>
     </div>
-    ${userArchiveSettingsHtml()}`;
+    <div class="backup-section-title">${t("backupCenter.sectionOthers")}</div>
+    <div class="probe-box"><h3>${t("backupCenter.othersTitle")}</h3>
+      <p>${t("backupCenter.othersHint")}</p>
+    </div>`;
 }
 
 function privacySettingsHtml(): string {
@@ -3115,6 +3124,7 @@ async function restoreBackup(overwrite: boolean): Promise<void> {
 type UserArchiveManifest = {
   format: number; exported_at: number; fingerprint: string; qbird_id: string;
   nickname: string; username: string; message_count: number; conversation_count: number;
+  contact_count: number; group_count: number;
   attachment_count: number; sticker_count: number; include_chat: boolean;
 };
 
@@ -3133,6 +3143,7 @@ function userArchiveDialogHtml(): string {
       <div><dt>${t('ua.fingerprint')}</dt><dd>${escapeText(preview.fingerprint.slice(0, 8).toUpperCase())}</dd></div>
       <div><dt>${t('ua.nickname')}</dt><dd>${escapeText(preview.nickname)}${preview.username ? ` · @${escapeText(preview.username)}` : ''}</dd></div>
       <div><dt>${t('ua.conversations')}</dt><dd>${preview.conversation_count}${preview.include_chat ? ` · ${t('ua.messages', { n: preview.message_count })}` : ''}</dd></div>
+      <div><dt>${t('ua.contacts', { n: preview.contact_count ?? 0 })}</dt><dd>${preview.contact_count ?? 0} · ${t('ua.groups', { n: preview.group_count ?? 0 })}</dd></div>
       <div><dt>${t('ua.exportedAt')}</dt><dd>${new Date(preview.exported_at * 1000).toLocaleString()}</dd></div>
     </dl>` : '';
   return `<div class="close-dialog-backdrop">
@@ -3144,8 +3155,10 @@ function userArchiveDialogHtml(): string {
       <div class="probe-row"><button class="outline" data-action="ua-pick" ${uaBusy ? 'disabled' : ''}>${uaPath ? t('ua.changeFile') : t('ua.pickFile')}</button></div>
       <p class="ua-path">${uaPath ? escapeText(uaPath) : t('ua.noFile')}</p>
       <label for="ua-password">${t('ua.password')}</label>
-      <input id="ua-password" type="password" maxlength="256" autocomplete="off" spellcheck="false" value="${escapeText(uaPassword)}">
-      <div class="probe-row"><button class="outline" data-action="ua-verify" ${uaBusy || !uaPath ? 'disabled' : ''}>${t('ua.verify')}</button></div>
+      <div class="ua-verify-row">
+        <input id="ua-password" type="password" maxlength="256" autocomplete="off" spellcheck="false" placeholder="${t('ua.password')}" value="${escapeText(uaPassword)}">
+        <button class="outline" data-action="ua-verify" ${uaBusy || !uaPath ? 'disabled' : ''}>${t('ua.verify')}</button>
+      </div>
       ${rows}
       <p class="ua-notice" role="status">${escapeText(uaNotice)}</p>
       <small>${t('ua.warning')}</small>
@@ -5426,7 +5439,18 @@ function setAppMarkup(markup: string): void {
   app.replaceChildren(template.content);
 }
 
+/// Tracks the last rendered view so an in-place re-render (e.g. a validation
+/// notice while exporting conversations) keeps its scroll offset. Switching
+/// tabs or pages produces a different key and intentionally starts at the top.
+let lastRenderViewKey = "";
+
 function render(): void {
+  const viewKey = page === "settings" ? `settings:${settingsTab}` : page;
+  const keepScroll = page === "settings" && viewKey === lastRenderViewKey;
+  const savedScroll = keepScroll
+    ? (app.querySelector<HTMLElement>(".workspace-doc")?.scrollTop ?? 0)
+    : 0;
+  lastRenderViewKey = viewKey;
   if (lockState.locked) {
     document.dispatchEvent(new Event("qbird:lock"));
     workspace.suspend();
@@ -5472,6 +5496,10 @@ function render(): void {
           : page === "messages" && groupChat.groupId ? groupChat.view() : page === "messages" && direct.peer ? direct.view() : page === "messages" && selfOpen ? selfChatView() : page === "discover" ? discoveryView() : page === "settings" ? settingsView() : page === "profile" ? profileView() : page === "contacts" ? contactsPageView() : page === "about" ? aboutView() : `<section class="empty"><div class="empty-mark">${icon("spark")}</div><h2>${current.heading()}</h2><p>${current.copy()}</p></section>`}
       </main>
     </div>`);
+  if (savedScroll > 0) {
+    const doc = app.querySelector<HTMLElement>(".workspace-doc");
+    if (doc) doc.scrollTop = savedScroll;
+  }
   if (page === "contacts") watchContactsScroll();
   if (page === "discover") {
     paintLan();
@@ -7040,6 +7068,14 @@ if (isTauri()) {
   }).catch(() => undefined);
   void listen<{ id: string }>("qbird://open-tasks", (event) => {
     void openTaskWindow(event.payload.id).catch((error) => workspace.notify(displayError(error)));
+  }).catch(() => undefined);
+  // Task center's device-change banner asks to restore the identity archive;
+  // route it straight to the backup & migration wizard in the main window.
+  void listen("qbird://open-backup", () => {
+    settingsTab = "backup";
+    page = "settings";
+    menuOpen = false;
+    render();
   }).catch(() => undefined);
   // Inline task panel: Tauri events only reach the window's top-level document,
   // so an <iframe>-hosted task center never sees them. Forward the task events

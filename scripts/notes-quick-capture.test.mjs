@@ -62,8 +62,9 @@ test("pinned sticky keeps conversation jump and theme-aware appearance controls"
   assert.match(notes, /updateShellChrome/);
   assert.match(notes, /notes-version/);
   assert.doesNotMatch(notes, /notes-backup-hint/);
-  assert.match(notes, /v1_notes_write_json/);
-  assert.match(notes, /v1_notes_read_json/);
+  assert.match(notes, /v1_data_archive_export/);
+  assert.match(notes, /v1_data_archive_import/);
+  assert.match(notes, /v1_notes_read_json/); // legacy plain JSON still readable
   assert.match(css, /\.sticky-shell\[data-color="mint"\]/);
   assert.match(css, /--surface-warm/);
 });

@@ -56,6 +56,10 @@ pub struct UserArchiveManifest {
     #[serde(default)]
     pub conversation_count: u64,
     #[serde(default)]
+    pub contact_count: u64,
+    #[serde(default)]
+    pub group_count: u64,
+    #[serde(default)]
     pub attachment_count: u64,
     #[serde(default)]
     pub sticker_count: u64,
@@ -113,6 +117,8 @@ pub fn export(
         let (_, payload) = backup::build_payload(&snapshot, include_chat, message_count, exported_at);
         let fingerprint = identity.fingerprint();
         let (_, conversation_count) = store.archive_counts(&fingerprint).map_err(|_| invalid("无法统计数据量"))?;
+        let contact_count = store.list_contacts().map_err(|_| invalid("无法统计好友"))?.len() as u64;
+        let group_count = store.list_groups(&fingerprint).map_err(|_| invalid("无法统计群组"))?.len() as u64;
         let profile = store.get_profile().map_err(|_| invalid("无法读取个人资料"))?;
         let files = if include_chat { backup::collect_attachments(store)? } else { Vec::new() };
         let extras = collect_extras(store.data_dir())?;
@@ -126,6 +132,8 @@ pub fn export(
             username: profile.username,
             message_count,
             conversation_count,
+            contact_count,
+            group_count,
             attachment_count: files.len() as u64,
             sticker_count,
             include_chat,
@@ -333,8 +341,10 @@ mod tests {
         let manifest = UserArchiveManifest {
             format: FORMAT_VERSION, exported_at: 1, fingerprint: fingerprint.clone(),
             qbird_id: crate::app_state::qbird_id(&fingerprint), nickname: "Alex".into(), username: "alex_demo".into(),
-            message_count: messages, conversation_count: conversations, attachment_count: 0,
-            sticker_count: 0, include_chat: true,
+            message_count: messages, conversation_count: conversations,
+            contact_count: store.list_contacts().unwrap().len() as u64,
+            group_count: store.list_groups(&fingerprint).unwrap().len() as u64,
+            attachment_count: 0, sticker_count: 0, include_chat: true,
         };
         let bundle = UserArchiveBundle {
             manifest: manifest.clone(), snapshot_b64: crate::base64::encode(&payload),
