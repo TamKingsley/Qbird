@@ -31,7 +31,14 @@ type PostImage = {
   thumb: string;
 };
 type Like = { actor: string; createdAt: number };
-type Comment = { id: string; actor: string; body: string; replyTo: string; createdAt: number };
+type Comment = {
+  id: string;
+  actor: string;
+  body: string;
+  replyTo: string;
+  createdAt: number;
+  deletedAt: number | null;
+};
 type Post = {
   id: string;
   author: string;
@@ -445,13 +452,18 @@ function postCard(post: Post): string {
           ? `<div class="moments-comments">${post.comments
               .map((c) => {
                 const target = c.replyTo ? post.comments.find((x) => x.id === c.replyTo) : null;
-                return `<div class="moments-comment">
-                  <span class="moments-comment-text">${
-                    target
-                      ? `<b class="moments-comment-name">${escapeText(contactName(c.actor))}</b><em class="moments-comment-replyto">${t("回复")}</em><b class="moments-comment-name">${escapeText(contactName(target.actor))}</b>`
-                      : `<b class="moments-comment-name">${escapeText(contactName(c.actor))}</b>`
-                  }：${escapeText(c.body)}</span>
-                  <button class="moments-reply-btn" data-action="reply" data-post="${escapeText(post.id)}" data-comment="${escapeText(c.id)}" data-name="${escapeText(contactName(c.actor))}">${t("回复")}</button>
+                // A reply to a deleted comment shows a tombstone notice instead
+                // of a broken "回复 ：" with no name.
+                const replyToHtml = c.replyTo
+                  ? target
+                    ? `<em class="moments-comment-replyto">${t("回复")}</em><b class="moments-comment-name">${escapeText(contactName(target.actor))}</b>`
+                    : `<em class="moments-comment-replyto">${t("回复")}</em><span class="moments-comment-deleted-target">${t("该评论已被删除")}</span>`
+                  : "";
+                const mine = c.actor === me;
+                return `<div class="moments-comment ${c.deletedAt ? "deleted" : ""}">
+                  <span class="moments-comment-text"><b class="moments-comment-name">${escapeText(contactName(c.actor))}</b>${replyToHtml}：${c.deletedAt ? `<span class="moments-comment-deleted">${t("该评论已被删除")}</span>` : escapeText(c.body)}</span>
+                  ${c.deletedAt ? "" : `<button class="moments-reply-btn" data-action="reply" data-post="${escapeText(post.id)}" data-comment="${escapeText(c.id)}" data-name="${escapeText(contactName(c.actor))}">${t("回复")}</button>`}
+                  ${mine && !c.deletedAt ? `<button class="moments-comment-del" data-action="delete-comment" data-post="${escapeText(post.id)}" data-comment="${escapeText(c.id)}" title="${t("删除评论")}" aria-label="${t("删除评论")}">×</button>` : ""}
                 </div>`;
               })
               .join("")}</div>`
@@ -815,6 +827,20 @@ async function handleAction(action: string, node: HTMLElement): Promise<void> {
         render();
       }
       openPanel = null;
+      break;
+    }
+    case "delete-comment": {
+      if (!(await askConfirm(t("确定删除这条评论？")))) break;
+      try {
+        await invoke("v1_moments_delete_comment", {
+          postId,
+          commentId: node.dataset.comment ?? "",
+        });
+        await loadPosts();
+      } catch (error) {
+        status = String(error);
+        render();
+      }
       break;
     }
     case "export-archive":

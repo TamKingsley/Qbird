@@ -103,6 +103,13 @@ pub fn v1_moments_publish(
     images: Vec<ImageInput>,
 ) -> Result<MomentPost, String> {
     let me = self_fingerprint(&app_state);
+    // Freeze group names to member fingerprints so visibility is enforced by
+    // the same identity the P2P layer authenticates.
+    let groups = if visibility == "groups" {
+        resolve_group_fingerprints(&app_state, &groups)
+    } else {
+        groups
+    };
     let input = NewMoment {
         text,
         visibility,
@@ -118,11 +125,17 @@ pub fn v1_moments_publish(
 #[tauri::command]
 pub fn v1_moments_set_visibility(
     state: tauri::State<'_, MomentsState>,
+    app_state: tauri::State<'_, crate::app_state::AppState>,
     id: String,
     visibility: String,
     groups: Vec<String>,
     allowed: Vec<String>,
 ) -> Result<(), String> {
+    let groups = if visibility == "groups" {
+        resolve_group_fingerprints(&app_state, &groups)
+    } else {
+        groups
+    };
     store(&state)?.set_visibility(&id, &visibility, &groups, &allowed)?;
     // The author's new policy takes effect immediately: tell peers to drop
     // their cached copy so a stale snapshot cannot keep showing a now-private
@@ -233,6 +246,36 @@ fn state_store<'a>(
         .store
         .lock()
         .map_err(|_| "本地存储不可用".to_owned())
+}
+
+/// Resolves selected group *names* to the fingerprints of the verified
+/// contacts in those groups. Group labels are a local-only concept, so the
+/// author freezes them into fingerprints at publish time: the viewer is then
+/// matched by the identity the transport already authenticated.
+fn resolve_group_fingerprints(
+    app_state: &tauri::State<'_, crate::app_state::AppState>,
+    groups: &[String],
+) -> Vec<String> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    let Ok(guard) = state_store(app_state) else {
+        return Vec::new();
+    };
+    let Ok(contacts) = guard.list_contacts() else {
+        return Vec::new();
+    };
+    contacts
+        .into_iter()
+        .filter(|c| c.trust_state == "verified")
+        .filter(|c| {
+            c.category
+                .as_ref()
+                .map(|cat| groups.iter().any(|g| g == cat))
+                .unwrap_or(false)
+        })
+        .map(|c| c.fingerprint)
+        .collect()
 }
 
 /// Marks the current cache as seen, clearing the sidebar badge.

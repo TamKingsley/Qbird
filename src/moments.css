@@ -620,6 +620,31 @@
   font-weight: 500;
   margin-right: 2px;
 }
+.moments-comment.deleted .moments-comment-name,
+.moments-comment-deleted,
+.moments-comment-deleted-target {
+  color: var(--muted);
+  font-style: italic;
+}
+.moments-comment-del {
+  flex: none;
+  padding: 0 3px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.2;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.moments-comment:hover .moments-comment-del,
+.moments-comment-del:focus-visible {
+  opacity: 1;
+}
+.moments-comment-del:hover {
+  color: var(--danger);
+}
 .moments-comment-replyto {
   color: var(--muted);
   font-style: normal;

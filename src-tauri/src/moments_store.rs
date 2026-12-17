@@ -94,6 +94,10 @@ pub struct MomentComment {
     #[serde(default)]
     pub reply_to: String,
     pub created_at: i64,
+    /// Soft-delete marker. A deleted comment stays as a tombstone so replies
+    /// can still resolve their target and show "该评论已被删除".
+    #[serde(default)]
+    pub deleted_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,7 +253,8 @@ impl MomentsStore {
                 actor TEXT NOT NULL,
                 body TEXT NOT NULL,
                 reply_to TEXT NOT NULL DEFAULT '',
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                deleted_at INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_post_comments ON post_comments(post_id, created_at);
             CREATE TABLE IF NOT EXISTS meta (
@@ -271,6 +276,20 @@ impl MomentsStore {
         if !has_reply_to {
             self.conn
                 .execute_batch("ALTER TABLE post_comments ADD COLUMN reply_to TEXT NOT NULL DEFAULT '';")
+                .map_err(|e| format!("好友圈数据库迁移失败: {e}"))?;
+        }
+        // v3: soft-deleted comment tombstones (same idempotent guard).
+        let has_deleted_at: bool = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('post_comments') WHERE name = 'deleted_at'",
+                [],
+                |row| row.get::<_, i64>(0).map(|n| n > 0),
+            )
+            .unwrap_or(false);
+        if !has_deleted_at {
+            self.conn
+                .execute_batch("ALTER TABLE post_comments ADD COLUMN deleted_at INTEGER;")
                 .map_err(|e| format!("好友圈数据库迁移失败: {e}"))?;
         }
         Ok(())
@@ -386,7 +405,7 @@ impl MomentsStore {
     fn comments(&self, post_id: &str) -> Result<Vec<MomentComment>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, actor, body, reply_to, created_at FROM post_comments WHERE post_id = ?1 ORDER BY created_at ASC")
+            .prepare("SELECT id, actor, body, reply_to, created_at, deleted_at FROM post_comments WHERE post_id = ?1 ORDER BY created_at ASC")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![post_id], |row| {
@@ -396,6 +415,7 @@ impl MomentsStore {
                     body: row.get(2)?,
                     reply_to: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     created_at: row.get(4)?,
+                    deleted_at: row.get(5)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -422,10 +442,9 @@ impl MomentsStore {
         match Visibility::parse(&post.visibility) {
             Visibility::Private => false,
             Visibility::Public | Visibility::Friends => true,
-            Visibility::Groups => post
-                .groups
-                .iter()
-                .any(|group| !group.is_empty() && viewer == group),
+            // Group names were resolved to member fingerprints at publish
+            // time, so compare against the authenticated viewer identity.
+            Visibility::Groups => post.groups.iter().any(|fp| !fp.is_empty() && viewer == fp),
             Visibility::Specified => post.allowed.iter().any(|fp| fp == viewer),
         }
     }
@@ -616,6 +635,7 @@ impl MomentsStore {
             body: body.to_owned(),
             reply_to,
             created_at: now_secs(),
+            deleted_at: None,
         };
         self.conn
             .execute(
@@ -633,12 +653,15 @@ impl MomentsStore {
         Ok(comment)
     }
 
+    /// Marks one of our own comments as deleted. The row is kept as a tombstone
+    /// so a reply that targets it can still resolve and show a deletion notice.
     pub fn delete_comment(&self, post_id: &str, comment_id: &str, actor: &str) -> Result<(), String> {
         let changed = self
             .conn
             .execute(
-                "DELETE FROM post_comments WHERE id = ?1 AND post_id = ?2 AND actor = ?3",
-                params![comment_id, post_id, actor],
+                "UPDATE post_comments SET deleted_at = ?1, body = ''
+                 WHERE id = ?2 AND post_id = ?3 AND actor = ?4 AND deleted_at IS NULL",
+                params![now_secs(), comment_id, post_id, actor],
             )
             .map_err(|e| e.to_string())?;
         if changed == 0 {
@@ -727,8 +750,8 @@ impl MomentsStore {
             }
             for comment in &post.comments {
                 tx.execute(
-                    "INSERT OR REPLACE INTO post_comments(id, post_id, actor, body, reply_to, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![comment.id, post.id, comment.actor, comment.body, comment.reply_to, comment.created_at],
+                    "INSERT OR REPLACE INTO post_comments(id, post_id, actor, body, reply_to, created_at, deleted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![comment.id, post.id, comment.actor, comment.body, comment.reply_to, comment.created_at, comment.deleted_at],
                 )
                 .map_err(|e| e.to_string())?;
             }
@@ -1048,5 +1071,61 @@ mod tests {
             .add_comment(&posts[0].id, "carol", "reply", &posts[0].comments[0].id)
             .unwrap();
         assert_eq!(reply.reply_to, posts[0].comments[0].id);
+    }
+
+    #[test]
+    fn deleted_comment_keeps_tombstone_for_replies() {
+        let dir = temp_dir("delcomment");
+        let store = MomentsStore::open(&dir).unwrap();
+        let post = store
+            .create(
+                "alice",
+                &NewMoment {
+                    text: "x".into(),
+                    visibility: "public".into(),
+                    groups: vec![],
+                    allowed: vec![],
+                    images: vec![],
+                },
+            )
+            .unwrap();
+        let first = store.add_comment(&post.id, "bob", "original", "").unwrap();
+        store
+            .add_comment(&post.id, "carol", "reply", &first.id)
+            .unwrap();
+        // Only the author of a comment may delete it.
+        assert!(store.delete_comment(&post.id, &first.id, "carol").is_err());
+        store.delete_comment(&post.id, &first.id, "bob").unwrap();
+        let comments = store.get(&post.id).unwrap().unwrap().comments;
+        assert_eq!(comments.len(), 2);
+        assert!(comments[0].deleted_at.is_some());
+        assert!(comments[0].body.is_empty());
+        // The reply still resolves its target id and can show a tombstone.
+        assert_eq!(comments[1].reply_to, first.id);
+    }
+
+    #[test]
+    fn group_visibility_matches_fingerprint_not_group_name() {
+        let dir = temp_dir("groupvis");
+        let store = MomentsStore::open(&dir).unwrap();
+        let post = store
+            .create(
+                "alice",
+                &NewMoment {
+                    text: "x".into(),
+                    visibility: "groups".into(),
+                    // Command layer resolves names to fingerprints; the store
+                    // stores and matches fingerprints only.
+                    groups: vec!["fingerprint-bob".into()],
+                    allowed: vec![],
+                    images: vec![],
+                },
+            )
+            .unwrap();
+        assert!(MomentsStore::can_view(&post, "fingerprint-bob"));
+        assert!(!MomentsStore::can_view(&post, "fingerprint-carol"));
+        assert!(!MomentsStore::can_view(&post, "friends"));
+        assert!(store.snapshot_for("fingerprint-bob").unwrap().len() == 1);
+        assert!(store.snapshot_for("fingerprint-carol").unwrap().is_empty());
     }
 }
