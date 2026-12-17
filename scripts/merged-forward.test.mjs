@@ -134,3 +134,47 @@ test("forwarding a mixed bubble requeues it as one mixed message", () => {
     assert.ok(src.includes("v1_queue_group_mixed"), `${name} must reuse the group mixed queue`);
   }
 });
+
+test("chat-log cards can be deleted and leave no orphan bundle", () => {
+  const direct = read("../src/direct_chat.ts");
+  const group = read("../src/group_chat.ts");
+  const storage = read("../src-tauri/src/storage.rs");
+  // Direct chat paints forward cards on their own body, which needs a menu;
+  // group chat paints them inside the shared bubble that already owns one.
+  const directBranch = direct.slice(direct.indexOf("isForwardCard(message.id)"));
+  assert.match(
+    directBranch,
+    /body\.addEventListener\("contextmenu", \(event\) => this\.textMenu\(event, message\)\)/,
+    "direct forward cards must expose the delete menu",
+  );
+  assert.match(
+    group,
+    /bubble\.addEventListener\('contextmenu', \(event\) => this\.textMenu\(event, menuMessage\)\)/,
+    "group forward cards inherit the bubble delete menu",
+  );
+  assert.ok(
+    storage.includes("DELETE FROM forward_entries WHERE message_id = ?1"),
+    "deleting a message must drop its bundle",
+  );
+  assert.ok(
+    storage.includes("DELETE FROM file_transfers WHERE message_id = ?1") &&
+      storage.includes("DELETE FROM direct_messages WHERE peer = ?1 AND id = ?2"),
+    "direct delete must clear FK-guarded transfer rows first",
+  );
+});
+
+test("removing a contact tombstones it instead of a blocked hard delete", () => {
+  const storage = read("../src-tauri/src/storage.rs");
+  assert.ok(
+    storage.includes("trust_state IN ('pending', 'verified', 'removed')"),
+    "a removed trust state keeps history rows FK-valid",
+  );
+  assert.ok(
+    storage.includes("SET trust_state = 'removed' WHERE fingerprint = ?1"),
+    "contact removal must tombstone the row",
+  );
+  assert.ok(
+    storage.includes("WHERE trust_state != 'removed' ORDER BY display_name"),
+    "address book must hide removed contacts",
+  );
+});
