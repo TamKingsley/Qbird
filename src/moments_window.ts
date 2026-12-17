@@ -2,9 +2,10 @@
 /// in the main app. Own posts come from moments.db; friends' posts come from a
 /// volatile in-memory snapshot on the Rust side, refreshed on open.
 ///
-/// This file is the entire UI half of the feature. Together with moments.css,
-/// moments.html, moments_bridge.ts and the Rust modules it can be removed
-/// without touching chat, notes or tasks.
+/// UX v2: collapsed one-line composer, masonry feed with incremental refresh,
+/// stable gradient avatars with click-to-view a person's circle, and
+/// choice-based settings (no free-text prompts). This is the entire UI half
+/// of the feature and can be removed with moments.css / moments_bridge.ts.
 import "./style.css";
 import "./moments.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -50,6 +51,8 @@ type Contact = {
 type DraftImage = { name: string; thumb: string; dataUrl: string };
 
 const app = document.querySelector<HTMLElement>("#app")!;
+/** True only in the standalone window; embedded mode uses the main-app sidebar. */
+const standalone = window.parent === window;
 
 let me = "";
 let posts: Post[] = [];
@@ -58,90 +61,40 @@ let settings: MomentsSettings = { notifyMode: "all", followed: [] };
 let status = "";
 let busy = false;
 
-// Composer draft state
 let draftText = "";
 let draftImages: DraftImage[] = [];
 let draftVisibility: MomentsVisibility = "public";
 let draftGroups: string[] = [];
 let draftAllowed: string[] = [];
+let composerExpanded = false;
 
-// Avatar cache: fingerprint -> object URL (or null when unavailable)
+let viewAuthor: string | null = null;
+/** "single" = WeChat-style single column; "waterfall" = multi-column masonry. */
+let feedView: "single" | "waterfall" = readFeedView();
+
+function readFeedView(): "single" | "waterfall" {
+  try {
+    return localStorage.getItem("moments_feed_view") === "single" ? "single" : "waterfall";
+  } catch {
+    return "waterfall";
+  }
+}
+let newCount = 0;
+let knownIds = new Set<string>();
+let openPanel: "settings" | "archive" | "post" | null = null;
+let panelPostId = "";
+
 const avatars = new Map<string, string | null>();
-
-/// Minimal in-app dialogs (the project forbids native prompt/confirm/alert).
-/// Self-contained so the feature stays decoupled from the notes window.
-function askConfirm(message: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "moments-dialog-overlay";
-    const card = document.createElement("div");
-    card.className = "moments-dialog";
-    const label = document.createElement("p");
-    label.textContent = message;
-    const actions = document.createElement("div");
-    actions.className = "moments-dialog-actions";
-    const cancel = document.createElement("button");
-    cancel.className = "moments-btn";
-    cancel.textContent = t("取消");
-    const ok = document.createElement("button");
-    ok.className = "moments-btn primary";
-    ok.textContent = t("确定");
-    actions.append(cancel, ok);
-    card.append(label, actions);
-    overlay.append(card);
-    const close = (value: boolean) => {
-      overlay.remove();
-      resolve(value);
-    };
-    cancel.addEventListener("click", () => close(false));
-    ok.addEventListener("click", () => close(true));
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) close(false);
-    });
-    document.body.append(overlay);
-    ok.focus();
-  });
-}
-
-function askPrompt(message: string, value = ""): Promise<string | null> {
-  return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "moments-dialog-overlay";
-    const card = document.createElement("div");
-    card.className = "moments-dialog";
-    const label = document.createElement("p");
-    label.textContent = message;
-    const input = document.createElement("input");
-    input.className = "moments-input";
-    input.value = value;
-    input.autocomplete = "off";
-    const actions = document.createElement("div");
-    actions.className = "moments-dialog-actions";
-    const cancel = document.createElement("button");
-    cancel.className = "moments-btn";
-    cancel.textContent = t("取消");
-    const ok = document.createElement("button");
-    ok.className = "moments-btn primary";
-    ok.textContent = t("确定");
-    actions.append(cancel, ok);
-    card.append(label, input, actions);
-    overlay.append(card);
-    const close = (result: string | null) => {
-      overlay.remove();
-      resolve(result);
-    };
-    cancel.addEventListener("click", () => close(null));
-    ok.addEventListener("click", () => close(input.value));
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") close(input.value);
-    });
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) close(null);
-    });
-    document.body.append(overlay);
-    input.focus();
-  });
-}
+const AVATAR_GRADIENTS: [string, string][] = [
+  ["#7aa2ff", "#4a7cf0"],
+  ["#ffb37a", "#ff7a45"],
+  ["#8fe0b0", "#2fbf71"],
+  ["#c4a3ff", "#8b5cf6"],
+  ["#7dd3fc", "#0ea5e9"],
+  ["#fcd34d", "#f59e0b"],
+  ["#f9a8d4", "#ec4899"],
+  ["#5eead4", "#14b8a6"],
+];
 
 function escapeText(value: string): string {
   return value
@@ -181,6 +134,14 @@ function visibilityLabel(value: string): string {
   }
 }
 
+/** Stable gradient per identity so a missing avatar is never a grey blank. */
+function avatarGradient(fingerprint: string): string {
+  let hash = 0;
+  for (const ch of fingerprint) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  const [from, to] = AVATAR_GRADIENTS[hash % AVATAR_GRADIENTS.length];
+  return `linear-gradient(135deg, ${from}, ${to})`;
+}
+
 async function loadAvatar(fingerprint: string): Promise<void> {
   if (!isTauri() || avatars.has(fingerprint)) return;
   avatars.set(fingerprint, null);
@@ -206,80 +167,52 @@ async function loadAvatar(fingerprint: string): Promise<void> {
   }
 }
 
-function avatarHtml(fingerprint: string, small = false): string {
+function avatarHtml(fingerprint: string, small = false, clickable = false): string {
+  const cls = small ? "moments-avatar-sm" : "moments-avatar";
+  const name = contactName(fingerprint);
+  const initial = fingerprint === me ? "我" : Array.from(name.trim())[0]?.toUpperCase() || "?";
+  const style = `background:${avatarGradient(fingerprint)}`;
+  const attr = clickable
+    ? ` data-action="view-author" data-author="${escapeText(fingerprint)}" role="button" tabindex="0" title="${escapeText(t("查看 {name} 的好友圈", { name }))}"`
+    : "";
   const url = avatars.get(fingerprint);
-  const name = escapeText(contactName(fingerprint));
-  if (url)
-    return `<img class="${small ? "moments-avatar-sm" : "moments-avatar"}" src="${escapeText(url)}" alt="${name}">`;
-  return `<span class="${small ? "moments-avatar-sm" : "moments-avatar"}" style="display:inline-flex;align-items:center;justify-content:center;background:var(--line)">${escapeText(name.slice(0, 1))}</span>`;
+  if (url) {
+    return `<img class="${cls}${clickable ? " clickable" : ""}"${attr} src="${escapeText(url)}" alt="${escapeText(name)}">`;
+  }
+  return `<span class="${cls}${clickable ? " clickable" : ""}"${attr} style="${style}">${escapeText(initial)}</span>`;
 }
 
 function render(): void {
-  const picker =
-    draftVisibility === "specified"
-      ? `<div class="moments-setting-row"><span class="moments-label">${t("可见好友")}：</span><div class="moments-follow-list">
-        ${
-          contacts
-            .filter((c) => c.trust_state === "verified")
-            .map((c) => {
-              const on = draftAllowed.includes(c.fingerprint);
-              return `<button class="moments-chip ${on ? "on" : ""}" data-action="pick-allowed" data-fp="${escapeText(c.fingerprint)}">${escapeText(c.remark || c.display_name)}</button>`;
-            })
-            .join("") || `<span class="moments-hint">${t("暂无好友")}</span>`
-        }
-      </div></div>`
-      : draftVisibility === "groups"
-        ? `<div class="moments-setting-row">${groupPickerHtml()}</div>`
-        : "";
+  const scroll = app.querySelector<HTMLElement>(".moments-scroll");
+  const savedScroll = scroll?.scrollTop ?? 0;
 
-  const grid = draftImages
-    .map(
-      (image, index) => `
-    <div class="moments-grid-item" draggable="true" data-action="grid" data-index="${index}">
-      <img src="${escapeText(image.thumb)}" alt="${escapeText(image.name)}">
-      <button class="moments-grid-remove" data-action="remove-image" data-index="${index}" aria-label="${t("移除图片")}">×</button>
-    </div>`,
-    )
-    .join("");
-  const addTile =
-    draftImages.length < 9
-      ? `<button class="moments-grid-add" data-action="add-image" aria-label="${t("添加图片")}">＋</button>`
-      : "";
+  const visible = viewAuthor ? posts.filter((p) => p.author === viewAuthor) : posts;
+  const feedClass = feedView === "waterfall" ? "moments-masonry" : "moments-feed";
+  const body = visible.length
+    ? `<div class="${feedClass}">${visible.map(postCard).join("")}</div>`
+    : `<div class="moments-empty">${t("还没有动态，下拉刷新或稍后再来。")}</div>`;
 
   app.innerHTML = `
     <div class="moments-shell">
-      <header class="moments-topbar">
-        <h1>${t("好友圈")}</h1>
-        <span class="moments-spacer"></span>
-        <button class="moments-btn ghost" data-action="settings" aria-label="${t("提醒设置")}">${t("提醒设置")}</button>
-        <button class="moments-btn ghost" data-action="refresh" aria-label="${t("刷新")}">${t("刷新")}</button>
-        <button class="moments-btn ghost" data-action="archive" aria-label="${t("归档")}">${t("归档")}</button>
-      </header>
-      <div class="moments-scroll">
-        <div class="moments-column">
-          <section class="moments-compose">
-            <textarea id="moments-text" maxlength="2000" placeholder="${t("分享新鲜事…")}">${escapeText(draftText)}</textarea>
-            <div class="moments-grid">${grid}${addTile}</div>
-            <div class="moments-compose-row">
-              <span class="moments-label">${t("谁可以看")}：</span>
-              <select class="moments-select" id="moments-visibility">
-                ${(["public", "friends", "groups", "specified", "private"] as MomentsVisibility[])
-                  .map(
-                    (v) =>
-                      `<option value="${v}" ${v === draftVisibility ? "selected" : ""}>${visibilityLabel(v)}</option>`,
-                  )
-                  .join("")}
-              </select>
-              <span class="moments-spacer"></span>
-              <button class="moments-btn primary" data-action="publish" ${busy ? "disabled" : ""}>${t("发布")}</button>
-            </div>
-            ${picker}
-            <div class="moments-status">${escapeText(status)}</div>
-          </section>
-          ${posts.length ? posts.map(postCard).join("") : `<div class="moments-empty">${t("还没有动态，点右上角刷新拉取好友的内容。")}</div>`}
+      ${standalone ? miniRail() : ""}
+      <div class="moments-main">
+        <header class="moments-topbar"><h1>${t("好友圈")}</h1></header>
+        ${viewAuthor ? authorBar(viewAuthor) : ""}
+        <div class="moments-scroll">
+          ${newCount > 0 && !viewAuthor ? `<button class="moments-newbar" data-action="scroll-top">↑ ${t("有 {n} 条新动态，点击查看", { n: newCount })}</button>` : ""}
+          <div class="moments-column">
+            ${viewBarHtml()}
+            ${composerHtml()}
+            ${body}
+          </div>
         </div>
       </div>
+      ${panelHtml()}
     </div>`;
+
+  const nextScroll = app.querySelector<HTMLElement>(".moments-scroll");
+  if (nextScroll) nextScroll.scrollTop = savedScroll;
+  if (composerExpanded) app.querySelector<HTMLTextAreaElement>("#moments-text")?.focus();
 
   bindEvents();
   for (const post of posts) {
@@ -287,6 +220,109 @@ function render(): void {
     if (post.author !== me) void loadAvatar(post.author);
   }
   for (const fp of settings.followed) void loadAvatar(fp);
+}
+
+function viewBarHtml(): string {
+  return `<div class="moments-viewbar" role="group" aria-label="${t("视图切换")}">
+    <button data-action="set-view" data-view="single" class="${feedView === "single" ? "on" : ""}" title="${t("单列视图")}">${iconSingle()}<span>${t("单列")}</span></button>
+    <button data-action="set-view" data-view="waterfall" class="${feedView === "waterfall" ? "on" : ""}" title="${t("多列瀑布流")}">${iconWaterfall()}<span>${t("多列")}</span></button>
+  </div>`;
+}
+
+function iconSingle(): string {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="6" rx="1.4"/><rect x="5" y="14" width="14" height="6" rx="1.4"/></svg>`;
+}
+function iconWaterfall(): string {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="9" rx="1.2"/><rect x="14" y="4" width="6" height="6" rx="1.2"/><rect x="4" y="16" width="6" height="4" rx="1.2"/><rect x="14" y="13" width="6" height="7" rx="1.2"/></svg>`;
+}
+
+function miniRail(): string {
+  return `<nav class="moments-minirail" aria-label="${t("好友圈操作")}">
+    <button data-action="settings" title="${t("提醒设置")}" aria-label="${t("提醒设置")}">${iconBell()}</button>
+    <button data-action="refresh" title="${t("刷新")}" aria-label="${t("刷新")}">${iconRefresh()}</button>
+    <button data-action="archive" title="${t("归档")}" aria-label="${t("归档")}">${iconArchive()}</button>
+  </nav>`;
+}
+
+function iconBell(): string {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>`;
+}
+function iconRefresh(): string {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>`;
+}
+function iconArchive(): string {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>`;
+}
+
+function authorBar(author: string): string {
+  return `<div class="moments-authorbar">
+    <button data-action="view-all" class="moments-btn ghost">← ${t("返回全部")}</button>
+    ${avatarHtml(author, true)}
+    <strong>${escapeText(contactName(author))}${t("的好友圈")}</strong>
+  </div>`;
+}
+
+function composerHtml(): string {
+  if (!composerExpanded) {
+    return `<section class="moments-compose collapsed" data-action="expand-composer" role="button" tabindex="0">
+      <span class="moments-compose-ph">${t("分享新鲜事…")}</span>
+      <button class="moments-btn tiny" data-action="expand-composer">${t("图片")}</button>
+      <button class="moments-btn tiny" data-action="expand-composer">${t("谁可以看")}</button>
+      <button class="moments-btn primary tiny" data-action="expand-composer">${t("发布")}</button>
+    </section>`;
+  }
+
+  const picker =
+    draftVisibility === "specified"
+      ? `<div class="moments-setting-row"><span class="moments-label">${t("可见好友")}：</span><div class="moments-follow-list">
+          ${
+            contacts
+              .filter((c) => c.trust_state === "verified")
+              .map((c) => {
+                const on = draftAllowed.includes(c.fingerprint);
+                return `<button class="moments-chip ${on ? "on" : ""}" data-action="pick-allowed" data-fp="${escapeText(c.fingerprint)}">${escapeText(c.remark || c.display_name)}</button>`;
+              })
+              .join("") || `<span class="moments-hint">${t("暂无好友")}</span>`
+          }
+        </div></div>`
+      : draftVisibility === "groups"
+        ? `<div class="moments-setting-row">${groupPickerHtml()}</div>`
+        : "";
+
+  const thumbs = draftImages
+    .map(
+      (image, index) => `
+      <div class="moments-thumb" draggable="true" data-action="grid" data-index="${index}">
+        <img src="${escapeText(image.thumb)}" alt="${escapeText(image.name)}">
+        <button class="moments-grid-remove" data-action="remove-image" data-index="${index}" aria-label="${t("移除图片")}">×</button>
+      </div>`,
+    )
+    .join("");
+  const addTile =
+    draftImages.length < 9
+      ? `<button class="moments-thumb add" data-action="add-image" aria-label="${t("添加图片")}">＋</button>`
+      : "";
+
+  return `<section class="moments-compose expanded">
+    <textarea id="moments-text" maxlength="2000" placeholder="${t("这一刻的想法…")}">${escapeText(draftText)}</textarea>
+    <div class="moments-thumbs">${thumbs}${addTile}</div>
+    <div class="moments-compose-row">
+      <span class="moments-label">${t("谁可以看")}：</span>
+      <select class="moments-select" id="moments-visibility">
+        ${(["public", "friends", "groups", "specified", "private"] as MomentsVisibility[])
+          .map(
+            (v) =>
+              `<option value="${v}" ${v === draftVisibility ? "selected" : ""}>${visibilityLabel(v)}</option>`,
+          )
+          .join("")}
+      </select>
+      <span class="moments-spacer"></span>
+      <button class="moments-btn ghost tiny" data-action="collapse-composer">${t("收起")}</button>
+      <button class="moments-btn primary tiny" data-action="publish" ${busy ? "disabled" : ""}>${t("发布")}</button>
+    </div>
+    ${picker}
+    <div class="moments-status">${escapeText(status)}</div>
+  </section>`;
 }
 
 function groupPickerHtml(): string {
@@ -320,16 +356,20 @@ function postCard(post: Post): string {
   return `
     <article class="moments-post" data-post="${escapeText(post.id)}">
       <div class="moments-post-head">
-        ${avatarHtml(post.author)}
+        ${avatarHtml(post.author, false, true)}
         <div class="moments-meta">
-          <span class="moments-author">${escapeText(contactName(post.author))}</span>
+          <span class="moments-author" data-action="view-author" data-author="${escapeText(post.author)}">${escapeText(contactName(post.author))}</span>
           <small>${formatTime(post.createdAt)} · ${visibilityLabel(post.visibility)}</small>
         </div>
-        ${mine ? `<button class="moments-btn ghost" data-action="post-menu" data-post="${escapeText(post.id)}">···</button>` : ""}
+        ${mine ? `<button class="moments-btn ghost tiny" data-action="post-menu" data-post="${escapeText(post.id)}">···</button>` : ""}
       </div>
       ${post.text ? `<div class="moments-text">${escapeText(post.text)}</div>` : ""}
       ${photosHtml(post)}
-      ${post.likes.length ? `<div class="moments-likes">${post.likes.map((like) => avatarHtml(like.actor, true)).join("")}<span class="moments-label">${post.likes.length} ${t("赞")}</span></div>` : ""}
+      ${
+        post.likes.length
+          ? `<div class="moments-likes">${post.likes.map((like) => avatarHtml(like.actor, true, true)).join("")}<span class="moments-label">${post.likes.length} ${t("赞")}</span></div>`
+          : ""
+      }
       ${
         post.comments.length
           ? `<div class="moments-comments">${post.comments
@@ -349,6 +389,67 @@ function postCard(post: Post): string {
         <button class="moments-btn" data-action="send-comment" data-post="${escapeText(post.id)}">${t("发送")}</button>
       </div>
     </article>`;
+}
+
+function panelHtml(): string {
+  if (!openPanel) return "";
+  if (openPanel === "settings") {
+    const modeOptions: [MomentsSettings["notifyMode"], string][] = [
+      ["all", t("全部动态")],
+      ["followed", t("仅关注的人")],
+      ["off", t("不提醒")],
+    ];
+    return `<div class="moments-dialog-overlay" data-action="close-panel">
+      <div class="moments-dialog" role="dialog" aria-modal="true">
+        <h3>${t("提醒设置")}</h3>
+        <p class="moments-label">${t("提醒方式")}</p>
+        <div class="moments-seg">${modeOptions
+          .map(
+            ([value, label]) =>
+              `<button data-action="set-mode" data-mode="${value}" class="${settings.notifyMode === value ? "on" : ""}">${escapeText(label)}</button>`,
+          )
+          .join("")}</div>
+        <p class="moments-label">${t("关注的人")}</p>
+        <div class="moments-follow-list">${
+          contacts
+            .filter((c) => c.trust_state === "verified")
+            .map((c) => {
+              const on = settings.followed.includes(c.fingerprint);
+              return `<button class="moments-chip ${on ? "on" : ""}" data-action="toggle-follow" data-fp="${escapeText(c.fingerprint)}">${on ? "✓ " : "＋ "}${escapeText(c.remark || c.display_name)}</button>`;
+            })
+            .join("") || `<span class="moments-hint">${t("暂无好友")}</span>`
+        }</div>
+        <div class="moments-dialog-actions"><button class="moments-btn primary" data-action="save-settings">${t("完成")}</button></div>
+      </div>
+    </div>`;
+  }
+  if (openPanel === "archive") {
+    return `<div class="moments-dialog-overlay" data-action="close-panel">
+      <div class="moments-dialog" role="dialog" aria-modal="true">
+        <h3>${t("归档")}</h3>
+        <p class="moments-hint">${t("归档绑定当前身份指纹，仅可在本身份导入。")}</p>
+        <div class="moments-dialog-actions">
+          <button class="moments-btn" data-action="export-archive">${t("导出归档")}</button>
+          <button class="moments-btn" data-action="import-archive">${t("导入归档")}</button>
+          <button class="moments-btn ghost" data-action="close-panel">${t("取消")}</button>
+        </div>
+        <div class="moments-status">${escapeText(status)}</div>
+      </div>
+    </div>`;
+  }
+  const post = posts.find((p) => p.id === panelPostId);
+  if (!post) return "";
+  return `<div class="moments-dialog-overlay" data-action="close-panel">
+    <div class="moments-dialog" role="dialog" aria-modal="true">
+      <h3>${t("动态操作")}</h3>
+      <div class="moments-menu">
+        <button data-action="set-private" data-post="${escapeText(post.id)}">${t("设为私密")}</button>
+        <button data-action="set-public" data-post="${escapeText(post.id)}">${t("改为公开")}</button>
+        <button data-action="delete-post" data-post="${escapeText(post.id)}" class="danger">${t("删除动态")}</button>
+      </div>
+      <div class="moments-dialog-actions"><button class="moments-btn ghost" data-action="close-panel">${t("取消")}</button></div>
+    </div>
+  </div>`;
 }
 
 function bindEvents(): void {
@@ -381,7 +482,11 @@ function bindEvents(): void {
       });
       return;
     }
-    node.addEventListener("click", () => void handleAction(action, node));
+    node.addEventListener("click", (event) => {
+      if (openPanel && node.classList.contains("moments-dialog-overlay") && event.target !== node)
+        return;
+      void handleAction(action, node);
+    });
   });
 
   const text = app.querySelector<HTMLTextAreaElement>("#moments-text");
@@ -396,16 +501,32 @@ function bindEvents(): void {
 
   app.querySelectorAll<HTMLInputElement>("[data-comment-input]").forEach((input) => {
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && input.value.trim()) {
+      if (e.key === "Enter" && input.value.trim())
         void sendComment(input.dataset.commentInput!, input.value);
-      }
     });
   });
+
+  const scroller = app.querySelector<HTMLElement>(".moments-scroll");
+  scroller?.addEventListener(
+    "wheel",
+    (event) => {
+      if (scroller.scrollTop <= 0 && event.deltaY < 0) void refresh();
+    },
+    { passive: true },
+  );
 }
 
 async function handleAction(action: string, node: HTMLElement): Promise<void> {
   const postId = node.dataset.post ?? "";
   switch (action) {
+    case "expand-composer":
+      composerExpanded = true;
+      render();
+      break;
+    case "collapse-composer":
+      composerExpanded = false;
+      render();
+      break;
     case "publish":
       await publish();
       break;
@@ -457,14 +578,107 @@ async function handleAction(action: string, node: HTMLElement): Promise<void> {
       if (img) showImage(img.thumb, img.name);
       break;
     }
+    case "view-author":
+      viewAuthor = node.dataset.author ?? null;
+      openPanel = null;
+      render();
+      break;
+    case "view-all":
+      viewAuthor = null;
+      render();
+      break;
+    case "set-view":
+      feedView = node.dataset.view === "single" ? "single" : "waterfall";
+      try {
+        localStorage.setItem("moments_feed_view", feedView);
+      } catch {
+        /* ignore */
+      }
+      render();
+      break;
+    case "scroll-top": {
+      const scroller = app.querySelector<HTMLElement>(".moments-scroll");
+      if (scroller) scroller.scrollTop = 0;
+      newCount = 0;
+      render();
+      break;
+    }
     case "post-menu":
-      await postMenu(postId);
+      panelPostId = postId;
+      openPanel = "post";
+      render();
       break;
     case "settings":
-      showSettings();
+      openPanel = "settings";
+      render();
       break;
     case "archive":
-      await showArchive();
+      openPanel = "archive";
+      render();
+      break;
+    case "close-panel":
+      openPanel = null;
+      render();
+      break;
+    case "set-mode":
+      settings.notifyMode = node.dataset.mode as MomentsSettings["notifyMode"];
+      render();
+      break;
+    case "toggle-follow": {
+      const fp = node.dataset.fp!;
+      settings.followed = settings.followed.includes(fp)
+        ? settings.followed.filter((x) => x !== fp)
+        : [...settings.followed, fp];
+      render();
+      break;
+    }
+    case "save-settings": {
+      try {
+        await invoke("v1_moments_set_settings", {
+          notifyMode: settings.notifyMode,
+          followed: settings.followed,
+        });
+        status = t("提醒设置已保存");
+      } catch (error) {
+        status = String(error);
+      }
+      openPanel = null;
+      render();
+      break;
+    }
+    case "set-private":
+    case "set-public": {
+      const visibility = action === "set-private" ? "private" : "public";
+      try {
+        await invoke("v1_moments_set_visibility", {
+          id: postId,
+          visibility,
+          groups: [],
+          allowed: [],
+        });
+        await loadPosts();
+      } catch (error) {
+        status = String(error);
+        render();
+      }
+      openPanel = null;
+      break;
+    }
+    case "delete-post": {
+      if (!(await askConfirm(t("确定删除这条动态？")))) break;
+      try {
+        await invoke("v1_moments_delete", { id: postId });
+        await loadPosts();
+      } catch (error) {
+        status = String(error);
+        render();
+      }
+      openPanel = null;
+      break;
+    }
+    case "export-archive":
+    case "import-archive":
+      await archiveAction(action === "export-archive");
       break;
   }
 }
@@ -491,6 +705,7 @@ async function publish(): Promise<void> {
     draftImages = [];
     draftAllowed = [];
     draftGroups = [];
+    composerExpanded = false;
     status = t("已发布");
     await loadPosts();
   } catch (error) {
@@ -504,8 +719,6 @@ async function publish(): Promise<void> {
 async function addImages(): Promise<void> {
   if (!isTauri()) return;
   try {
-    // Accept multiple image files through the dialog plugin; each becomes a
-    // data URL for storage and a downscaled thumbnail for the 9-grid / wire.
     const picked = await openDialog({
       multiple: true,
       filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
@@ -514,9 +727,11 @@ async function addImages(): Promise<void> {
     for (const path of paths) {
       if (draftImages.length >= 9) break;
       const dataUrl = await invoke<string>("v1_moments_read_image", { path });
-      const thumb = makeThumb(dataUrl);
-      const name = path.split(/[\\/]/).pop() || "image.jpg";
-      draftImages.push({ name, thumb, dataUrl });
+      draftImages.push({
+        name: path.split(/[\\/]/).pop() || "image.jpg",
+        thumb: makeThumb(dataUrl),
+        dataUrl,
+      });
     }
     status = picked ? t("已添加 {n} 张").replace("{n}", String(paths.length)) : "";
   } catch (error) {
@@ -527,12 +742,8 @@ async function addImages(): Promise<void> {
 
 /** Produces a small square data URL for the grid and P2P snapshot. */
 function makeThumb(dataUrl: string): string {
-  // The backend enforces a byte cap; a 240px JPEG is comfortably below it.
-  // Canvas is synchronous here, so no extra dependency is needed.
   const img = new Image();
   img.src = dataUrl;
-  // If the image is not decoded yet, keep the original as the thumbnail; the
-  // Rust layer rejects oversized thumbs rather than silently truncating.
   if (!img.complete || !img.naturalWidth) return dataUrl.slice(0, 20_000);
   const size = 240;
   const canvas = document.createElement("canvas");
@@ -547,8 +758,6 @@ function makeThumb(dataUrl: string): string {
 async function refresh(): Promise<void> {
   if (busy) return;
   busy = true;
-  status = t("正在拉取好友动态…");
-  render();
   try {
     const reached = await invoke<number>("v1_moments_refresh");
     await new Promise((resolve) => setTimeout(resolve, 400)); // let snapshots land
@@ -577,10 +786,7 @@ async function react(postId: string, kind: "like" | "unlike"): Promise<void> {
 
 async function sendComment(postId: string, body: string): Promise<void> {
   try {
-    await invoke("v1_moments_react", {
-      postId,
-      action: { type: "comment", body },
-    });
+    await invoke("v1_moments_react", { postId, action: { type: "comment", body } });
     await loadPosts();
   } catch (error) {
     status = String(error);
@@ -588,68 +794,10 @@ async function sendComment(postId: string, body: string): Promise<void> {
   }
 }
 
-async function postMenu(postId: string): Promise<void> {
-  const choice = await askPrompt(t("输入 1 设为私密，2 删除动态，其他取消："), "");
-  if (choice === "1") {
-    try {
-      await invoke("v1_moments_set_visibility", {
-        id: postId,
-        visibility: "private",
-        groups: [],
-        allowed: [],
-      });
-      await loadPosts();
-    } catch (error) {
-      status = String(error);
-      render();
-    }
-  } else if (choice === "2") {
-    if (!(await askConfirm(t("确定删除这条动态？")))) return;
-    try {
-      await invoke("v1_moments_delete", { id: postId });
-      await loadPosts();
-    } catch (error) {
-      status = String(error);
-      render();
-    }
-  }
-}
-
-async function showSettings(): Promise<void> {
-  const mode = await askPrompt(
-    t("提醒方式：输入 all 全部 / followed 仅关注 / off 关闭"),
-    settings.notifyMode,
-  );
-  if (mode === null) return;
-  const valid = ["all", "followed", "off"].includes(mode) ? mode : settings.notifyMode;
-  const followedCsv = await askPrompt(
-    t("关注的好友指纹（逗号分隔，留空则无）："),
-    settings.followed.join(","),
-  );
-  const followed = (followedCsv ?? settings.followed.join(","))
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  settings = { notifyMode: valid as MomentsSettings["notifyMode"], followed };
-  void invoke("v1_moments_set_settings", {
-    notifyMode: settings.notifyMode,
-    followed: settings.followed,
-  })
-    .then(() => {
-      status = t("提醒设置已保存");
-      render();
-    })
-    .catch((error) => {
-      status = String(error);
-      render();
-    });
-}
-
-async function showArchive(): Promise<void> {
-  const action = await askPrompt(t("输入 1 导出归档，2 导入归档，其他取消："), "");
-  if (!isTauri() || (action !== "1" && action !== "2")) return;
+async function archiveAction(exporting: boolean): Promise<void> {
+  if (!isTauri()) return;
   try {
-    if (action === "1") {
+    if (exporting) {
       const target = await saveDialog({ defaultPath: "moments-archive.json" });
       if (!target) return;
       await invoke("v1_moments_export", { path: target });
@@ -657,7 +805,7 @@ async function showArchive(): Promise<void> {
     } else {
       const source = await openDialog({ filters: [{ name: "JSON", extensions: ["json"] }] });
       if (!source) return;
-      const info = await invoke<{ exporter: string; matchesIdentity: boolean; postCount: number }>(
+      const info = await invoke<{ matchesIdentity: boolean; postCount: number }>(
         "v1_moments_inspect_archive",
         { path: source },
       );
@@ -683,9 +831,49 @@ async function showArchive(): Promise<void> {
 }
 
 async function loadPosts(): Promise<void> {
-  posts = await invoke<Post[]>("v1_moments_list");
+  const next = await invoke<Post[]>("v1_moments_list");
+  const nextIds = new Set(next.map((p) => p.id));
+  if (knownIds.size > 0) {
+    const fresh = next.filter((p) => !knownIds.has(p.id) && p.author !== me).length;
+    if (fresh > 0) newCount += fresh;
+  }
+  knownIds = nextIds;
+  posts = next;
   await invoke("v1_moments_mark_seen").catch(() => undefined);
   render();
+}
+
+function askConfirm(message: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "moments-dialog-overlay";
+    const card = document.createElement("div");
+    card.className = "moments-dialog";
+    const label = document.createElement("p");
+    label.textContent = message;
+    const actions = document.createElement("div");
+    actions.className = "moments-dialog-actions";
+    const cancel = document.createElement("button");
+    cancel.className = "moments-btn";
+    cancel.textContent = t("取消");
+    const ok = document.createElement("button");
+    ok.className = "moments-btn primary";
+    ok.textContent = t("确定");
+    actions.append(cancel, ok);
+    card.append(label, actions);
+    overlay.append(card);
+    const close = (value: boolean) => {
+      overlay.remove();
+      resolve(value);
+    };
+    cancel.addEventListener("click", () => close(false));
+    ok.addEventListener("click", () => close(true));
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) close(false);
+    });
+    document.body.append(overlay);
+    ok.focus();
+  });
 }
 
 async function bootstrap(): Promise<void> {
@@ -717,10 +905,19 @@ async function bootstrap(): Promise<void> {
       /* main window owns the badge */
     });
   }
-  // Embedded mode: the main window forwards changes via postMessage because
-  // the Tauri event bus is scoped per-webview and the iframe shares the parent.
   window.addEventListener("message", (event) => {
-    if (event.data?.type === "qbird:moments-changed") void loadPosts();
+    const data = event.data;
+    if (!data?.type) return;
+    if (data.type === "qbird:moments-changed") void loadPosts();
+    if (data.type === "qbird:moments-open-settings") {
+      openPanel = "settings";
+      render();
+    }
+    if (data.type === "qbird:moments-open-archive") {
+      openPanel = "archive";
+      render();
+    }
+    if (data.type === "qbird:moments-refresh") void refresh();
   });
 }
 

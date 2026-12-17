@@ -545,7 +545,11 @@ const icons = {
   discover: '<circle cx="12" cy="12" r="8.5"/><path d="m15.5 8.5-2.1 4.9-4.9 2.1 2.1-4.9z"/>',
   note: '<path d="M5.6 4.4h9.2l3.6 3.6v11.6H5.6z"/><path d="M14.8 4.4v3.6h3.6"/><path d="M8.4 11h7.2M8.4 14.4h5.4"/>',
   todo: '<rect x="4.4" y="4.4" width="15.2" height="15.2" rx="2.4"/><path d="m7.6 11.4 2.1 2.1 3.9-4.1"/><path d="M7.8 16.6h8.4"/>',
-  moments: '<circle cx="12" cy="12" r="8.4"/><circle cx="9" cy="10.5" r="1.6"/><circle cx="15" cy="10.5" r="1.6"/><path d="M8.6 14.4c.9 1.4 2.1 2.1 3.4 2.1s2.5-.7 3.4-2.1"/>',
+  moments:
+    '<rect x="3.6" y="3.6" width="16.8" height="16.8" rx="3"/><circle cx="8.6" cy="9.2" r="1.5"/><path d="m4.6 16.8 4.4-4.4 3.2 3.2 2.4-2.3 4.8 4.4"/>',
+  momentsBell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
+  momentsRefresh: '<path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/>',
+  momentsArchive: '<path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/>',
   lock: '<rect x="5.5" y="10" width="13" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2.5"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   settings:
@@ -4342,6 +4346,17 @@ function sideContactRow(contact: Contact): string {
   </button></li>`;
 }
 
+/// Sidebar actions for the moments page (方案 C): no top-bar buttons; reminder
+/// settings and archive live at the bottom of the sidebar and are forwarded to
+/// the embedded moments iframe through postMessage.
+function momentsSidebarView(): string {
+  return `<div class="moments-side-actions">
+    <button data-action="moments-remind" title="${t("提醒设置")}">${icon("momentsBell")}<span>${t("提醒设置")}</span></button>
+    <button data-action="moments-refresh" title="${t("刷新")}">${icon("momentsRefresh")}<span>${t("刷新")}</span></button>
+    <button data-action="moments-archive" title="${t("归档")}">${icon("momentsArchive")}<span>${t("归档")}</span></button>
+  </div>`;
+}
+
 function sideGroupRow(group: Group): string {
   return `<li><button class="side-row" data-action="open-group" data-group="${group.id}" data-name="${escapeText(group.name)}" title="${escapeText(group.name)}">
     <span class="av av-32 av-group">${t("群")}</span>
@@ -5517,7 +5532,7 @@ function render(): void {
       <aside class="sidebar">
         <div class="team"><span class="team-mark">${teamLogoUrl ? `<img class="team-logo" src="${escapeText(teamLogoUrl)}" alt="${escapeText(t("团队 Logo"))}">` : icon("spark")}</span><div><strong>${team.name ? escapeText(team.name) : "Qbird"}</strong><small>LOCAL NETWORK MESSENGER</small></div></div>
         <div class="side-heading"><div><span class="eyebrow">${current.eyebrow}</span><h1>${current.title()}</h1></div></div>
-        ${page === "settings" || page === "about" ? `<div class="settings-links">${SETTINGS_TABS.map((tab) => `<button data-settings-tab="${tab.id}" class="${page === "settings" && settingsTab === tab.id ? "selected" : ""}">${tab.label()}</button>`).join("")}<button data-page="about" class="${page === "about" ? "selected" : ""}">${t("menu.about")}</button></div>` : page === "messages" ? `<div class="side-search"><input id="global-search" type="search" maxlength="200" placeholder="${t("side.searchAll")}" aria-label="${t("side.searchAll")}" value="${searchQuery.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"><button data-action="side-add" class="side-add" aria-label="${t("发起聊天")}" title="${t("发起聊天")}">＋</button></div><div id="search-results" class="search-hits" hidden></div><div id="conversation-list" class="conversation-list">${t("side.reading")}</div>` : page === "contacts" ? contactSidebarView() : ""}
+        ${page === "settings" || page === "about" ? `<div class="settings-links">${SETTINGS_TABS.map((tab) => `<button data-settings-tab="${tab.id}" class="${page === "settings" && settingsTab === tab.id ? "selected" : ""}">${tab.label()}</button>`).join("")}<button data-page="about" class="${page === "about" ? "selected" : ""}">${t("menu.about")}</button></div>` : page === "messages" ? `<div class="side-search"><input id="global-search" type="search" maxlength="200" placeholder="${t("side.searchAll")}" aria-label="${t("side.searchAll")}" value="${searchQuery.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"><button data-action="side-add" class="side-add" aria-label="${t("发起聊天")}" title="${t("发起聊天")}">＋</button></div><div id="search-results" class="search-hits" hidden></div><div id="conversation-list" class="conversation-list">${t("side.reading")}</div>` : page === "contacts" ? contactSidebarView() : page === "moments" ? momentsSidebarView() : ""}
         <div class="side-foot"><span class="dot"></span>${t("side.localDesktop")}</div>
       </aside>
       <main class="workspace${page === "settings" || page === "about" ? " workspace-doc" : ""}">
@@ -6709,6 +6724,18 @@ app.addEventListener("click", (event) => {
         .then(() => markMomentsSeen())
         .catch((error) => workspace.notify(displayError(error)));
     }
+    return;
+  }
+  // Moments sidebar actions: forward into the embedded iframe so the panel only
+  // renders once (the iframe owns all moments state).
+  const momentsMsg: Record<string, string> = {
+    'moments-remind': 'qbird:moments-open-settings',
+    'moments-refresh': 'qbird:moments-refresh',
+    'moments-archive': 'qbird:moments-open-archive',
+  };
+  if (action?.dataset.action && momentsMsg[action.dataset.action]) {
+    const frame = app.querySelector<HTMLIFrameElement>("#inlineMomentsFrame");
+    void frame?.contentWindow?.postMessage({ type: momentsMsg[action.dataset.action] }, "*");
     return;
   }
   if (action?.dataset.action === 'open-notes') {

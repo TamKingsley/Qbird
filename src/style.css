@@ -109,6 +109,30 @@ button:focus-visible {
   box-shadow: 0 0 0 2px var(--bg);
   pointer-events: none;
 }
+
+/* Moments sidebar actions sit above the footer, like a small tool cluster. */
+.moments-side-actions {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  border-top: 1px solid var(--line);
+}
+.moments-side-actions button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.moments-side-actions button:hover { background: var(--accent-soft); color: var(--accent); }
+.moments-side-actions button .ui-icon { width: 18px; height: 18px; flex: none; }
+.moments-side-actions button span { font-size: 13px; }
 .rail-nav button:hover,
 .rail-nav button.active,
 .rail-bottom:hover {
