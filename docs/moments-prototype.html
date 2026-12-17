@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>好友圈 · 交互原型图</title>
+    <style>
+      :root {
+        --bg: #f5f6f8;
+        --surface: #fff;
+        --text: #1d2129;
+        --muted: #86909c;
+        --line: #e5e6eb;
+        --accent: #2b7fff;
+        --danger: #f53f3f;
+        --chip: #f2f3f5;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.6 -apple-system,
+          "Segoe UI",
+          "Microsoft YaHei",
+          sans-serif;
+        padding: 28px;
+      }
+      .wrap {
+        max-width: 1100px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 22px;
+        margin: 0 0 4px;
+      }
+      .lead {
+        color: var(--muted);
+        margin: 0 0 24px;
+      }
+      .legend {
+        display: flex;
+        gap: 16px;
+        flex-wrap: wrap;
+        margin-bottom: 22px;
+        font-size: 13px;
+      }
+      .legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--danger);
+        display: inline-block;
+      }
+      .stage {
+        display: grid;
+        grid-template-columns: 300px 1fr;
+        gap: 22px;
+        align-items: start;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 16px;
+      }
+      .card h2 {
+        font-size: 14px;
+        margin: 0 0 12px;
+        color: var(--muted);
+        font-weight: 600;
+        letter-spacing: 0.04em;
+      }
+      /* rail + soft badge */
+      .rail {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        align-items: center;
+        padding: 14px 0;
+      }
+      .rail button {
+        width: 46px;
+        height: 46px;
+        border: none;
+        border-radius: 12px;
+        background: var(--chip);
+        font-size: 20px;
+        position: relative;
+        cursor: pointer;
+      }
+      .rail button.active {
+        background: #e8f1ff;
+      }
+      .rail .dot {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        box-shadow: 0 0 0 2px var(--surface);
+      }
+      .rail-note {
+        font-size: 12px;
+        color: var(--muted);
+        text-align: center;
+        margin-top: 10px;
+      }
+      /* column */
+      .column {
+        display: grid;
+        gap: 16px;
+      }
+      .composer textarea {
+        width: 100%;
+        min-height: 64px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 10px 12px;
+        resize: vertical;
+        font: inherit;
+        color: var(--text);
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-top: 10px;
+      }
+      .grow {
+        flex: 1;
+      }
+      select,
+      .btn {
+        padding: 7px 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
+        color: var(--text);
+        font: inherit;
+        cursor: pointer;
+      }
+      .btn.primary {
+        background: var(--accent);
+        color: #fff;
+        border-color: var(--accent);
+      }
+      .hint {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      /* nine grid */
+      .nine {
+        display: grid;
+        grid-template-columns: repeat(3, 80px);
+        gap: 6px;
+        margin-top: 12px;
+      }
+      .cell {
+        width: 80px;
+        height: 80px;
+        border-radius: 8px;
+        background: linear-gradient(135deg, #cfe0ff, #8fb8ff);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #fff;
+        font-weight: 700;
+        position: relative;
+      }
+      .cell:nth-child(3n + 2) {
+        background: linear-gradient(135deg, #ffe0cf, #ffab7a);
+      }
+      .cell:nth-child(3n) {
+        background: linear-gradient(135deg, #d3f5df, #8fe0b0);
+      }
+      .cell .x {
+        position: absolute;
+        top: 2px;
+        right: 4px;
+        font-size: 12px;
+      }
+      .cell.add {
+        background: var(--chip);
+        color: var(--muted);
+        font-size: 24px;
+        border: 1px dashed #c9cdd4;
+      }
+      .grip {
+        position: absolute;
+        bottom: 2px;
+        left: 4px;
+        font-size: 11px;
+        opacity: 0.85;
+      }
+      /* post */
+      .post {
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 14px;
+      }
+      .post-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .av {
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        background: linear-gradient(135deg, #7aa2ff, #2b7fff);
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 700;
+        flex: none;
+      }
+      .av.b {
+        background: linear-gradient(135deg, #ffb37a, #ff7a45);
+      }
+      .av.c {
+        background: linear-gradient(135deg, #8fe0b0, #2fbf71);
+      }
+      .av.sm {
+        width: 22px;
+        height: 22px;
+        font-size: 11px;
+      }
+      .name {
+        font-weight: 600;
+      }
+      .meta {
+        display: flex;
+        flex-direction: column;
+      }
+      .meta small {
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .chip {
+        font-size: 11px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: #e8f1ff;
+        color: var(--accent);
+      }
+      .chip.private {
+        background: #f2f3f5;
+        color: var(--muted);
+      }
+      .text {
+        margin: 10px 0;
+      }
+      .photos {
+        display: grid;
+        grid-template-columns: repeat(3, 110px);
+        gap: 5px;
+      }
+      .photos .ph {
+        width: 110px;
+        height: 110px;
+        border-radius: 6px;
+        background: linear-gradient(135deg, #cfe0ff, #8fb8ff);
+      }
+      .photos .ph:nth-child(2n) {
+        background: linear-gradient(135deg, #ffe0cf, #ffab7a);
+      }
+      .photos.one {
+        grid-template-columns: 200px;
+      }
+      .photos.one .ph {
+        width: 200px;
+        height: 160px;
+      }
+      .likes {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        margin-top: 10px;
+      }
+      .comments {
+        margin-top: 8px;
+        display: grid;
+        gap: 4px;
+        font-size: 13px;
+      }
+      .comments b {
+        color: var(--accent);
+      }
+      .actions {
+        display: flex;
+        gap: 18px;
+        margin-top: 10px;
+        border-top: 1px solid var(--line);
+        padding-top: 8px;
+      }
+      .actions button {
+        border: none;
+        background: none;
+        color: var(--muted);
+        cursor: pointer;
+        font: inherit;
+      }
+      .actions button.on {
+        color: var(--accent);
+      }
+      .callout {
+        margin-top: 22px;
+        border-left: 3px solid var(--accent);
+        background: #eef5ff;
+        padding: 12px 14px;
+        border-radius: 0 10px 10px 0;
+      }
+      .callout b {
+        color: var(--accent);
+      }
+      .flow {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+        margin-top: 8px;
+        font-size: 13px;
+      }
+      .flow .step {
+        background: var(--chip);
+        border-radius: 8px;
+        padding: 6px 10px;
+      }
+      .arrow {
+        color: var(--muted);
+      }
+      code {
+        background: var(--chip);
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-size: 12px;
+      }
+      footer {
+        margin-top: 26px;
+        color: var(--muted);
+        font-size: 12px;
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>好友圈 · 交互原型图</h1>
+      <p class="lead">实验功能 · 发起方单一真相源 · 其他方仅内存快照 · 弱提醒（小红点）</p>
+
+      <div class="legend">
+        <span><i class="dot"></i> 侧栏小红点（唯一的提醒形式，不弹窗、不响铃、不进托盘）</span>
+        <span>🖼 九宫格最多 9 张，可拖拽排序</span>
+        <span>👥 可见范围支持 公开 / 好友 / 分组 / 指定人 / 私密</span>
+      </div>
+
+      <div class="stage">
+        <!-- Rail -->
+        <div class="card">
+          <h2>侧边栏入口</h2>
+          <div class="rail">
+            <button title="消息">💬</button>
+            <button title="通讯录">👥</button>
+            <button title="发现">🧭</button>
+            <button class="active" title="好友圈">🙂<i class="dot"></i></button>
+            <button title="便签">📝</button>
+            <button title="更多">☰</button>
+          </div>
+          <div class="rail-note">
+            打开好友圈后小红点自动清除。<br />「不接受提醒」时此点永不亮。
+          </div>
+        </div>
+
+        <!-- Main column -->
+        <div class="column">
+          <div class="card composer">
+            <h2>发布框</h2>
+            <textarea placeholder="分享新鲜事…">周末装机完成，顺手把好友圈跑通了 ✅</textarea>
+            <div class="nine">
+              <div class="cell">1<span class="x">×</span><span class="grip">⠿ 拖动</span></div>
+              <div class="cell">2<span class="x">×</span><span class="grip">⠿ 拖动</span></div>
+              <div class="cell">3<span class="x">×</span><span class="grip">⠿ 拖动</span></div>
+              <div class="cell">4<span class="x">×</span></div>
+              <div class="cell">5<span class="x">×</span></div>
+              <div class="cell add">＋</div>
+            </div>
+            <div class="row">
+              <span class="hint">谁可以看</span>
+              <select>
+                <option>公开</option>
+                <option>仅好友</option>
+                <option>指定分组</option>
+                <option selected>指定好友（张三、李四）</option>
+                <option>私密</option>
+              </select>
+              <span class="grow"></span>
+              <span class="hint">已添加 5/9</span>
+              <button class="btn primary">发布</button>
+            </div>
+          </div>
+
+          <div class="post">
+            <div class="post-head">
+              <div class="av">我</div>
+              <div class="meta">
+                <span class="name">我</span
+                ><small>刚刚 · <span class="chip">指定好友：张三、李四</span></small>
+              </div>
+            </div>
+            <div class="text">周末装机完成，顺手把好友圈跑通了 ✅</div>
+            <div class="photos">
+              <div class="ph"></div>
+              <div class="ph"></div>
+              <div class="ph"></div>
+              <div class="ph"></div>
+              <div class="ph"></div>
+            </div>
+            <div class="likes">
+              <div class="av b sm">张</div>
+              <div class="av c sm">李</div>
+              <span class="hint">张三、李四 觉得很赞</span>
+            </div>
+            <div class="comments">
+              <div><b>李四</b>：恭喜，终于搞定了 🎉</div>
+            </div>
+            <div class="actions"><button class="on">♥ 取消赞</button><button>评论</button></div>
+          </div>
+
+          <div class="post">
+            <div class="post-head">
+              <div class="av b">王</div>
+              <div class="meta">
+                <span class="name">王五</span
+                ><small>2 小时前 · <span class="chip">公开（对所有已确认好友）</span></small>
+              </div>
+            </div>
+            <div class="text">新键盘到了，手感不错。单张图按微信样式大图展示。</div>
+            <div class="photos one"><div class="ph"></div></div>
+            <div class="likes">
+              <div class="av c sm">李</div>
+              <span class="hint">1 赞</span>
+            </div>
+            <div class="actions"><button>♡ 赞</button><button>评论</button></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card callout">
+        <b>核心机制：发起方是唯一真相源，其他方不落库。</b>
+        <div class="flow">
+          <span class="step">作者在 moments.db 写动态</span><span class="arrow">→</span>
+          <span class="step">好友打开时 Pull 快照（按当前可见性过滤）</span
+          ><span class="arrow">→</span> <span class="step">只存内存，重启即失效</span
+          ><span class="arrow">→</span> <span class="step">点赞/评论回传作者，由作者落库</span
+          ><span class="arrow">→</span>
+          <span class="step">改私密/删除广播 Invalidate，对方立即看不到</span>
+        </div>
+        <div style="margin-top: 10px" class="hint">
+          非好友无法 Pull（TLS 通道要求已确认联系人 + 作者端二次校验指纹）。
+          归档导出/导入绑定身份指纹：<code>exporter == 当前身份</code> 才允许导入。 提醒设置：<code
+            >all</code
+          >
+          全部 / <code>followed</code> 仅关注的人 / <code>off</code> 关闭。
+        </div>
+      </div>
+
+      <footer>此文件为设计原型，不参与打包；实际界面见 moments.html / moments_window.ts。</footer>
+    </div>
+  </body>
+</html>

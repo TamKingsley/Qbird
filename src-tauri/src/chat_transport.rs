@@ -423,6 +423,18 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 }
                 acknowledge(&mut stream, &mut gate, &id)?;
             }
+            Payload::MomentsEvent { id, to, event } => {
+                // Moments events are control data. The author answers pull
+                // requests with a visibility-filtered snapshot; reactions and
+                // invalidate notices are applied to volatile memory only.
+                // Nothing here enters chat history or unread counts.
+                if to.is_empty() || to == self_id {
+                    let _ = crate::moments_sync::handle_incoming(
+                        &event, &peer, &self_id,
+                    );
+                }
+                acknowledge(&mut stream, &mut gate, &id)?;
+            }
             _ => return Err(invalid("unexpected payload").into()),
         }
     }
@@ -1227,6 +1239,34 @@ pub fn send_task_event(
     gate.inbound(&ack)?;
     if ack != (Payload::Ack { id: event_id.to_owned() }) {
         return Err(invalid("task event not acknowledged").into());
+    }
+    Ok(())
+}
+
+/// Send one friend-circle control event to a peer over the authenticated
+/// channel. Mirrors `send_task_event`: no chat history row, just an Ack.
+pub fn send_moments_event(
+    identity: &Identity,
+    peer: &str,
+    address: SocketAddr,
+    event_id: &str,
+    event_json: &str,
+) -> ChatResult<()> {
+    if address.port() == 0 || !crate::address::is_unicast(address.ip()) {
+        return Err(invalid("invalid address").into());
+    }
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
+    let payload = Payload::MomentsEvent {
+        id: event_id.to_owned(),
+        to: peer.to_owned(),
+        event: event_json.to_owned(),
+    };
+    gate.outbound(&payload)?;
+    protocol::write_frame(&mut stream, &payload)?;
+    let ack = protocol::read_frame(&mut stream)?;
+    gate.inbound(&ack)?;
+    if ack != (Payload::Ack { id: event_id.to_owned() }) {
+        return Err(invalid("moments event not acknowledged").into());
     }
     Ok(())
 }

@@ -32,6 +32,7 @@ import { showConfirm } from "./notes_dialog";
 import { loadUntilFound } from './search_navigation';
 import { moreMenuHtml } from './more_menu';
 import { openNotesWindow, setNotesExperimentEnabled } from './notes_bridge';
+import { openMomentsWindow, setMomentsExperimentEnabled, markMomentsSeen } from './moments_bridge';
 import { openTaskWindow } from './task_bridge';
 import { isComposerInput } from './emoji_panel';
 import { PendingBanner } from './pending_banner';
@@ -41,7 +42,7 @@ import { installNativeMenuGuard } from './native_menu_guard';
 void initTheme();
 installNativeMenuGuard();
 
-type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes";
+type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes" | "moments";
 const root = document.querySelector<HTMLDivElement>("#app");
 if (!root) throw new Error("Application root is missing");
 const app = root;
@@ -124,9 +125,11 @@ let avatarUrl: string | null = null;
 let avatarNotice = "";
 let avatarBusy = false;
 type ComposerSettings = { send_shortcut: string; rows: number };
-type ExperimentSettings = { group_file_quote: boolean; notes: boolean; tasks: boolean };
-let experiments: ExperimentSettings = { group_file_quote: false, notes: true, tasks: false };
+type ExperimentSettings = { group_file_quote: boolean; notes: boolean; tasks: boolean; moments: boolean };
+let experiments: ExperimentSettings = { group_file_quote: false, notes: true, tasks: false, moments: false };
 let experimentNotice = "";
+/// Soft red-dot on the moments rail entry (no popup, no sound, no tray).
+let momentsBadge = false;
 /// Where task/notes live: "inline" shows them as a page inside the main window,
 /// "window" opens the existing standalone webview. Loaded from ui_panel_mode.
 let panelMode: "inline" | "window" = "window";
@@ -542,6 +545,11 @@ const icons = {
   discover: '<circle cx="12" cy="12" r="8.5"/><path d="m15.5 8.5-2.1 4.9-4.9 2.1 2.1-4.9z"/>',
   note: '<path d="M5.6 4.4h9.2l3.6 3.6v11.6H5.6z"/><path d="M14.8 4.4v3.6h3.6"/><path d="M8.4 11h7.2M8.4 14.4h5.4"/>',
   todo: '<rect x="4.4" y="4.4" width="15.2" height="15.2" rx="2.4"/><path d="m7.6 11.4 2.1 2.1 3.9-4.1"/><path d="M7.8 16.6h8.4"/>',
+  moments:
+    '<rect x="3.6" y="3.6" width="16.8" height="16.8" rx="3"/><circle cx="8.6" cy="9.2" r="1.5"/><path d="m4.6 16.8 4.4-4.4 3.2 3.2 2.4-2.3 4.8 4.4"/>',
+  momentsBell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
+  momentsRefresh: '<path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/>',
+  momentsArchive: '<path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/>',
   lock: '<rect x="5.5" y="10" width="13" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2.5"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   settings:
@@ -1049,7 +1057,7 @@ function selfChatView(): string {
   </section>`;
 }
 
-type PlaceholderPage = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes";
+type PlaceholderPage = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes" | "moments";
 const pages: Record<
   PlaceholderPage,
   { title: () => string; eyebrow: string; heading: () => string; copy: () => string }
@@ -1101,6 +1109,12 @@ const pages: Record<
     eyebrow: "NOTES",
     heading: () => t("nav.notes"),
     copy: () => t("nav.notes"),
+  },
+  moments: {
+    title: () => t("nav.moments"),
+    eyebrow: "MOMENTS",
+    heading: () => t("nav.moments"),
+    copy: () => t("nav.moments"),
   },
 };
 
@@ -2463,6 +2477,8 @@ function experimentalSettingsHtml(): string {
       <p><label><input id="experiment-notes" type="checkbox" ${experiments.notes ? "checked" : ""}> ${t("exp.notesRail")}</label></p>
       <p><label><input id="experiment-tasks" type="checkbox" ${experiments.tasks ? "checked" : ""}> ${t("exp.tasksRail")}</label></p>
       <p>${t("exp.tasksDesc")}</p>
+      <p><label><input id="experiment-moments" type="checkbox" ${experiments.moments ? "checked" : ""}> ${t("exp.momentsRail")}</label></p>
+      <p>${t("exp.momentsDesc")}</p>
       <p><label for="experiment-panel-mode">${t("exp.panelMode")}</label></p>
       <p><select id="experiment-panel-mode">
         <option value="inline" ${panelMode === "inline" ? "selected" : ""}>${t("exp.panelMode.inline")}</option>
@@ -2472,6 +2488,7 @@ function experimentalSettingsHtml(): string {
       <div class="probe-row exp-center-buttons">
         <button class="outline" data-action="open-notes-exp">${t("exp.notesOpen")}</button>
         <button class="outline" data-action="open-tasks-exp">${t("exp.tasksOpen")}</button>
+        <button class="outline" data-action="open-moments-exp">${t("exp.momentsOpen")}</button>
         <button class="outline" data-action="save-experiment">${t("exp.save")}</button>
       </div>
       <p id="experiment-notice" role="status">${experimentNotice}</p>
@@ -2907,6 +2924,7 @@ async function refreshExperiments(): Promise<void> {
   try {
     experiments = await invoke<ExperimentSettings>("v1_experiment_settings");
     setNotesExperimentEnabled(experiments.notes);
+    setMomentsExperimentEnabled(experiments.moments);
     const mode = await invoke<string | null>("v1_ui_pref", { key: "ui_panel_mode" });
     panelMode = mode === "inline" ? "inline" : "window";
   } catch {
@@ -2922,14 +2940,18 @@ async function saveExperiments(): Promise<void> {
     app.querySelector<HTMLInputElement>("#experiment-notes")?.checked ?? experiments.notes;
   const tasksEnabled =
     app.querySelector<HTMLInputElement>("#experiment-tasks")?.checked ?? experiments.tasks;
+  const momentsEnabled =
+    app.querySelector<HTMLInputElement>("#experiment-moments")?.checked ?? experiments.moments;
   const modeSel = app.querySelector<HTMLSelectElement>("#experiment-panel-mode")?.value;
   try {
     experiments = await invoke<ExperimentSettings>("v1_set_experiment_settings", {
       groupFileQuote: enabled,
       notes: notesEnabled,
       tasks: tasksEnabled,
+      moments: momentsEnabled,
     });
     setNotesExperimentEnabled(experiments.notes);
+    setMomentsExperimentEnabled(experiments.moments);
     panelMode = modeSel === "inline" ? "inline" : "window";
     await invoke("v1_set_ui_pref", { key: "ui_panel_mode", value: panelMode });
     experimentNotice = t("status.expSaved");
@@ -4324,6 +4346,17 @@ function sideContactRow(contact: Contact): string {
   </button></li>`;
 }
 
+/// Sidebar actions for the moments page (方案 C): no top-bar buttons; reminder
+/// settings and archive live at the bottom of the sidebar and are forwarded to
+/// the embedded moments iframe through postMessage.
+function momentsSidebarView(): string {
+  return `<div class="moments-side-actions">
+    <button data-action="moments-remind" title="${t("提醒设置")}">${icon("momentsBell")}<span>${t("提醒设置")}</span></button>
+    <button data-action="moments-refresh" title="${t("刷新")}">${icon("momentsRefresh")}<span>${t("刷新")}</span></button>
+    <button data-action="moments-archive" title="${t("归档")}">${icon("momentsArchive")}<span>${t("归档")}</span></button>
+  </div>`;
+}
+
 function sideGroupRow(group: Group): string {
   return `<li><button class="side-row" data-action="open-group" data-group="${group.id}" data-name="${escapeText(group.name)}" title="${escapeText(group.name)}">
     <span class="av av-32 av-group">${t("群")}</span>
@@ -5489,6 +5522,7 @@ function render(): void {
           <button data-page="discover" class="${page === "discover" ? "active" : ""}" aria-label="${t("nav.discover")}" title="${t("nav.discover")}">${icon("discover")}</button>
           ${experiments.notes ? `<button data-action="open-notes" class="${page === "notes" ? "active" : ""}" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>` : ""}
           ${experiments.tasks ? `<button data-action="open-tasks" class="${page === "tasks" ? "active" : ""}" aria-label="${t("nav.tasks")}" title="${t("nav.tasks")}">${icon("todo")}</button>` : ""}
+          ${experiments.moments ? `<button data-action="open-moments" class="${page === "moments" ? "active" : ""}" aria-label="${t("nav.moments")}" title="${t("nav.moments")}">${icon("moments")}${momentsBadge ? `<span class="moments-dot" aria-hidden="true"></span>` : ""}</button>` : ""}
         </nav>
         <span class="rail-brand">Qbird</span>
         <button class="rail-bottom" data-action="lock-now" aria-label="${t("nav.lock")}" title="${t("nav.lock")}">${icon("lock")}</button>
@@ -5498,12 +5532,13 @@ function render(): void {
       <aside class="sidebar">
         <div class="team"><span class="team-mark">${teamLogoUrl ? `<img class="team-logo" src="${escapeText(teamLogoUrl)}" alt="${escapeText(t("团队 Logo"))}">` : icon("spark")}</span><div><strong>${team.name ? escapeText(team.name) : "Qbird"}</strong><small>LOCAL NETWORK MESSENGER</small></div></div>
         <div class="side-heading"><div><span class="eyebrow">${current.eyebrow}</span><h1>${current.title()}</h1></div></div>
-        ${page === "settings" || page === "about" ? `<div class="settings-links">${SETTINGS_TABS.map((tab) => `<button data-settings-tab="${tab.id}" class="${page === "settings" && settingsTab === tab.id ? "selected" : ""}">${tab.label()}</button>`).join("")}<button data-page="about" class="${page === "about" ? "selected" : ""}">${t("menu.about")}</button></div>` : page === "messages" ? `<div class="side-search"><input id="global-search" type="search" maxlength="200" placeholder="${t("side.searchAll")}" aria-label="${t("side.searchAll")}" value="${searchQuery.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"><button data-action="side-add" class="side-add" aria-label="${t("发起聊天")}" title="${t("发起聊天")}">＋</button></div><div id="search-results" class="search-hits" hidden></div><div id="conversation-list" class="conversation-list">${t("side.reading")}</div>` : page === "contacts" ? contactSidebarView() : ""}
+        ${page === "settings" || page === "about" ? `<div class="settings-links">${SETTINGS_TABS.map((tab) => `<button data-settings-tab="${tab.id}" class="${page === "settings" && settingsTab === tab.id ? "selected" : ""}">${tab.label()}</button>`).join("")}<button data-page="about" class="${page === "about" ? "selected" : ""}">${t("menu.about")}</button></div>` : page === "messages" ? `<div class="side-search"><input id="global-search" type="search" maxlength="200" placeholder="${t("side.searchAll")}" aria-label="${t("side.searchAll")}" value="${searchQuery.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"><button data-action="side-add" class="side-add" aria-label="${t("发起聊天")}" title="${t("发起聊天")}">＋</button></div><div id="search-results" class="search-hits" hidden></div><div id="conversation-list" class="conversation-list">${t("side.reading")}</div>` : page === "contacts" ? contactSidebarView() : page === "moments" ? momentsSidebarView() : ""}
         <div class="side-foot"><span class="dot"></span>${t("side.localDesktop")}</div>
       </aside>
       <main class="workspace${page === "settings" || page === "about" ? " workspace-doc" : ""}">
         ${page === "tasks" ? `<iframe class="inline-panel-frame" id="inlineTasksFrame" src="tasks.html" title="${escapeText(t("nav.tasks"))}"></iframe>`
           : page === "notes" ? `<iframe class="inline-panel-frame" id="inlineNotesFrame" src="notes.html" title="${escapeText(t("nav.notes"))}"></iframe>`
+          : page === "moments" ? `<iframe class="inline-panel-frame" id="inlineMomentsFrame" src="moments.html" title="${escapeText(t("nav.moments"))}"></iframe>`
           : page === "messages" && groupChat.groupId ? groupChat.view() : page === "messages" && direct.peer ? direct.view() : page === "messages" && selfOpen ? selfChatView() : page === "discover" ? discoveryView() : page === "settings" ? settingsView() : page === "profile" ? profileView() : page === "contacts" ? contactsPageView() : page === "about" ? aboutView() : `<section class="empty"><div class="empty-mark">${icon("spark")}</div><h2>${current.heading()}</h2><p>${current.copy()}</p></section>`}
       </main>
     </div>`);
@@ -6673,6 +6708,36 @@ app.addEventListener("click", (event) => {
     void openNotesWindow().catch((error) => workspace.notify(displayError(error)));
     return;
   }
+  if (action?.dataset.action === 'open-moments-exp') {
+    void openMomentsWindow().catch((error) => workspace.notify(displayError(error)));
+    return;
+  }
+  if (action?.dataset.action === 'open-moments') {
+    menuOpen = false;
+    momentsBadge = false; // opening moments clears the soft dot
+    if (panelMode === 'inline') {
+      page = 'moments';
+      render();
+    } else {
+      render();
+      void openMomentsWindow()
+        .then(() => markMomentsSeen())
+        .catch((error) => workspace.notify(displayError(error)));
+    }
+    return;
+  }
+  // Moments sidebar actions: forward into the embedded iframe so the panel only
+  // renders once (the iframe owns all moments state).
+  const momentsMsg: Record<string, string> = {
+    'moments-remind': 'qbird:moments-open-settings',
+    'moments-refresh': 'qbird:moments-refresh',
+    'moments-archive': 'qbird:moments-open-archive',
+  };
+  if (action?.dataset.action && momentsMsg[action.dataset.action]) {
+    const frame = app.querySelector<HTMLIFrameElement>("#inlineMomentsFrame");
+    void frame?.contentWindow?.postMessage({ type: momentsMsg[action.dataset.action] }, "*");
+    return;
+  }
   if (action?.dataset.action === 'open-notes') {
     menuOpen = false;
     if (panelMode === 'inline') {
@@ -7098,6 +7163,17 @@ if (isTauri()) {
   };
   void listen("qbird://tasks-changed", () => {
     forwardToTaskFrame({ type: "qbird:tasks-changed" });
+  }).catch(() => undefined);
+  // Friend-circle soft badge: only a dot on the rail entry, never a popup.
+  void listen("qbird://moments-badge", () => {
+    if (page !== "moments") {
+      momentsBadge = true;
+      render();
+    }
+  }).catch(() => undefined);
+  void listen("qbird://moments-changed", () => {
+    const frame = app.querySelector<HTMLIFrameElement>("#inlineMomentsFrame");
+    void frame?.contentWindow?.postMessage({ type: "qbird:moments-changed" }, "*");
   }).catch(() => undefined);
   void listen<{ id: string }>("qbird://tasks-select", (event) => {
     forwardToTaskFrame({ type: "qbird:tasks-select", id: event.payload.id });

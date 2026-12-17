@@ -2279,6 +2279,7 @@ pub struct ExperimentSettings {
     pub group_file_quote: bool,
     pub notes: bool,
     pub tasks: bool,
+    pub moments: bool,
 }
 
 fn read_experiments(store: &crate::storage::Store) -> Result<ExperimentSettings, String> {
@@ -2293,6 +2294,8 @@ fn read_experiments(store: &crate::storage::Store) -> Result<ExperimentSettings,
         notes: flag("experiment_notes", true)?,
         // Tasks are opt-in: hidden from the rail until enabled in experiments.
         tasks: flag("experiment_tasks", false)?,
+        // Friend circle is opt-in: hidden from the rail until enabled.
+        moments: flag("experiment_moments", false)?,
     })
 }
 
@@ -2303,7 +2306,7 @@ pub fn v1_experiment_settings(state: tauri::State<'_, AppState>) -> Result<Exper
 }
 
 #[tauri::command]
-pub fn v1_set_experiment_settings(state: tauri::State<'_, AppState>, group_file_quote: bool, notes: Option<bool>, tasks: Option<bool>)
+pub fn v1_set_experiment_settings(state: tauri::State<'_, AppState>, group_file_quote: bool, notes: Option<bool>, tasks: Option<bool>, moments: Option<bool>)
     -> Result<ExperimentSettings, String> {
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
     store.set_setting("experiment_group_file_quote", Some(if group_file_quote { "1" } else { "0" }))
@@ -2316,6 +2319,10 @@ pub fn v1_set_experiment_settings(state: tauri::State<'_, AppState>, group_file_
     }
     if let Some(tasks) = tasks {
         store.set_setting("experiment_tasks", Some(if tasks { "1" } else { "0" }))
+            .map_err(|_| "无法保存实验设置".to_owned())?;
+    }
+    if let Some(moments) = moments {
+        store.set_setting("experiment_moments", Some(if moments { "1" } else { "0" }))
             .map_err(|_| "无法保存实验设置".to_owned())?;
     }
     read_experiments(&store)

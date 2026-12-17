@@ -42,6 +42,10 @@ pub const MAX_FORWARD_ENTRIES: usize = 50;
 pub const MAX_FORWARD_WIRE: usize = 190_000;
 /// Per-entry thumbnail cap. Keeps a whole bundle inside MAX_FRAME (200 KiB).
 pub const MAX_FORWARD_PREVIEW_BYTES: usize = 32 * 1024;
+/// Friend-circle snapshots carry several bounded thumbnails in one control
+/// frame. They need a larger budget than a chat text body but must stay below
+/// `MAX_FRAME` (the JSON wrapper adds escaping on top).
+pub const MAX_MOMENTS_BODY: usize = 170_000;
 
 /// One ordered text/image part in a mixed message bubble.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +170,10 @@ pub enum Payload {
     /// fingerprint (routing/audit only); `event` is the serialized TaskEvent.
     /// Delivered as control data: it never enters chat history or unread counts.
     TaskEvent { id: String, to: String, event: String },
+    /// One friend-circle control event. The author is the only writer; `to`
+    /// is either the snapshot requester or a peer receiving an interaction.
+    /// Header/metadata only (thumbnails are small data URLs), never chat history.
+    MomentsEvent { id: String, to: String, event: String },
 }
 
 /// Decoded avatar budget shared by the wire, storage and UI (96 KiB).
@@ -455,6 +463,9 @@ fn validate(payload: &Payload) -> io::Result<()> {
         Payload::TaskEvent { id, to, event }
             if valid_id(id) && to.len() <= 64 && to.bytes().all(|b| b.is_ascii_alphanumeric())
                 && !event.is_empty() && event.len() <= MAX_BODY => Ok(()),
+        Payload::MomentsEvent { id, to, event }
+            if valid_id(id) && crate::storage::valid_fingerprint_public(to)
+                && !event.is_empty() && event.len() <= MAX_MOMENTS_BODY => Ok(()),
         _ => Err(invalid("invalid message payload")),
     }
 }
@@ -915,5 +926,32 @@ mod tests {
             id: "e".into(), to: "a".repeat(64), event: "x".repeat(MAX_BODY + 1) }).is_err());
         assert!(write_frame(Vec::new(), &Payload::TaskEvent {
             id: "e".into(), to: "not-hex!".into(), event: "{}".into() }).is_err());
+    }
+
+    #[test]
+    fn moments_event_roundtrip_and_limits() {
+        let event = Payload::MomentsEvent {
+            id: "evt-1".into(),
+            to: "a".repeat(64),
+            event: r#"{"kind":"pull","viewer":"a"}"#.into(),
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &event).unwrap();
+        assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), event);
+
+        // A snapshot-sized body up to the dedicated budget is accepted.
+        let big = Payload::MomentsEvent {
+            id: "evt-2".into(),
+            to: "b".repeat(64),
+            event: "x".repeat(MAX_MOMENTS_BODY),
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &big).unwrap();
+        // Beyond the dedicated budget it is rejected.
+        assert!(write_frame(Vec::new(), &Payload::MomentsEvent {
+            id: "e".into(), to: "b".repeat(64),
+            event: "x".repeat(MAX_MOMENTS_BODY + 1) }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::MomentsEvent {
+            id: "e".into(), to: String::new(), event: "{}".into() }).is_err());
     }
 }

@@ -17,6 +17,8 @@ export default defineConfig({
         notes: resolve(__dirname, "notes.html"),
         // Experimental collaborative task center.
         tasks: resolve(__dirname, "tasks.html"),
+        // Experimental friend circle (author-owned, P2P snapshot).
+        moments: resolve(__dirname, "moments.html"),
       },
     },
   },

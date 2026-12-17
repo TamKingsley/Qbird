@@ -1,0 +1,890 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>好友圈 UX 改版 · 方案选择</title>
+    <style>
+      :root {
+        --bg: #f7f7f8;
+        --surface: #fff;
+        --text: #1d2129;
+        --muted: #8a8f99;
+        --line: #e8e8ec;
+        --accent: #d4759a;
+        --accent-soft: #fdf1f5;
+        --ok: #2f9e6f;
+        --danger: #f53f3f;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.65 -apple-system,
+          "Segoe UI",
+          "Microsoft YaHei",
+          sans-serif;
+        padding: 30px;
+      }
+      .wrap {
+        max-width: 1180px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 24px;
+        margin: 0 0 6px;
+      }
+      .lead {
+        color: var(--muted);
+        margin: 0 0 26px;
+      }
+      h2 {
+        font-size: 16px;
+        margin: 30px 0 14px;
+        padding-left: 10px;
+        border-left: 3px solid var(--accent);
+      }
+      .grid {
+        display: grid;
+        gap: 16px;
+      }
+      .g2 {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .g4 {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      @media (max-width: 900px) {
+        .g2,
+        .g4 {
+          grid-template-columns: 1fr;
+        }
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 16px;
+      }
+      .card h3 {
+        margin: 0 0 4px;
+        font-size: 14px;
+      }
+      .tag {
+        display: inline-block;
+        font-size: 11px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        margin-left: 6px;
+      }
+      .desc {
+        color: var(--muted);
+        font-size: 12.5px;
+        margin: 6px 0 12px;
+      }
+      .frame {
+        background: #fbfbfc;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 12px;
+        overflow: hidden;
+      }
+
+      /* ---- 侧栏 icon ---- */
+      .railcmp {
+        display: flex;
+        gap: 18px;
+        align-items: center;
+      }
+      .railmini {
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        align-items: center;
+        padding: 10px 8px;
+        border-radius: 10px;
+        background: #fff;
+        border: 1px solid var(--line);
+      }
+      .railmini i {
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-style: normal;
+        color: var(--muted);
+      }
+      .railmini i.on {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .railmini svg {
+        width: 17px;
+        height: 17px;
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .bad {
+        background: #fff5f5;
+      }
+      .bad i.on {
+        color: var(--danger);
+        background: #ffecec;
+        font-size: 17px;
+      }
+
+      /* ---- 输入区 ---- */
+      .compose {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 9px 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: #fff;
+      }
+      .compose .ph {
+        color: var(--muted);
+        flex: 1;
+      }
+      .compose.mini {
+        padding: 7px 10px;
+      }
+      .compose.expanded {
+        display: block;
+      }
+      .compose.expanded textarea {
+        width: 100%;
+        border: none;
+        outline: none;
+        resize: none;
+        min-height: 34px;
+        font: inherit;
+        color: var(--text);
+      }
+      .thumbs {
+        display: flex;
+        gap: 6px;
+        margin-top: 8px;
+        flex-wrap: wrap;
+      }
+      .thumb {
+        width: 46px;
+        height: 46px;
+        border-radius: 6px;
+        background: linear-gradient(135deg, #cfe0ff, #8fb8ff);
+        position: relative;
+        font-size: 11px;
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .thumb.add {
+        background: var(--bg);
+        color: var(--muted);
+        border: 1px dashed var(--line);
+        font-size: 18px;
+      }
+      .oldbox {
+        height: 132px;
+        border: 1px dashed var(--line);
+        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--muted);
+        margin-top: 8px;
+      }
+
+      /* ---- 瀑布流 ---- */
+      .viewbar {
+        display: flex;
+        justify-content: flex-end;
+        gap: 6px;
+        margin-bottom: 10px;
+      }
+      .viewbar button {
+        padding: 5px 11px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: #fff;
+        color: var(--muted);
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .viewbar button.on {
+        border-color: var(--accent);
+        color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .masonry {
+        columns: 3;
+        column-gap: 10px;
+      }
+      .singlecol {
+        display: grid;
+        gap: 10px;
+        max-width: 440px;
+        margin: 0 auto;
+      }
+      @media (max-width: 900px) {
+        .masonry {
+          columns: 2;
+        }
+      }
+      .mcard {
+        break-inside: avoid;
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 10px;
+        margin-bottom: 10px;
+      }
+      .mcard .h {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        margin-bottom: 6px;
+      }
+      .mcard .ph {
+        height: 70px;
+        border-radius: 6px;
+        background: linear-gradient(135deg, #d9e6ff, #9fc0ff);
+        margin: 6px 0;
+      }
+      .mcard.tall .ph {
+        height: 130px;
+        background: linear-gradient(135deg, #ffe2d2, #ffad83);
+      }
+      .mcard.short .ph {
+        height: 50px;
+        background: linear-gradient(135deg, #d6f3e2, #8fdcb4);
+      }
+      .mcard p {
+        margin: 0;
+        font-size: 12.5px;
+      }
+      .av {
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #fff;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .newbar {
+        background: var(--accent-soft);
+        color: var(--accent);
+        text-align: center;
+        font-size: 12px;
+        padding: 6px;
+        border-radius: 8px;
+        margin-bottom: 10px;
+        cursor: pointer;
+      }
+
+      /* ---- 头像修复 ---- */
+      .avatars {
+        display: flex;
+        gap: 14px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .avatars .av {
+        width: 40px;
+        height: 40px;
+        font-size: 14px;
+      }
+      .avatars .broken {
+        background: #e9e9ec;
+        color: #bbb;
+      }
+      .avatars .good {
+        background: linear-gradient(135deg, #7aa2ff, #4a7cf0);
+      }
+      .note {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 8px;
+      }
+      .callout {
+        background: #fff8e8;
+        border: 1px solid #ffe0a3;
+        border-radius: 10px;
+        padding: 12px;
+        font-size: 12.5px;
+        margin-top: 10px;
+      }
+
+      /* ---- 右上角方案 ---- */
+      .opt {
+        position: relative;
+      }
+      .opt.sel {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 2px var(--accent-soft);
+      }
+      .opt .pick {
+        position: absolute;
+        top: 12px;
+        right: 12px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .opt.sel .pick {
+        color: var(--accent);
+        font-weight: 700;
+      }
+      .topbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--line);
+        background: #fff;
+        border-radius: 8px 8px 0 0;
+      }
+      .topbar .title {
+        font-weight: 600;
+        flex: 1;
+      }
+      .tbtn {
+        font-size: 11.5px;
+        color: var(--muted);
+        padding: 3px 7px;
+        border-radius: 6px;
+        border: 1px solid var(--line);
+      }
+      .ico {
+        width: 22px;
+        height: 22px;
+        border-radius: 6px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--muted);
+      }
+      .ico svg {
+        width: 15px;
+        height: 15px;
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .menu {
+        position: absolute;
+        right: 10px;
+        top: 46px;
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 6px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+        z-index: 2;
+        font-size: 12px;
+      }
+      .menu div {
+        padding: 5px 12px;
+        border-radius: 5px;
+      }
+      .railmini.vertical {
+        padding: 8px;
+      }
+      .fab {
+        position: absolute;
+        right: 12px;
+        bottom: 12px;
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+        background: var(--accent);
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 18px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+      }
+      .fakebody {
+        height: 92px;
+        background: repeating-linear-gradient(#fafafa, #fafafa 18px, #fff 18px, #fff 36px);
+        border-radius: 0 0 8px 8px;
+        position: relative;
+      }
+
+      /* ---- 设置控件 ---- */
+      .seg {
+        display: inline-flex;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .seg span {
+        padding: 5px 11px;
+        font-size: 12px;
+        color: var(--muted);
+        border-right: 1px solid var(--line);
+      }
+      .seg span:last-child {
+        border: none;
+      }
+      .seg span.on {
+        background: var(--accent);
+        color: #fff;
+      }
+      .pop {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #fff;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+        padding: 6px;
+        width: 170px;
+        font-size: 12.5px;
+      }
+      .pop div {
+        padding: 6px 10px;
+        border-radius: 6px;
+      }
+      .pop div:hover {
+        background: var(--accent-soft);
+      }
+      .followlist {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-top: 8px;
+      }
+      .chip {
+        padding: 4px 10px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .chip.on {
+        border-color: var(--accent);
+        color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .sw {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12.5px;
+      }
+      .sw i {
+        width: 34px;
+        height: 19px;
+        border-radius: 999px;
+        background: #d8d8dd;
+        position: relative;
+        display: inline-block;
+      }
+      .sw i::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 15px;
+        height: 15px;
+        border-radius: 50%;
+        background: #fff;
+        transition: 0.2s;
+      }
+      .sw.on i {
+        background: var(--accent);
+      }
+      .sw.on i::after {
+        left: 17px;
+      }
+
+      footer {
+        margin-top: 30px;
+        color: var(--muted);
+        font-size: 12px;
+        text-align: center;
+      }
+      .kbd {
+        background: #f0f0f3;
+        border-radius: 4px;
+        padding: 1px 5px;
+        font-size: 11px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>好友圈 UX 改版 · 方案选择</h1>
+      <p class="lead">
+        针对你提的 4 点：侧栏 icon /
+        头像、输入区过大、设置要打字、瀑布流与个人圈。下面是改法原型，最后一项请你选。
+      </p>
+
+      <h2>1 · 侧栏 icon 与头像</h2>
+      <div class="grid g2">
+        <div class="card">
+          <h3>侧栏 icon：笑脸 → 统一线性图标 <span class="tag">推荐</span></h3>
+          <p class="desc">
+            现在的 emoji 笑脸和 Qbird 其它线性图标不是一套。改成 Lucide
+            风格「动态/光圈」线性图标，选中态用主题淡色。
+          </p>
+          <div class="frame railcmp">
+            <div class="railmini bad">
+              <i>💬</i><i>👥</i><i>🧭</i><i class="on">🙂</i><i>📝</i
+              ><span style="font-size: 11px; color: var(--muted)">现在</span>
+            </div>
+            <div class="railmini">
+              <i
+                ><svg viewBox="0 0 24 24">
+                  <path
+                    d="M4 5.75A2.75 2.75 0 0 1 6.75 3h10.5A2.75 2.75 0 0 1 20 5.75v7.5A2.75 2.75 0 0 1 17.25 16H10l-4.5 3v-3.25A2.75 2.75 0 0 1 4 13.25z"
+                  /></svg
+              ></i>
+              <i
+                ><svg viewBox="0 0 24 24">
+                  <circle cx="9" cy="8" r="3" />
+                  <path d="M3.5 18c0-3 2.2-5 5.5-5s5.5 2 5.5 5" /></svg
+              ></i>
+              <i
+                ><svg viewBox="0 0 24 24">
+                  <circle cx="12" cy="12" r="8.5" />
+                  <path d="m15.5 8.5-2.1 4.9-4.9 2.1 2.1-4.9z" /></svg
+              ></i>
+              <i class="on"
+                ><svg viewBox="0 0 24 24">
+                  <rect x="3.5" y="3.5" width="17" height="17" rx="3" />
+                  <circle cx="8.5" cy="9" r="1.5" />
+                  <path d="m4.5 17 4.5-4.5 3.2 3.2 2.6-2.5 4.7 4.3" /></svg
+              ></i>
+              <i
+                ><svg viewBox="0 0 24 24">
+                  <path d="M5.6 4.4h9.2l3.6 3.6v11.6H5.6z" />
+                  <path d="M8.4 11h7.2" /></svg
+              ></i>
+              <span style="font-size: 11px; color: var(--muted)">改后</span>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>头像显示异常：统一头像管线 + 稳定配色</h3>
+          <p class="desc">
+            现在自己/好友/点赞头像各画各的，没加载出来就露出一个灰色圆圈。改成：统一用现有头像管线（本地缓存
+            + 按需拉取）、加载失败按指纹生成稳定渐变色 + 首字，尺寸固定。
+          </p>
+          <div class="frame">
+            <div class="avatars">
+              <span class="av broken">我</span><span class="av broken">张</span
+              ><span class="av broken">李</span>
+              <span style="color: var(--muted); font-size: 12px">→</span>
+              <span class="av good">我</span
+              ><span class="av" style="background: linear-gradient(135deg, #ffb37a, #ff7a45)"
+                >张</span
+              ><span class="av" style="background: linear-gradient(135deg, #8fdcb4, #2fbf71)"
+                >李</span
+              >
+            </div>
+            <div class="note">点头像 → 进入对应人的好友圈（只看他的动态），再点返回回到全部。</div>
+          </div>
+        </div>
+      </div>
+
+      <h2>2 · 输入区：从上大块改成「一行起步，点击展开」</h2>
+      <div class="grid g2">
+        <div class="card">
+          <h3>
+            现在 <span class="tag" style="background: #f2f3f5; color: var(--muted)">占一屏</span>
+          </h3>
+          <div class="frame">
+            <div class="compose"><span class="ph">分享新鲜事…</span></div>
+            <div class="oldbox">＋<span style="margin-left: 6px">220×220 大图框</span></div>
+          </div>
+          <p class="desc" style="margin-top: 10px">
+            光输入区就吃掉约 380px 高，首屏几乎看不到动态。
+          </p>
+        </div>
+        <div class="card">
+          <h3>改后：折叠式 <span class="tag">推荐</span></h3>
+          <div class="frame">
+            <div class="compose mini">
+              <span class="ph">分享新鲜事…</span><span class="tbtn">图片</span
+              ><span class="tbtn">谁看</span
+              ><span
+                class="tbtn"
+                style="background: var(--accent); color: #fff; border-color: var(--accent)"
+                >发布</span
+              >
+            </div>
+            <div style="font-size: 11px; color: var(--muted); margin: 8px 0 4px">
+              点击输入框后展开 ↓
+            </div>
+            <div class="compose expanded">
+              <textarea rows="2" placeholder="这一刻的想法…"></textarea>
+              <div class="thumbs">
+                <span class="thumb">1</span><span class="thumb">2</span><span class="thumb">3</span
+                ><span class="thumb add">＋</span>
+              </div>
+            </div>
+          </div>
+          <p class="desc" style="margin-top: 10px">
+            默认一行 ~44px；图片变成 46px 小缩略横排，可拖拽排序。所见即所得，首屏立即看到动态。
+          </p>
+        </div>
+      </div>
+
+      <h2>3 · 设置：全部改成选择控件，不再打字</h2>
+      <div class="grid g2">
+        <div class="card">
+          <h3>提醒设置：分段选择 + 关注列表勾选</h3>
+          <div class="frame">
+            <div style="font-size: 12px; color: var(--muted); margin-bottom: 6px">提醒方式</div>
+            <div class="seg">
+              <span class="on">全部动态</span><span>仅关注的人</span><span>不提醒</span>
+            </div>
+            <div style="font-size: 12px; color: var(--muted); margin: 12px 0 6px">
+              关注的人（点选）
+            </div>
+            <div class="followlist">
+              <span class="chip on">✓ 张三</span><span class="chip on">✓ 李四</span
+              ><span class="chip">＋ 王五</span><span class="chip">＋ 赵六</span>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>动态菜单：弹出选项，不再「输入 1/2」</h3>
+          <div class="frame" style="display: flex; gap: 16px">
+            <div>
+              <div style="font-size: 12px; color: var(--muted); margin-bottom: 6px">
+                点「···」后
+              </div>
+              <div class="pop">
+                <div>设为私密</div>
+                <div>改可见范围 ›</div>
+                <div style="color: var(--danger)">删除动态</div>
+              </div>
+            </div>
+            <div>
+              <div style="font-size: 12px; color: var(--muted); margin-bottom: 6px">
+                可见范围子面板
+              </div>
+              <div class="pop">
+                <div>🌐 公开</div>
+                <div>👥 仅好友</div>
+                <div>🏷 指定分组</div>
+                <div>☑ 指定好友</div>
+                <div>🔒 私密</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <h2>4 · 布局：视图切换 + 增量刷新 + 个人圈</h2>
+      <div class="card">
+        <h3>单列 / 多列瀑布流随时切换 <span class="tag">已按你的要求加上</span></h3>
+        <p class="desc">
+          两种视图一键切换、记住你的选择：单列 = 微信朋友圈那种一行一条；多列 =
+          瀑布流（宽屏三列、窄屏两列）。点头像进入对方个人圈；刷新不再整页重绘，只插新动态并显示一条「有
+          N 条新动态」，保留滚动位置。
+        </p>
+        <div class="viewbar">
+          <button class="on">▤ 单列（微信式）</button><button>▦ 多列瀑布流</button>
+        </div>
+        <div class="frame">
+          <div class="newbar">↑ 有 3 条新动态，点击查看</div>
+          <div class="masonry">
+            <div class="mcard tall">
+              <div class="h">
+                <span class="av" style="background: #4a7cf0">我</span><b>我</b
+                ><span style="color: var(--muted); font-size: 11px">刚刚</span>
+              </div>
+              <p>周末装机完成，顺手把好友圈跑通了</p>
+              <div class="ph"></div>
+              <div style="font-size: 11px; color: var(--muted)">♥ 2 · 💬 1</div>
+            </div>
+            <div class="mcard">
+              <div class="h">
+                <span class="av" style="background: #ff7a45">张</span><b>张三</b
+                ><span style="color: var(--muted); font-size: 11px">10 分钟前</span>
+              </div>
+              <p>新键盘到了，手感不错</p>
+              <div class="ph"></div>
+              <div style="font-size: 11px; color: var(--muted)">♥ 1</div>
+            </div>
+            <div class="mcard short">
+              <div class="h">
+                <span class="av" style="background: #2fbf71">李</span><b>李四</b
+                ><span style="color: var(--muted); font-size: 11px">1 小时前</span>
+              </div>
+              <p>一句话动态，没有图片时卡片就矮一些</p>
+              <div style="font-size: 11px; color: var(--muted); margin-top: 6px">♥ 3 · 💬 2</div>
+            </div>
+            <div class="mcard">
+              <div class="h">
+                <span class="av" style="background: #8b5cf6">王</span><b>王五</b
+                ><span style="color: var(--muted); font-size: 11px">昨天</span>
+              </div>
+              <p>九宫格记录一下</p>
+              <div class="ph"></div>
+              <div style="font-size: 11px; color: var(--muted)">♥ 5</div>
+            </div>
+            <div class="mcard tall">
+              <div class="h">
+                <span class="av" style="background: #0ea5e9">赵</span><b>赵六</b
+                ><span style="color: var(--muted); font-size: 11px">昨天</span>
+              </div>
+              <p>长图卡片自然更高，瀑布流不留白</p>
+              <div class="ph"></div>
+              <div style="font-size: 11px; color: var(--muted)">♥ 2 · 💬 1</div>
+            </div>
+            <div class="mcard">
+              <div class="h">
+                <span class="av" style="background: #f59e0b">孙</span><b>孙七</b
+                ><span style="color: var(--muted); font-size: 11px">2 天前</span>
+              </div>
+              <p>纯文字也可以很干净</p>
+              <div style="font-size: 11px; color: var(--muted); margin-top: 6px">♥ 1</div>
+            </div>
+          </div>
+        </div>
+        <div class="callout">
+          个人圈：点任意头像 → 顶部出现「← 返回全部 ·
+          张三的好友圈」，列表只显示该作者的动态；作者离线时提示「对方暂时离线，内容来自上次缓存」。
+        </div>
+        <div style="font-size: 12px; color: var(--muted); margin-top: 14px">
+          切成「单列（微信式）」后长这样 ↓
+        </div>
+        <div class="frame">
+          <div class="singlecol">
+            <div class="mcard tall">
+              <div class="h">
+                <span class="av" style="background: #4a7cf0">我</span><b>我</b
+                ><span style="color: var(--muted); font-size: 11px">刚刚</span>
+              </div>
+              <p>周末装机完成，顺手把好友圈跑通了</p>
+              <div class="ph"></div>
+              <div style="font-size: 11px; color: var(--muted)">♥ 2 · 💬 1</div>
+            </div>
+            <div class="mcard">
+              <div class="h">
+                <span class="av" style="background: #ff7a45">张</span><b>张三</b
+                ><span style="color: var(--muted); font-size: 11px">10 分钟前</span>
+              </div>
+              <p>新键盘到了，手感不错</p>
+              <div class="ph"></div>
+              <div style="font-size: 11px; color: var(--muted)">♥ 1</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <h2>5 · 右上角操作区：请选一个方案</h2>
+      <p class="desc" style="margin-top: -6px">
+        现在是「提醒设置 / 刷新 / 归档」三个文字按钮，确实抢眼。四个方案如下，右侧标注推荐度。
+      </p>
+      <div class="grid g4">
+        <div class="card opt" id="optA">
+          <span class="pick">○ 候选</span>
+          <h3>A · 收进「···」菜单</h3>
+          <p class="desc">顶栏只剩标题和一个 ⋯，点开后是下拉菜单。最克制。</p>
+          <div class="frame">
+            <div class="topbar"><span class="title">好友圈</span><span class="ico">···</span></div>
+            <div class="menu">
+              <div>提醒设置</div>
+              <div>刷新动态</div>
+              <div>归档 / 导入</div>
+            </div>
+            <div class="fakebody"></div>
+          </div>
+        </div>
+        <div class="card opt" id="optB">
+          <span class="pick">○ 候选</span>
+          <h3>B · 线性图标按钮</h3>
+          <p class="desc">三个线性图标（铃铛/刷新/归档），去掉文字，hover 出提示。保留一键刷新。</p>
+          <div class="frame">
+            <div class="topbar">
+              <span class="title">好友圈</span>
+              <span class="ico"
+                ><svg viewBox="0 0 24 24">
+                  <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg
+              ></span>
+              <span class="ico"
+                ><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6" /></svg
+              ></span>
+              <span class="ico"
+                ><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16" /></svg
+              ></span>
+            </div>
+            <div class="fakebody"></div>
+          </div>
+        </div>
+        <div class="card opt sel" id="optC">
+          <span class="pick">✓ 推荐</span>
+          <h3>C · 顶栏清空，操作移到左侧栏底</h3>
+          <p class="desc">
+            主界面只有标题；提醒/归档收进左侧栏底部（与锁定、更多并列），刷新改为下拉手势 +
+            顶部轻提示。最像 memos 的干净时间线。
+          </p>
+          <div class="frame">
+            <div class="topbar"><span class="title">好友圈</span></div>
+            <div class="fakebody"></div>
+            <div
+              style="
+                display: flex;
+                gap: 6px;
+                align-items: center;
+                margin-top: 8px;
+                font-size: 11px;
+                color: var(--muted);
+              "
+            >
+              <span class="ico" style="border: 1px solid var(--line)"
+                ><svg viewBox="0 0 24 24">
+                  <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /></svg
+              ></span>
+              <span class="ico" style="border: 1px solid var(--line)"
+                ><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4M4 19h16" /></svg
+              ></span>
+              <span>左侧栏底部：提醒 · 归档 · 锁定 · 更多</span>
+            </div>
+          </div>
+        </div>
+        <div class="card opt" id="optD">
+          <span class="pick">○ 候选</span>
+          <h3>D · 右下角悬浮发布 + 个人菜单</h3>
+          <p class="desc">
+            顶栏完全清空，右下角一个悬浮「＋」发布；设置/归档放进点头像弹出的个人菜单。操作最不打扰。
+          </p>
+          <div class="frame">
+            <div class="topbar"><span class="title">好友圈</span></div>
+            <div class="fakebody"><span class="fab">＋</span></div>
+          </div>
+        </div>
+      </div>
+
+      <footer>
+        这是方案原型，不参与打包。选定后我按方案实现，并同步更新 PR #<span class="kbd">待创建</span>
+        里的设计说明。
+      </footer>
+    </div>
+  </body>
+</html>

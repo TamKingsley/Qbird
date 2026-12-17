@@ -1,0 +1,662 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>好友圈 · 布局方案选择</title>
+    <style>
+      :root {
+        --bg: #f6f6f8;
+        --surface: #fff;
+        --text: #1d2129;
+        --muted: #8a8f99;
+        --line: #e8e8ec;
+        --accent: #d4759a;
+        --accent-soft: #fdf1f5;
+        --ok: #2f9e6f;
+        --info: #4a7cf0;
+        --info-soft: #eef3ff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.65 -apple-system,
+          "Segoe UI",
+          "Microsoft YaHei",
+          sans-serif;
+        padding: 28px;
+      }
+      .wrap {
+        max-width: 1240px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 24px;
+        margin: 0 0 6px;
+      }
+      .lead {
+        color: var(--muted);
+        margin: 0 0 8px;
+      }
+      .note {
+        background: var(--info-soft);
+        border: 1px solid #d8e2fb;
+        border-radius: 10px;
+        padding: 10px 14px;
+        font-size: 12.5px;
+        color: #3358b8;
+        margin: 14px 0 26px;
+      }
+      .opt {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 18px;
+        margin-bottom: 20px;
+      }
+      .opt.reco {
+        border: 2px solid var(--accent);
+      }
+      .opthead {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .opthead h2 {
+        font-size: 17px;
+        margin: 0;
+      }
+      .badge {
+        font-size: 11px;
+        padding: 2px 9px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .badge.blue {
+        background: var(--info-soft);
+        color: var(--info);
+      }
+      .desc {
+        color: var(--muted);
+        font-size: 12.5px;
+        margin: 8px 0 14px;
+      }
+      .stage {
+        background: #fbfbfc;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 12px;
+        display: flex;
+        gap: 12px;
+      }
+      .rail {
+        width: 54px;
+        flex: none;
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 0;
+        color: var(--muted);
+        font-size: 10px;
+      }
+      .rail .ic {
+        width: 26px;
+        height: 26px;
+        border-radius: 7px;
+        background: var(--accent-soft);
+      }
+      .workspace {
+        flex: 1;
+        min-width: 0;
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .topbar {
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--line);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .seg {
+        display: flex;
+        gap: 4px;
+      }
+      .seg span {
+        font-size: 10px;
+        font-weight: 400;
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        color: var(--muted);
+      }
+      .seg span.on {
+        border-color: var(--accent);
+        color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .body {
+        padding: 12px;
+        background: #fafafb;
+        min-height: 210px;
+      }
+      .compose {
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        padding: 8px 10px;
+        font-size: 11px;
+        color: var(--muted);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .compose .pill {
+        margin-left: auto;
+      }
+      .compose .go {
+        background: var(--accent);
+        color: #fff;
+        border-radius: 6px;
+        padding: 3px 9px;
+      }
+      .post {
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 12px;
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 8px;
+      }
+      .av {
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 12px;
+        color: #fff;
+        background: #7aa2ff;
+      }
+      .av.b {
+        background: #ff9f7a;
+      }
+      .av.c {
+        background: #8fe0b0;
+        color: #1a7a4a;
+      }
+      .who {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .when {
+        font-size: 10px;
+        color: var(--muted);
+        font-weight: 400;
+      }
+      .txt {
+        font-size: 12px;
+        margin: 0 0 8px;
+      }
+      .photos {
+        display: grid;
+        gap: 4px;
+      }
+      .photos.p3 {
+        grid-template-columns: repeat(3, 1fr);
+        max-width: 330px;
+      }
+      .photos.p1 {
+        grid-template-columns: 1fr;
+        max-width: 250px;
+      }
+      .ph {
+        aspect-ratio: 1;
+        border-radius: 6px;
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #fff;
+        font-size: 11px;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+      }
+      .ph.g1 {
+        background: #7aa2ff;
+      }
+      .ph.g2 {
+        background: #ffb37a;
+      }
+      .ph.g3 {
+        background: #8fe0b0;
+      }
+      .ph.g4 {
+        background: #c4a3ff;
+      }
+      .ph.gif::after {
+        content: "GIF";
+        position: absolute;
+        right: 4px;
+        bottom: 4px;
+        background: rgba(0, 0, 0, 0.55);
+        color: #fff;
+        font-size: 9px;
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+      .acts {
+        display: flex;
+        gap: 14px;
+        margin-top: 9px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .likes {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+      }
+      .likes i {
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        border: 1.5px solid #fff;
+        display: inline-block;
+      }
+      .side {
+        width: 150px;
+        flex: none;
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 10px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .side b {
+        display: block;
+        color: var(--text);
+        font-size: 12px;
+        margin: 10px 0 6px;
+      }
+      .side .row {
+        padding: 5px 6px;
+        border-radius: 6px;
+      }
+      .side .row.on {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .narrow {
+        max-width: 760px;
+        margin: 0 auto;
+      }
+      .full .body {
+        padding: 12px 0;
+      }
+      .full .post {
+        border-radius: 0;
+        border-left: none;
+        border-right: none;
+      }
+      .proscons {
+        display: flex;
+        gap: 16px;
+        margin-top: 12px;
+        font-size: 12px;
+        flex-wrap: wrap;
+      }
+      .proscons div {
+        flex: 1;
+        min-width: 220px;
+      }
+      .proscons b {
+        font-weight: 600;
+      }
+      .proscons .p b {
+        color: var(--ok);
+      }
+      .proscons .c b {
+        color: var(--accent);
+      }
+      .cmp {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12.5px;
+        margin-top: 8px;
+      }
+      .cmp th,
+      .cmp td {
+        border: 1px solid var(--line);
+        padding: 8px 10px;
+        text-align: left;
+      }
+      .cmp th {
+        background: #fafafb;
+        font-weight: 600;
+      }
+      .cmp td.here {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .legend {
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 20px;
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>好友圈 · 单列布局方案</h1>
+      <p class="lead">
+        四个方案都保留「单列 /
+        多列」切换。多列仍是瀑布流不变；下面对比的是<strong>单列模式</strong>怎么改掉左右留白。
+      </p>
+      <div class="note">
+        <strong>已定稿：方案 A 为主 + 融合 D 右栏。</strong
+        >图片显示已按修复后的效果绘制：九宫格正常出图、GIF 带动图角标、点开看原图、Ctrl+V
+        粘贴截图、HEIC 自动转 JPEG 均已实现。
+      </div>
+
+      <section class="opt reco">
+        <div class="opthead">
+          <h2>A · 微信式全宽单列</h2>
+          <span class="badge">推荐</span>
+        </div>
+        <p class="desc">
+          去掉宽度上限，头像左置、正文铺满内容区；卡片之间用细分隔线而非一框一格。九宫格按内容宽度展开，大图明显。最贴近你说的「微信那种」。
+        </p>
+        <div class="stage">
+          <div class="rail">
+            <div class="ic"></div>
+            <div>好友圈</div>
+          </div>
+          <div class="workspace">
+            <div class="topbar">
+              <span>好友圈</span><span class="seg"><span>单列</span><span>多列</span></span>
+            </div>
+            <div class="body full">
+              <div class="compose">
+                <span>分享新鲜事…（Ctrl+V 可直接粘贴截图）</span><span class="pill">图片</span
+                ><span class="pill">谁可以看</span><span class="go">发布</span>
+              </div>
+              <div class="post">
+                <div class="head">
+                  <div class="av">我</div>
+                  <div><span class="who">我</span> <span class="when">· 刚刚 · 私密</span></div>
+                </div>
+                <p class="txt">周末装机完成，顺手拍了几张</p>
+                <div class="photos p3">
+                  <div class="ph g1">1</div>
+                  <div class="ph g2">2</div>
+                  <div class="ph g3 gif">3</div>
+                </div>
+                <div class="acts">
+                  <div class="likes">
+                    <i style="background: #ff9f7a"></i><i style="background: #8fe0b0"></i> 2
+                  </div>
+                  <div>评论 1</div>
+                </div>
+              </div>
+              <div class="post" style="border-top: none">
+                <div class="head">
+                  <div class="av b">李</div>
+                  <div><span class="who">李四</span> <span class="when">· 2 小时前</span></div>
+                </div>
+                <p class="txt">新键盘到了，手感不错</p>
+                <div class="acts">
+                  <div class="likes"><i style="background: #7aa2ff"></i> 1</div>
+                  <div>评论 0</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="proscons">
+          <div class="p"><b>优</b> 零留白、信息密度高、大图观感好</div>
+          <div class="c"><b>虑</b> 超宽屏正文行太长，需给文字加约 70 字上限</div>
+        </div>
+      </section>
+
+      <section class="opt">
+        <div class="opthead">
+          <h2>B · 阅读宽度居中 · 无卡片壳</h2>
+          <span class="badge blue">偏阅读</span>
+        </div>
+        <p class="desc">
+          保留约 720px 的居中“舒适阅读宽度”，但去掉每条的卡片边框，改成分隔线连续时间线（接近
+          memos）。留白变成有意的呼吸区，九宫格仍可突破宽度。
+        </p>
+        <div class="stage">
+          <div class="rail">
+            <div class="ic"></div>
+            <div>好友圈</div>
+          </div>
+          <div class="workspace">
+            <div class="topbar">
+              <span>好友圈</span><span class="seg"><span>单列</span><span>多列</span></span>
+            </div>
+            <div class="body">
+              <div class="narrow">
+                <div class="compose">
+                  <span>分享新鲜事…</span><span class="pill">图片</span><span class="go">发布</span>
+                </div>
+                <div class="post">
+                  <div class="head">
+                    <div class="av c">我</div>
+                    <div><span class="who">我</span> <span class="when">· 刚刚 · 私密</span></div>
+                  </div>
+                  <p class="txt">周末装机完成，顺手拍了几张</p>
+                  <div class="photos p3">
+                    <div class="ph g1">1</div>
+                    <div class="ph g2">2</div>
+                    <div class="ph g3 gif">3</div>
+                  </div>
+                  <div class="acts">
+                    <div class="likes">
+                      <i style="background: #ff9f7a"></i><i style="background: #8fe0b0"></i> 2
+                    </div>
+                    <div>评论 1</div>
+                  </div>
+                </div>
+                <div class="post" style="border-top: none; border-radius: 0">
+                  <div class="head">
+                    <div class="av b">李</div>
+                    <div><span class="who">李四</span> <span class="when">· 2 小时前</span></div>
+                  </div>
+                  <p class="txt">新键盘到了，手感不错</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="proscons">
+          <div class="p"><b>优</b> 长文阅读最舒服，接近 memos 的克制感</div>
+          <div class="c"><b>虑</b> 宽屏两侧仍有留白（比现状小、且更自然）</div>
+        </div>
+      </section>
+
+      <section class="opt">
+        <div class="opthead">
+          <h2>C · 双栏工作区（延续你选的顶栏清空）</h2>
+          <span class="badge blue">功能清晰</span>
+        </div>
+        <p class="desc">
+          左侧固定栏放提醒 / 刷新 / 归档 +
+          好友与关注筛选，右侧主内容全宽单列。嵌入模式复用主程序侧栏，独立窗口用内置窄栏。接上回「方案
+          C 顶栏清空」的思路。
+        </p>
+        <div class="stage">
+          <div class="workspace">
+            <div class="topbar">
+              <span>好友圈</span><span class="seg"><span>单列</span><span>多列</span></span>
+            </div>
+            <div class="body" style="display: flex; gap: 12px; padding: 12px">
+              <div class="side" style="width: 120px">
+                <div class="row on">全部动态</div>
+                <div class="row">提醒设置</div>
+                <div class="row">刷新</div>
+                <div class="row">归档</div>
+                <b>关注</b>
+                <div class="row">★ 张三</div>
+                <div class="row">★ 李四</div>
+              </div>
+              <div style="flex: 1; min-width: 0">
+                <div class="compose">
+                  <span>分享新鲜事…</span><span class="pill">图片</span><span class="go">发布</span>
+                </div>
+                <div class="post">
+                  <div class="head">
+                    <div class="av">我</div>
+                    <div><span class="who">我</span> <span class="when">· 刚刚 · 私密</span></div>
+                  </div>
+                  <p class="txt">周末装机完成，顺手拍了几张</p>
+                  <div class="photos p3">
+                    <div class="ph g1">1</div>
+                    <div class="ph g2">2</div>
+                    <div class="ph g3 gif">3</div>
+                  </div>
+                  <div class="acts">
+                    <div class="likes">
+                      <i style="background: #ff9f7a"></i><i style="background: #8fe0b0"></i> 2
+                    </div>
+                    <div>评论 1</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="proscons">
+          <div class="p"><b>优</b> 入口清楚、主内容能用满宽度、筛选方便</div>
+          <div class="c"><b>虑</b> 改动最大，要动主程序侧栏；窄屏需折叠侧栏</div>
+        </div>
+      </section>
+
+      <section class="opt">
+        <div class="opthead">
+          <h2>D · 主内容 + 右辅助栏</h2>
+          <span class="badge blue">宽屏友好</span>
+        </div>
+        <p class="desc">
+          主内容 720px 左对齐（不居中），右侧留白放「本月概览 / 关注的人 /
+          快捷归档」等辅助信息；窄屏自动隐藏右栏、单列全宽。
+        </p>
+        <div class="stage">
+          <div class="workspace">
+            <div class="topbar">
+              <span>好友圈</span><span class="seg"><span>单列</span><span>多列</span></span>
+            </div>
+            <div class="body" style="display: flex; gap: 12px; padding: 12px">
+              <div style="flex: 1; min-width: 0; max-width: 660px">
+                <div class="compose">
+                  <span>分享新鲜事…</span><span class="pill">图片</span><span class="go">发布</span>
+                </div>
+                <div class="post">
+                  <div class="head">
+                    <div class="av">我</div>
+                    <div><span class="who">我</span> <span class="when">· 刚刚 · 私密</span></div>
+                  </div>
+                  <p class="txt">周末装机完成，顺手拍了几张</p>
+                  <div class="photos p3">
+                    <div class="ph g1">1</div>
+                    <div class="ph g2">2</div>
+                    <div class="ph g3 gif">3</div>
+                  </div>
+                  <div class="acts">
+                    <div class="likes">
+                      <i style="background: #ff9f7a"></i><i style="background: #8fe0b0"></i> 2
+                    </div>
+                    <div>评论 1</div>
+                  </div>
+                </div>
+              </div>
+              <div class="side">
+                <b>本月</b>
+                <div class="row">12 条动态</div>
+                <div class="row">3 位好友</div>
+                <b>关注的人</b>
+                <div class="row">★ 张三</div>
+                <div class="row">★ 李四</div>
+                <b>快捷</b>
+                <div class="row">归档</div>
+                <div class="row">提醒设置</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="proscons">
+          <div class="p"><b>优</b> 宽屏不浪费、信息分层、左对齐更自然</div>
+          <div class="c"><b>虑</b> 辅助栏一期内容偏空，需后期填充</div>
+        </div>
+      </section>
+
+      <h2>一览</h2>
+      <table class="cmp">
+        <tr>
+          <th>方案</th>
+          <th>单列留白</th>
+          <th>改动量</th>
+          <th>观感</th>
+          <th>适合</th>
+        </tr>
+        <tr>
+          <td class="here">A 微信全宽（推荐）</td>
+          <td>几乎没有</td>
+          <td>小（改 CSS）</td>
+          <td>最像微信，大图</td>
+          <td>日常刷圈</td>
+        </tr>
+        <tr>
+          <td>B 居中无壳</td>
+          <td>小幅、自然</td>
+          <td>小</td>
+          <td>memos 式克制</td>
+          <td>长文阅读</td>
+        </tr>
+        <tr>
+          <td>C 双栏工作区</td>
+          <td>没有</td>
+          <td>中（动主程序侧栏）</td>
+          <td>功能分明</td>
+          <td>重度使用</td>
+        </tr>
+        <tr>
+          <td>D 主内容 + 右栏</td>
+          <td>没有</td>
+          <td>中</td>
+          <td>宽屏充实</td>
+          <td>大屏用户</td>
+        </tr>
+      </table>
+      <p class="legend">
+        选定后我会连同图片修复、粘贴截图、GIF/WebP 动图、HEIC
+        转换、好友按需取原图一起实现，再重新跑回归并出测试包。
+      </p>
+    </div>
+  </body>
+</html>

@@ -7,8 +7,11 @@ pub mod note_store;
 pub mod task_store;
 pub mod task_sync;
 pub mod task_sync_net;
+pub mod moments_store;
+pub mod moments_sync;
 mod notes;
 mod tasks;
+mod moments;
 mod notes_reminder;
 pub mod notice;
 mod titlebar;
@@ -329,6 +332,21 @@ pub fn run() {
                 }
             }
 
+            // Friend circle is experimental and isolated like tasks. Only the
+            // author's own moments are persisted; peers keep a volatile cache
+            // managed by moments_sync. A broken db disables only this feature.
+            match moments_store::MomentsStore::open_or_isolate(&dir) {
+                Ok(store) => {
+                    let shared = std::sync::Arc::new(std::sync::Mutex::new(store));
+                    moments_sync::install(std::sync::Arc::clone(&shared), app.handle().clone());
+                    app.manage(moments::MomentsState(Some(shared)));
+                }
+                Err(error) => {
+                    crate::log_error!("好友圈存储不可用: {error}");
+                    app.manage(moments::MomentsState(None));
+                }
+            }
+
             // Create the main window only after AppState is managed: the config-created
             // windows used to race with the frontend's first invoke (state() before
             // manage() panics), which is the release-build flash crash on slower disks.
@@ -455,6 +473,25 @@ pub fn run() {
             tasks::v1_tasks_export_report_html,
             tasks::v1_tasks_report_html,
             tasks::v1_tasks_transfer,
+            moments::v1_moments_settings,
+            moments::v1_moments_set_settings,
+            moments::v1_moments_list,
+            moments::v1_moments_publish,
+            moments::v1_moments_set_visibility,
+            moments::v1_moments_delete,
+            moments::v1_moments_react,
+            moments::v1_moments_delete_comment,
+            moments::v1_moments_refresh,
+            moments::v1_moments_mark_seen,
+            moments::v1_moments_image_path,
+            moments::v1_moments_read_image,
+            moments::v1_moments_original_image,
+            moments::v1_moments_cached_image,
+            moments::v1_moments_request_image,
+            moments::v1_moments_export,
+            moments::v1_moments_inspect_archive,
+            moments::v1_moments_import_archive,
+            moments::v1_moments_open_window,
             app_state::v1_scan_blacklist,
             app_state::v1_set_scan_blacklist,
             app_state::v1_scan_range,
