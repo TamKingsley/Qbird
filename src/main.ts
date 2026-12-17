@@ -32,6 +32,7 @@ import { showConfirm } from "./notes_dialog";
 import { loadUntilFound } from './search_navigation';
 import { moreMenuHtml } from './more_menu';
 import { openNotesWindow, setNotesExperimentEnabled } from './notes_bridge';
+import { openMomentsWindow, setMomentsExperimentEnabled, markMomentsSeen } from './moments_bridge';
 import { openTaskWindow } from './task_bridge';
 import { isComposerInput } from './emoji_panel';
 import { PendingBanner } from './pending_banner';
@@ -41,7 +42,7 @@ import { installNativeMenuGuard } from './native_menu_guard';
 void initTheme();
 installNativeMenuGuard();
 
-type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes";
+type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes" | "moments";
 const root = document.querySelector<HTMLDivElement>("#app");
 if (!root) throw new Error("Application root is missing");
 const app = root;
@@ -124,9 +125,11 @@ let avatarUrl: string | null = null;
 let avatarNotice = "";
 let avatarBusy = false;
 type ComposerSettings = { send_shortcut: string; rows: number };
-type ExperimentSettings = { group_file_quote: boolean; notes: boolean; tasks: boolean };
-let experiments: ExperimentSettings = { group_file_quote: false, notes: true, tasks: false };
+type ExperimentSettings = { group_file_quote: boolean; notes: boolean; tasks: boolean; moments: boolean };
+let experiments: ExperimentSettings = { group_file_quote: false, notes: true, tasks: false, moments: false };
 let experimentNotice = "";
+/// Soft red-dot on the moments rail entry (no popup, no sound, no tray).
+let momentsBadge = false;
 /// Where task/notes live: "inline" shows them as a page inside the main window,
 /// "window" opens the existing standalone webview. Loaded from ui_panel_mode.
 let panelMode: "inline" | "window" = "window";
@@ -542,6 +545,7 @@ const icons = {
   discover: '<circle cx="12" cy="12" r="8.5"/><path d="m15.5 8.5-2.1 4.9-4.9 2.1 2.1-4.9z"/>',
   note: '<path d="M5.6 4.4h9.2l3.6 3.6v11.6H5.6z"/><path d="M14.8 4.4v3.6h3.6"/><path d="M8.4 11h7.2M8.4 14.4h5.4"/>',
   todo: '<rect x="4.4" y="4.4" width="15.2" height="15.2" rx="2.4"/><path d="m7.6 11.4 2.1 2.1 3.9-4.1"/><path d="M7.8 16.6h8.4"/>',
+  moments: '<circle cx="12" cy="12" r="8.4"/><circle cx="9" cy="10.5" r="1.6"/><circle cx="15" cy="10.5" r="1.6"/><path d="M8.6 14.4c.9 1.4 2.1 2.1 3.4 2.1s2.5-.7 3.4-2.1"/>',
   lock: '<rect x="5.5" y="10" width="13" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2.5"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   settings:
@@ -1049,7 +1053,7 @@ function selfChatView(): string {
   </section>`;
 }
 
-type PlaceholderPage = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes";
+type PlaceholderPage = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes" | "moments";
 const pages: Record<
   PlaceholderPage,
   { title: () => string; eyebrow: string; heading: () => string; copy: () => string }
@@ -1101,6 +1105,12 @@ const pages: Record<
     eyebrow: "NOTES",
     heading: () => t("nav.notes"),
     copy: () => t("nav.notes"),
+  },
+  moments: {
+    title: () => t("nav.moments"),
+    eyebrow: "MOMENTS",
+    heading: () => t("nav.moments"),
+    copy: () => t("nav.moments"),
   },
 };
 
@@ -2463,6 +2473,8 @@ function experimentalSettingsHtml(): string {
       <p><label><input id="experiment-notes" type="checkbox" ${experiments.notes ? "checked" : ""}> ${t("exp.notesRail")}</label></p>
       <p><label><input id="experiment-tasks" type="checkbox" ${experiments.tasks ? "checked" : ""}> ${t("exp.tasksRail")}</label></p>
       <p>${t("exp.tasksDesc")}</p>
+      <p><label><input id="experiment-moments" type="checkbox" ${experiments.moments ? "checked" : ""}> ${t("exp.momentsRail")}</label></p>
+      <p>${t("exp.momentsDesc")}</p>
       <p><label for="experiment-panel-mode">${t("exp.panelMode")}</label></p>
       <p><select id="experiment-panel-mode">
         <option value="inline" ${panelMode === "inline" ? "selected" : ""}>${t("exp.panelMode.inline")}</option>
@@ -2472,6 +2484,7 @@ function experimentalSettingsHtml(): string {
       <div class="probe-row exp-center-buttons">
         <button class="outline" data-action="open-notes-exp">${t("exp.notesOpen")}</button>
         <button class="outline" data-action="open-tasks-exp">${t("exp.tasksOpen")}</button>
+        <button class="outline" data-action="open-moments-exp">${t("exp.momentsOpen")}</button>
         <button class="outline" data-action="save-experiment">${t("exp.save")}</button>
       </div>
       <p id="experiment-notice" role="status">${experimentNotice}</p>
@@ -2907,6 +2920,7 @@ async function refreshExperiments(): Promise<void> {
   try {
     experiments = await invoke<ExperimentSettings>("v1_experiment_settings");
     setNotesExperimentEnabled(experiments.notes);
+    setMomentsExperimentEnabled(experiments.moments);
     const mode = await invoke<string | null>("v1_ui_pref", { key: "ui_panel_mode" });
     panelMode = mode === "inline" ? "inline" : "window";
   } catch {
@@ -2922,14 +2936,18 @@ async function saveExperiments(): Promise<void> {
     app.querySelector<HTMLInputElement>("#experiment-notes")?.checked ?? experiments.notes;
   const tasksEnabled =
     app.querySelector<HTMLInputElement>("#experiment-tasks")?.checked ?? experiments.tasks;
+  const momentsEnabled =
+    app.querySelector<HTMLInputElement>("#experiment-moments")?.checked ?? experiments.moments;
   const modeSel = app.querySelector<HTMLSelectElement>("#experiment-panel-mode")?.value;
   try {
     experiments = await invoke<ExperimentSettings>("v1_set_experiment_settings", {
       groupFileQuote: enabled,
       notes: notesEnabled,
       tasks: tasksEnabled,
+      moments: momentsEnabled,
     });
     setNotesExperimentEnabled(experiments.notes);
+    setMomentsExperimentEnabled(experiments.moments);
     panelMode = modeSel === "inline" ? "inline" : "window";
     await invoke("v1_set_ui_pref", { key: "ui_panel_mode", value: panelMode });
     experimentNotice = t("status.expSaved");
@@ -5489,6 +5507,7 @@ function render(): void {
           <button data-page="discover" class="${page === "discover" ? "active" : ""}" aria-label="${t("nav.discover")}" title="${t("nav.discover")}">${icon("discover")}</button>
           ${experiments.notes ? `<button data-action="open-notes" class="${page === "notes" ? "active" : ""}" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>` : ""}
           ${experiments.tasks ? `<button data-action="open-tasks" class="${page === "tasks" ? "active" : ""}" aria-label="${t("nav.tasks")}" title="${t("nav.tasks")}">${icon("todo")}</button>` : ""}
+          ${experiments.moments ? `<button data-action="open-moments" class="${page === "moments" ? "active" : ""}" aria-label="${t("nav.moments")}" title="${t("nav.moments")}">${icon("moments")}${momentsBadge ? `<span class="moments-dot" aria-hidden="true"></span>` : ""}</button>` : ""}
         </nav>
         <span class="rail-brand">Qbird</span>
         <button class="rail-bottom" data-action="lock-now" aria-label="${t("nav.lock")}" title="${t("nav.lock")}">${icon("lock")}</button>
@@ -5504,6 +5523,7 @@ function render(): void {
       <main class="workspace${page === "settings" || page === "about" ? " workspace-doc" : ""}">
         ${page === "tasks" ? `<iframe class="inline-panel-frame" id="inlineTasksFrame" src="tasks.html" title="${escapeText(t("nav.tasks"))}"></iframe>`
           : page === "notes" ? `<iframe class="inline-panel-frame" id="inlineNotesFrame" src="notes.html" title="${escapeText(t("nav.notes"))}"></iframe>`
+          : page === "moments" ? `<iframe class="inline-panel-frame" id="inlineMomentsFrame" src="moments.html" title="${escapeText(t("nav.moments"))}"></iframe>`
           : page === "messages" && groupChat.groupId ? groupChat.view() : page === "messages" && direct.peer ? direct.view() : page === "messages" && selfOpen ? selfChatView() : page === "discover" ? discoveryView() : page === "settings" ? settingsView() : page === "profile" ? profileView() : page === "contacts" ? contactsPageView() : page === "about" ? aboutView() : `<section class="empty"><div class="empty-mark">${icon("spark")}</div><h2>${current.heading()}</h2><p>${current.copy()}</p></section>`}
       </main>
     </div>`);
@@ -6673,6 +6693,24 @@ app.addEventListener("click", (event) => {
     void openNotesWindow().catch((error) => workspace.notify(displayError(error)));
     return;
   }
+  if (action?.dataset.action === 'open-moments-exp') {
+    void openMomentsWindow().catch((error) => workspace.notify(displayError(error)));
+    return;
+  }
+  if (action?.dataset.action === 'open-moments') {
+    menuOpen = false;
+    momentsBadge = false; // opening moments clears the soft dot
+    if (panelMode === 'inline') {
+      page = 'moments';
+      render();
+    } else {
+      render();
+      void openMomentsWindow()
+        .then(() => markMomentsSeen())
+        .catch((error) => workspace.notify(displayError(error)));
+    }
+    return;
+  }
   if (action?.dataset.action === 'open-notes') {
     menuOpen = false;
     if (panelMode === 'inline') {
@@ -7098,6 +7136,17 @@ if (isTauri()) {
   };
   void listen("qbird://tasks-changed", () => {
     forwardToTaskFrame({ type: "qbird:tasks-changed" });
+  }).catch(() => undefined);
+  // Friend-circle soft badge: only a dot on the rail entry, never a popup.
+  void listen("qbird://moments-badge", () => {
+    if (page !== "moments") {
+      momentsBadge = true;
+      render();
+    }
+  }).catch(() => undefined);
+  void listen("qbird://moments-changed", () => {
+    const frame = app.querySelector<HTMLIFrameElement>("#inlineMomentsFrame");
+    void frame?.contentWindow?.postMessage({ type: "qbird:moments-changed" }, "*");
   }).catch(() => undefined);
   void listen<{ id: string }>("qbird://tasks-select", (event) => {
     forwardToTaskFrame({ type: "qbird:tasks-select", id: event.payload.id });

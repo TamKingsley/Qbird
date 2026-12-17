@@ -1,0 +1,395 @@
+/* Friend circle (moments) window. All tokens come from theme.css via style.css;
+   everything here is scoped to .moments-* so removing the feature is safe. */
+.moments-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.moments-topbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.moments-topbar h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.moments-topbar .moments-spacer {
+  flex: 1;
+}
+
+.moments-btn {
+  padding: 7px 13px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+}
+.moments-btn:hover {
+  border-color: var(--accent);
+}
+.moments-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.moments-btn.ghost {
+  border-color: transparent;
+  background: transparent;
+}
+.moments-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.moments-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px;
+}
+
+.moments-column {
+  max-width: 720px;
+  margin: 0 auto;
+  display: grid;
+  gap: 18px;
+}
+
+/* Composer */
+.moments-compose {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+}
+.moments-compose textarea {
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  outline: none;
+  box-sizing: border-box;
+}
+.moments-compose textarea:focus {
+  border-color: var(--accent);
+}
+
+.moments-compose-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.moments-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.moments-select,
+.moments-input {
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+/* 9-grid picker with drag-to-reorder */
+.moments-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+.moments-grid-item {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  cursor: grab;
+}
+.moments-grid-item.dragging {
+  opacity: 0.4;
+}
+.moments-grid-item.dragover {
+  outline: 2px dashed var(--accent);
+}
+.moments-grid-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.moments-grid-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  cursor: pointer;
+  line-height: 22px;
+  font-size: 14px;
+}
+.moments-grid-add {
+  aspect-ratio: 1;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 26px;
+}
+
+/* Post card */
+.moments-post {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+}
+.moments-post-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.moments-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--line);
+  flex: none;
+}
+.moments-avatar-sm {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.moments-author {
+  font-weight: 600;
+}
+.moments-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+}
+.moments-meta small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.moments-text {
+  margin: 10px 0;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.moments-photos {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+}
+/* WeChat-style layouts: 1 large, 2 split, 3+ three columns. */
+.moments-photos.n1 {
+  grid-template-columns: 1fr;
+  max-width: 320px;
+}
+.moments-photos.n2 {
+  grid-template-columns: repeat(2, 1fr);
+  max-width: 400px;
+}
+.moments-photos.n3,
+.moments-photos.n4,
+.moments-photos.n5,
+.moments-photos.n6,
+.moments-photos.n7,
+.moments-photos.n8,
+.moments-photos.n9 {
+  grid-template-columns: repeat(3, 1fr);
+  max-width: 420px;
+}
+.moments-photos img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.moments-actions {
+  display: flex;
+  gap: 14px;
+  margin-top: 8px;
+}
+.moments-action {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  padding: 4px 6px;
+}
+.moments-action:hover,
+.moments-action.on {
+  color: var(--accent);
+}
+
+.moments-likes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.moments-likes img {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--line);
+}
+
+.moments-comments {
+  margin-top: 8px;
+  display: grid;
+  gap: 4px;
+}
+.moments-comment {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.moments-comment b {
+  color: var(--accent);
+  font-weight: 600;
+}
+.moments-comment-input {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.moments-comment-input input {
+  flex: 1;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+/* Settings drawer */
+.moments-settings {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+}
+.moments-settings h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.moments-setting-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.moments-follow-list {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.moments-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.moments-chip.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.moments-empty {
+  text-align: center;
+  color: var(--muted);
+  padding: 40px 0;
+}
+.moments-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+.moments-status {
+  color: var(--accent);
+  font-size: 12px;
+  min-height: 16px;
+}
+
+/* In-app dialogs (no native prompt/confirm/alert) */
+.moments-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+}
+.moments-dialog {
+  width: min(420px, 90vw);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px;
+  display: grid;
+  gap: 12px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+}
+.moments-dialog p {
+  margin: 0;
+  line-height: 1.6;
+}
+.moments-dialog .moments-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.moments-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

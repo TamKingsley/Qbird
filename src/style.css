@@ -95,6 +95,20 @@ button:focus-visible {
   text-align: center;
   pointer-events: none;
 }
+
+/* Friend-circle soft reminder: a single red dot, never a count or popup. */
+.rail-nav button[data-action="open-moments"] { position: relative; }
+.moments-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 2px var(--bg);
+  pointer-events: none;
+}
 .rail-nav button:hover,
 .rail-nav button.active,
 .rail-bottom:hover {
