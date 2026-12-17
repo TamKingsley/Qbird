@@ -12,7 +12,7 @@ Qbird 是一款 Windows 桌面应用，可发现附近的 Qbird 用户并让设�
 
 ## 界面预览
 
-![Qbird 任务看板](docs/screenshots/feature-task-board.png)
+![Qbird 群聊对话：会话列表、聊天气泡、附件与输入框](docs/screenshots/feature-chat.png)
 
 _截图来自当前版本的隔离本机配置，不含个人数据。_
 
