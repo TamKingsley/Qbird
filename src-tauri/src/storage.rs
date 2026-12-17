@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 36;
+const SCHEMA_VERSION: i64 = 37;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -1387,6 +1387,37 @@ impl Store {
             connection.execute_batch("PRAGMA foreign_keys = ON;")?;
             result?;
         }
+        if version < 37 {
+            // Removing a contact must keep its local chat history (the confirm dialog
+            // promises this) but the address book must forget it. A hard DELETE is
+            // impossible: messages, direct_conversations and contact_addresses all hold
+            // FKs on contacts. Add a 'removed' trust state so every existing
+            // `trust_state = 'verified'` check (messaging, groups, delivery, discovery)
+            // rejects the peer without having to touch each query. SQLite cannot ALTER a
+            // CHECK and children reference this table, so rebuild with FKs paused, the
+            // same way v36 rebuilt direct_messages.
+            connection.execute_batch("PRAGMA foreign_keys = OFF;")?;
+            let result = (|| {
+                let transaction = connection.transaction()?;
+                transaction.execute_batch(
+                    "CREATE TABLE contacts_v37 (
+                        fingerprint TEXT PRIMARY KEY NOT NULL CHECK(length(fingerprint) = 64),
+                        display_name TEXT NOT NULL,
+                        trust_state TEXT NOT NULL CHECK(trust_state IN ('pending', 'verified', 'removed')),
+                        username TEXT,
+                        remark TEXT,
+                        category TEXT
+                     );
+                     INSERT INTO contacts_v37(fingerprint, display_name, trust_state, username, remark, category)
+                        SELECT fingerprint, display_name, trust_state, username, remark, category FROM contacts;
+                     DROP TABLE contacts;
+                     ALTER TABLE contacts_v37 RENAME TO contacts;
+                     PRAGMA user_version = 37;")?;
+                transaction.commit()
+            })();
+            connection.execute_batch("PRAGMA foreign_keys = ON;")?;
+            result?;
+        }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
     }
 
@@ -1401,9 +1432,16 @@ impl Store {
             return Err(rusqlite::Error::InvalidQuery);
         }
         let username = username.map(str::trim).filter(|value| valid_username(value));
+        // A previously removed contact is a tombstone, not an active trust decision:
+        // re-adding must revive it as pending so the user can confirm it again.
         Ok(self.connection.execute(
             "INSERT INTO contacts (fingerprint, display_name, trust_state, username)
-             VALUES (?1, ?2, 'pending', ?3) ON CONFLICT(fingerprint) DO NOTHING",
+             VALUES (?1, ?2, 'pending', ?3)
+             ON CONFLICT(fingerprint) DO UPDATE SET
+                trust_state = 'pending',
+                display_name = excluded.display_name,
+                username = excluded.username
+             WHERE contacts.trust_state = 'removed'",
             params![fingerprint, display_name, username],
         )? == 1)
     }
@@ -1602,12 +1640,18 @@ impl Store {
         )? == 1)
     }
 
-    /// Removes an inbound pending contact request; verified contacts are never touched.
-    /// Removes a confirmed contact locally. Chat history is kept on this device,
-    /// mirroring how left groups retain their records.
+    /// Removes a confirmed contact from the address book while keeping its local
+    /// chat history, mirroring how left groups retain their records. A hard DELETE
+    /// is impossible: messages, direct_conversations and contact_addresses hold FK
+    /// references to contacts. The row is tombstoned with the 'removed' trust state,
+    /// which every `trust_state = 'verified'` guard already rejects, so the peer can
+    /// neither send nor receive messages afterwards.
     pub fn remove_contact(&self, fingerprint: &str) -> Result<bool> {
-        let removed = self.connection.execute("DELETE FROM contacts WHERE fingerprint = ?1", [fingerprint])?;
-        Ok(removed > 0)
+        if !valid_fingerprint(fingerprint) { return Err(rusqlite::Error::InvalidQuery); }
+        Ok(self.connection.execute(
+            "UPDATE contacts SET trust_state = 'removed' WHERE fingerprint = ?1 AND trust_state != 'removed'",
+            [fingerprint],
+        )? == 1)
     }
 
     pub fn decline_candidate(&self, fingerprint: &str) -> Result<bool> {
@@ -1744,7 +1788,8 @@ impl Store {
 
     pub fn list_contacts(&self) -> Result<Vec<Contact>> {
         let mut statement = self.connection.prepare(
-            "SELECT fingerprint, display_name, trust_state, username, remark, category FROM contacts ORDER BY display_name, fingerprint LIMIT 1000"
+            "SELECT fingerprint, display_name, trust_state, username, remark, category FROM contacts
+             WHERE trust_state != 'removed' ORDER BY display_name, fingerprint LIMIT 1000"
         )?;
         let rows = statement.query_map([], |row| Ok(Contact {
             fingerprint: row.get(0)?, display_name: row.get(1)?, trust_state: row.get(2)?,
@@ -1845,9 +1890,9 @@ impl Store {
         let pattern = like_pattern(query);
         let mut statement = self.connection.prepare(
             "SELECT fingerprint, display_name, trust_state, username, remark, category FROM contacts
-             WHERE ?1 = '' OR display_name LIKE ?2 ESCAPE '\\' OR COALESCE(username, '') LIKE ?2 ESCAPE '\\'
+             WHERE trust_state != 'removed' AND (?1 = '' OR display_name LIKE ?2 ESCAPE '\\' OR COALESCE(username, '') LIKE ?2 ESCAPE '\\'
                 OR COALESCE(remark, '') LIKE ?2 ESCAPE '\\'
-                OR COALESCE(category, '') LIKE ?2 ESCAPE '\\' OR fingerprint LIKE ?2 ESCAPE '\\'
+                OR COALESCE(category, '') LIKE ?2 ESCAPE '\\' OR fingerprint LIKE ?2 ESCAPE '\\')
              ORDER BY display_name, fingerprint LIMIT ?3"
         )?;
         let rows = statement.query_map(params![query, pattern, limit], |row| Ok(Contact {
@@ -3579,6 +3624,10 @@ impl Store {
             let _ = std::fs::remove_file(path);
         }
         let tx = self.connection.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM forward_entries WHERE message_id IN (SELECT id FROM group_messages WHERE group_id = ?1)",
+            [group_id],
+        )?;
         tx.execute("DELETE FROM file_transfers WHERE message_id IN (SELECT id FROM group_messages WHERE group_id = ?1)", [group_id])?;
         tx.execute("DELETE FROM file_offer_requests WHERE group_id = ?1", [group_id])?;
         tx.execute("DELETE FROM group_outbox WHERE group_id = ?1", [group_id])?;
@@ -3607,6 +3656,10 @@ impl Store {
             let rows = statement.query_map([peer], |row| row.get(0))?;
             rows.collect::<Result<Vec<String>>>()?
         };
+        tx.execute(
+            "DELETE FROM forward_entries WHERE message_id IN (SELECT id FROM direct_messages WHERE peer = ?1)",
+            [peer],
+        )?;
         tx.execute("DELETE FROM file_transfers WHERE peer = ?1", [peer])?;
         tx.execute("DELETE FROM direct_messages WHERE peer = ?1", [peer])?;
         tx.commit()?;
@@ -3619,12 +3672,25 @@ impl Store {
         }
         let tx = self.connection.unchecked_transaction()?;
         let mut removed = 0usize;
+        // Chat-log cards keep their entries in a child table with no FK, so a
+        // message delete would otherwise strand them as phantom cards in the list.
+        // Delete the bundles for every requested id up front (harmless for plain
+        // messages); the guarded children below must go before their messages.
+        let mut bundles = tx.prepare("DELETE FROM forward_entries WHERE message_id = ?1")?;
+        for mid in ids { bundles.execute([mid])?; }
+        drop(bundles);
         match kind {
             "self" => {
                 let mut statement = tx.prepare("DELETE FROM local_messages WHERE conversation_id = 'self' AND id = ?1")?;
                 for mid in ids { removed += statement.execute([mid])?; }
             }
             "direct" => {
+                // file_transfers.message_id has a FK to direct_messages; removing a
+                // forwarded file bubble used to trip FOREIGN KEY constraint failed
+                // and left the transfer row behind.
+                let mut transfers = tx.prepare("DELETE FROM file_transfers WHERE message_id = ?1")?;
+                for mid in ids { transfers.execute([mid])?; }
+                drop(transfers);
                 let mut statement = tx.prepare("DELETE FROM direct_messages WHERE peer = ?1 AND id = ?2")?;
                 for mid in ids { removed += statement.execute([id, mid])?; }
             }
@@ -6759,6 +6825,116 @@ mod tests {
         assert!(store.is_verified(&peer).unwrap());
         assert_eq!(store.list_messages(&peer, 20, 0).unwrap()[0].body, "preserved");
         assert_eq!(store.send_self(&"a".repeat(64), "new", 2).unwrap().logical, 1);
+    }
+
+    #[test]
+    fn v37_migration_keeps_contacts_and_marks_removed_ones() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("storage-tests");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("contacts-v37-{}-{}.sqlite", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        {
+            let store = Store::open(&path).unwrap();
+            store.add_candidate(&peer, "Bob").unwrap();
+            store.confirm_candidate(&peer).unwrap();
+            store.set_contact_address(&peer, "127.0.0.1:7101").unwrap();
+            store.open_direct(&peer).unwrap();
+            store.queue_direct(&me, &peer, "kept", 1).unwrap();
+            // Rewind to the pre-v37 schema: no 'removed' trust state yet.
+            store.connection.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            store.connection.execute_batch(
+                "CREATE TABLE contacts_old (
+                    fingerprint TEXT PRIMARY KEY NOT NULL CHECK(length(fingerprint) = 64),
+                    display_name TEXT NOT NULL,
+                    trust_state TEXT NOT NULL CHECK(trust_state IN ('pending', 'verified')),
+                    username TEXT,
+                    remark TEXT,
+                    category TEXT
+                 );
+                 INSERT INTO contacts_old SELECT fingerprint, display_name, trust_state, username, remark, category FROM contacts;
+                 DROP TABLE contacts;
+                 ALTER TABLE contacts_old RENAME TO contacts;
+                 PRAGMA user_version = 36;").unwrap();
+            store.connection.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.connection.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+        assert_eq!(store.list_direct(&peer, 20, None).unwrap().len(), 1);
+        assert!(store.is_verified(&peer).unwrap());
+        assert!(store.remove_contact(&peer).unwrap());
+        assert!(!store.is_verified(&peer).unwrap());
+        assert!(store.list_contacts().unwrap().iter().all(|c| c.fingerprint != peer));
+    }
+
+    #[test]
+    fn removing_a_contact_hides_it_from_address_book_but_keeps_local_history() {
+        let store = memory_store();
+        let self_id = "a".repeat(64);
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        store.set_contact_address(&peer, "127.0.0.1:7101").unwrap();
+        store.open_direct(&peer).unwrap();
+        store.queue_direct(&self_id, &peer, "hello", 1).unwrap();
+
+        assert!(store.is_verified(&peer).unwrap());
+        // The FK-referencing children above used to make this DELETE fail.
+        assert!(store.remove_contact(&peer).unwrap());
+        // Address book forgets the peer; a second removal is a no-op.
+        assert!(store.list_contacts().unwrap().iter().all(|c| c.fingerprint != peer));
+        assert!(store.search_contacts("Bob", 20).unwrap().iter().all(|c| c.fingerprint != peer));
+        assert!(!store.remove_contact(&peer).unwrap());
+        // Chat history stays on this device, as the confirm dialog promises.
+        assert_eq!(store.list_direct(&peer, 20, None).unwrap().len(), 1);
+        assert!(store.list_conversations(&self_id).unwrap().iter().any(|c| c.id == peer));
+    }
+
+    #[test]
+    fn a_removed_contact_no_longer_counts_as_verified_or_receives_messages() {
+        let store = memory_store();
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        assert!(store.is_verified(&peer).unwrap());
+        assert!(store.remove_contact(&peer).unwrap());
+
+        assert!(!store.is_verified(&peer).unwrap());
+        assert!(!store.save_outgoing("m1", &peer, "hello", 1).unwrap());
+        assert!(store.verified_contact_addresses().unwrap().iter().all(|(id, _)| id != &peer));
+        // Re-adding the same fingerprint restores the contact.
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        assert!(store.is_verified(&peer).unwrap());
+    }
+
+    #[test]
+    fn deleting_a_forward_card_clears_its_bundle_and_guarded_children() {
+        let store = memory_store();
+        let self_id = "a".repeat(64);
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        store.open_direct(&peer).unwrap();
+        let card = store.queue_direct(&self_id, &peer, "聊天记录（2 条）", 1).unwrap();
+        let entries = [crate::protocol::ForwardEntry {
+            sender_name: "Bob".to_owned(), created_at: 1, body: "hi".to_owned(),
+            kind: "text".to_owned(), file_name: None, preview: None,
+        }];
+        store.store_forward_entries(&card.id, &entries).unwrap();
+        let file = store.queue_direct_file(&self_id, &peer, "a.txt", 10, &"c".repeat(64),
+            std::path::Path::new("a.txt"), 2).unwrap();
+
+        // Deleting both records must succeed and drop every child row. The
+        // "gpuarded" child is file_transfers, which has a FK to the message.
+        assert_eq!(store.delete_messages("direct", &peer, &[card.id.clone(), file.id.clone()]).unwrap(), 2);
+        assert!(!store.has_forward_entries(&card.id).unwrap());
+        assert!(!store.list_forward_message_ids().unwrap().contains(&card.id));
+        let leftover: i64 = store.connection.query_row(
+            "SELECT COUNT(*) FROM file_transfers WHERE message_id = ?1", [&file.id], |r| r.get(0)).unwrap();
+        assert_eq!(leftover, 0);
     }
 
     #[test]

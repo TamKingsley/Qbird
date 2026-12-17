@@ -309,7 +309,6 @@ pub fn run() {
                     let shared = std::sync::Arc::new(std::sync::Mutex::new(store));
                     notes_reminder::spawn(app.handle().clone(), std::sync::Arc::clone(&shared));
                     let state = notes::NoteState(Some(shared));
-                    notes::restore_sticky_windows(&app.handle(), &state);
                     app.manage(state);
                 }
                 Err(error) => {
@@ -436,10 +435,6 @@ pub fn run() {
             notes::v1_notes_snooze,
             notes::v1_notes_flush,
             notes::v1_notes_open_window,
-            notes::v1_notes_open_sticky,
-            notes::v1_notes_set_always_on_top,
-            notes::v1_notes_close_sticky,
-            notes::v1_notes_save_geometry,
             notes::v1_notes_goto_message,
             tasks::v1_tasks_list,
             tasks::v1_tasks_deleted,

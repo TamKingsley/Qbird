@@ -8,6 +8,26 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-17
+
+A small follow-up release: notes replace the old sticky-note wording, the pin-to-desktop window is removed, backups are bound to your identity, and deleted tasks and comments can be restored.
+
+跟进版本：便签统一改称笔记，移除钉到桌面浮窗，备份绑定身份，删除的任务与评论可恢复。
+
+> [!WARNING]
+> **Breaking compatibility / 兼容性警告:** Chat, notes and task backups are now bound to the exporting identity fingerprint and can only be restored under the same identity; legacy v1/v2 backup files are rejected. On a new PC, restore the `.quser` identity archive first.
+> **重要：** 聊天、笔记与任务备份现绑定导出时的身份指纹，只能由同一身份恢复；旧版 v1/v2 备份文件将被拒绝。换新电脑请先恢复 `.quser` 身份档案。
+
+### Changed / 变更
+
+- "Sticky note" is now called "note" throughout the app, and the pin-to-desktop floating window is removed.
+- 全应用内「便签」统一改称「笔记」，并移除钉到桌面的浮窗功能。
+
+### Fixed / 修复
+
+- Deleting a task or comment leaves a restorable record with an optional reason, and the deletion syncs to peers.
+- 删除任务或评论改为可恢复记录，可填写删除原因，并将删除操作同步给对方。
+
 ## [0.2.2] - 2026-12-15
 
 A chat-and-task polish release: task bodies accept mixed text and images, forwarded cards and follow-up actions are refreshed, and several chat, editor and file-transfer issues are fixed.

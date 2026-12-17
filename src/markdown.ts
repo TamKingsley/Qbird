@@ -7,7 +7,7 @@
 ///  - Plain text (the common case for forwarded chat lines) renders unchanged,
 ///    preserving line breaks — so enabling this never mangles existing notes.
 ///  - Pure function with no runtime imports, so plain node tests can cover it
-///    the same way `notes_draft.ts` and `sticky_dock.ts` are tested.
+///    the same way `notes_draft.ts` is tested.
 ///
 /// Supported: headings (#..######), bold (**), italic (*), strike (~~), inline
 /// code (`), fenced code blocks (```), unordered/ordered lists, GFM task lists

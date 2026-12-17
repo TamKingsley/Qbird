@@ -45,13 +45,7 @@ test("quick capture trims punctuation from tags", () => {
   assert.equal(draft?.body, "记一笔 ，明天继续");
 });
 
-test("pinned sticky keeps conversation jump and theme-aware appearance controls", () => {
-  const src = readFileSync(new URL("../src/sticky_window.ts", import.meta.url), "utf8");
-  const css = readFileSync(new URL("../src/notes.css", import.meta.url), "utf8");
-  assert.match(src, /v1_notes_goto_message/);
-  assert.match(src, /id="sticky-opacity"/);
-  assert.match(src, /id="sticky-font"/);
-  assert.match(src, /patch: \{ color \}/);
+test("notes center keeps conversation jump and theme-aware chrome", () => {
   const notes = readFileSync(new URL("../src/notes_window.ts", import.meta.url), "utf8");
   assert.match(notes, /notes-main-tab/);
   assert.match(notes, /notes-source-link/);
@@ -66,7 +60,7 @@ test("pinned sticky keeps conversation jump and theme-aware appearance controls"
   assert.match(notes, /v1_data_archive_import/);
   assert.doesNotMatch(notes, /v1_notes_read_json/); // legacy plain JSON has no identity proof
   assert.match(notes, /dataArchive\.legacyRejected/);
-  assert.match(css, /\.sticky-shell\[data-color="mint"\]/);
+  const css = readFileSync(new URL("../src/notes.css", import.meta.url), "utf8");
   assert.match(css, /--surface-warm/);
 });
 

@@ -517,15 +517,6 @@
   line-height: 1.8;
 }
 
-/* Docked sticky: only a thin tab remains on screen because the WINDOW is moved
-   off-screen. Never fade the content here — when dock state and window position
-   briefly disagree (startup/hover), an opacity rule makes the whole note look
-   blurry. Keeping it opaque is always correct: off-screen content is unseen,
-   on-screen content is crisp. */
-.sticky-shell.docked .sticky-body {
-  pointer-events: none;
-}
-
 /* Reminder row + pin toggle inside the detail pane. */
 .notes-remind {
   display: flex;
@@ -565,287 +556,6 @@
 .notes-pin:hover {
   border-color: var(--accent);
   color: var(--accent);
-}
-
-/* Desktop sticky window (sticky.html): frameless, always-on-top note card. */
-.sticky-shell {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  /* Follow the shared theme tokens like every other window: the note card is
-     a surface, not a fixed paper colour that stays light in dark mode. */
-  background: var(--surface-warm);
-  color: var(--text);
-  border: none;
-  border-radius: 12px;
-  overflow: hidden;
-  box-shadow: 0 8px 28px var(--shadow);
-}
-
-/* Kind icon in the sticky title bar: same line icon as the notes center. */
-.sticky-kind-icon {
-  display: inline-flex;
-  align-items: center;
-  margin-right: 6px;
-  color: var(--accent);
-  vertical-align: middle;
-}
-
-.sticky-kind-icon .tool-icon {
-  width: 14px;
-  height: 14px;
-}
-
-/* Sticky colours are mixes of existing theme tokens, never fixed hex values,
-   so every preset stays readable in both light and dark Qbird themes. */
-.sticky-shell[data-color="mint"] {
-  background: color-mix(in srgb, var(--ok) 12%, var(--surface-warm));
-}
-.sticky-shell[data-color="sky"] {
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface-warm));
-}
-.sticky-shell[data-color="lilac"] {
-  background: color-mix(in srgb, var(--accent-soft) 35%, var(--surface-warm));
-}
-.sticky-shell[data-color="sand"] {
-  background: var(--surface-sunken);
-}
-
-.sticky-shell.done .sticky-text {
-  opacity: 0.55;
-  text-decoration: line-through;
-}
-
-.sticky-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  background: color-mix(in srgb, var(--accent) 14%, var(--surface-warm));
-  border-bottom: 1px solid var(--line);
-  cursor: move;
-  user-select: none;
-}
-
-.sticky-bar-title {
-  flex: 1;
-  font-size: 12px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sticky-bar-text-btn {
-  flex: none;
-  padding: 2px 6px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.sticky-bar-text-btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.sticky-bar-btn {
-  width: 22px;
-  height: 22px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  cursor: pointer;
-  line-height: 1;
-}
-
-.sticky-bar-btn:hover {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-}
-
-.sticky-bar-btn.active {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-
-.sticky-bar-btn .tool-icon {
-  width: 14px;
-  height: 14px;
-  vertical-align: middle;
-}
-
-.sticky-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.sticky-text {
-  font-size: 13px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-family: var(--note-font, var(--font-ui));
-}
-
-/* In-place editing: a sticky note should be writable without opening the
-   full notes center. Theme tokens only, so dark mode stays readable. */
-.sticky-edit {
-  flex: 1;
-  width: 100%;
-  min-height: 120px;
-  padding: 8px 10px;
-  border: 1px solid var(--accent);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-  line-height: 1.7;
-  font-family: var(--note-font, var(--font-ui));
-  resize: none;
-  outline: none;
-  box-sizing: border-box;
-}
-
-.sticky-edit-hint {
-  font-size: 11px;
-  color: color-mix(in srgb, var(--text) 50%, transparent);
-}
-
-.sticky-images {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.sticky-images img {
-  width: 88px;
-  height: 88px;
-  object-fit: cover;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  cursor: zoom-in;
-}
-
-/* Conversation link stays visible even when the note body scrolls. */
-.sticky-source {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--accent);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-}
-
-.sticky-source-label {
-  font-size: 12px;
-}
-
-.sticky-source-preview {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--text-3);
-}
-
-.sticky-style-panel {
-  position: absolute;
-  top: 38px;
-  right: 8px;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--surface);
-  box-shadow: var(--shadow);
-  font-size: 12px;
-}
-
-.sticky-style-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.sticky-swatches {
-  display: flex;
-  gap: 5px;
-}
-
-.sticky-swatch {
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  cursor: pointer;
-}
-
-.sticky-swatch[data-color="cream"] {
-  background: var(--surface-warm);
-}
-.sticky-swatch[data-color="mint"] {
-  background: color-mix(in srgb, var(--ok) 25%, var(--surface-warm));
-}
-.sticky-swatch[data-color="sky"] {
-  background: color-mix(in srgb, var(--accent) 25%, var(--surface-warm));
-}
-.sticky-swatch[data-color="lilac"] {
-  background: color-mix(in srgb, var(--accent-soft) 60%, var(--surface-warm));
-}
-.sticky-swatch[data-color="sand"] {
-  background: var(--surface-sunken);
-}
-
-.sticky-swatch.selected {
-  box-shadow: 0 0 0 2px var(--accent);
-}
-
-.sticky-style-row input[type="range"] {
-  width: 92px;
-  accent-color: var(--accent);
-}
-
-.sticky-style-row select {
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-}
-
-.sticky-opacity-value {
-  min-width: 34px;
-  text-align: right;
-  color: var(--text-3);
 }
 
 /* --- WYSIWYG editor ---------------------------------------------------- */
@@ -924,21 +634,6 @@
   vertical-align: middle;
 }
 
-.sticky-shell .rich-area img[data-note-image] {
-  width: 140px;
-  height: 100px;
-}
-
-.sticky-shell .rich-toolbar {
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--line);
-}
-
-.sticky-shell .rich-area {
-  min-height: 110px;
-  max-height: 260px;
-}
-
 /* --- Markdown editing + rendered preview -------------------------------- */
 .notes-body-block {
   display: flex;
@@ -1010,7 +705,7 @@
   font-family: var(--note-font, var(--font-ui));
 }
 
-/* Shared rendered-markdown typography (notes center preview + sticky note). */
+/* Shared rendered-markdown typography for the notes center preview. */
 .md-body {
   color: var(--text);
   font-size: 13px;
@@ -1060,11 +755,6 @@
   border: 0.5px solid var(--border);
   border-radius: 8px;
   cursor: zoom-in;
-}
-
-.sticky-text.md-body img[data-note-image] {
-  width: 140px;
-  height: 100px;
 }
 
 .md-body p {

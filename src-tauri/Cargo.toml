@@ -1,6 +1,6 @@
 [package]
 name = "qbird"
-version = "0.2.2-test36"
+version = "0.2.3"
 edition = "2021"
 description = "Local-first LAN chat"
 license = "Apache-2.0"

@@ -2168,6 +2168,9 @@ export class DirectChat {
         card.addEventListener("click", () => {
           void openForwardDetail(message.id, message.body);
         });
+        // Chat-log cards are ordinary messages, so they need a right-click menu
+        // too; without one they were the only bubbles that could not be deleted.
+        body.addEventListener("contextmenu", (event) => this.textMenu(event, message));
         body.append(card);
         column.append(body);
       } else {

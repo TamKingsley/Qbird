@@ -23,10 +23,7 @@ test("markdown heading shortcut also prepares a block before formatBlock", () =>
   assert.match(input, /if \(block\.startsWith\("<"\)\) ensureBlock\(\);/);
 });
 
-test("notes, sticky and tasks all use the same shared editor", () => {
+test("notes center uses the shared rich editor", () => {
   const notes = readFileSync(new URL("../src/notes_window.ts", import.meta.url), "utf8");
-  const sticky = readFileSync(new URL("../src/sticky_window.ts", import.meta.url), "utf8");
-  for (const source of [notes, sticky]) {
-    assert.match(source, /createRichEditor\(/);
-  }
+  assert.match(notes, /createRichEditor\(/);
 });
