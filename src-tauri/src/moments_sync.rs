@@ -124,7 +124,11 @@ pub enum MomentsEvent {
 pub enum Reaction {
     Like,
     Unlike,
-    Comment { body: String },
+    Comment {
+        body: String,
+        #[serde(default)]
+        reply_to: String,
+    },
 }
 
 /// Serializes + queues an event for one peer, then tries to deliver at once.
@@ -310,8 +314,8 @@ pub fn handle_incoming(json: &str, from_peer: &str, self_id: &str) -> bool {
                 match action {
                     Reaction::Like => guard.set_like(&post_id, from_peer, true).is_ok(),
                     Reaction::Unlike => guard.set_like(&post_id, from_peer, false).is_ok(),
-                    Reaction::Comment { body } => guard
-                        .add_comment(&post_id, from_peer, &body)
+                    Reaction::Comment { body, reply_to } => guard
+                        .add_comment(&post_id, from_peer, &body, &reply_to)
                         .is_ok(),
                 }
             };
@@ -547,12 +551,15 @@ mod tests {
     fn event_roundtrip_preserves_kinds() {
         let event = MomentsEvent::React {
             post_id: "abc".into(),
-            action: Reaction::Comment { body: "hi".into() },
+            action: Reaction::Comment {
+                body: "hi".into(),
+                reply_to: String::new(),
+            },
         };
         let json = serde_json::to_string(&event).unwrap();
         let parsed: MomentsEvent = serde_json::from_str(&json).unwrap();
         match parsed {
-            MomentsEvent::React { post_id, action: Reaction::Comment { body } } => {
+            MomentsEvent::React { post_id, action: Reaction::Comment { body, .. } } => {
                 assert_eq!(post_id, "abc");
                 assert_eq!(body, "hi");
             }

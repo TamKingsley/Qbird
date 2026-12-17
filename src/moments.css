@@ -86,21 +86,7 @@
 .moments-canvas {
   max-width: 1360px;
   margin: 0 auto;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 18px;
-  align-items: start;
-}
-.moments-canvas.with-rail {
-  grid-template-columns: minmax(0, 1fr) 224px;
-}
-@media (max-width: 860px) {
-  .moments-canvas.with-rail {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .moments-rail {
-    display: none;
-  }
+  display: block;
 }
 .moments-column {
   min-width: 0;
@@ -108,13 +94,81 @@
   gap: 16px;
 }
 
-/* Right rail (proposal D) */
+/* Right rail (proposal D): docked on wide screens, collapsible drawer on
+   narrow ones. It never flows below the feed or squeezes the main column. */
+.rail-toggle {
+  position: fixed;
+  right: 12px;
+  bottom: 18px;
+  z-index: 20;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+}
+.rail-toggle svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+}
 .moments-rail {
-  position: sticky;
-  top: 0;
+  width: 224px;
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+@media (min-width: 861px) {
+  .moments-canvas.with-rail {
+    padding-right: 242px;
+  }
+  .moments-rail {
+    position: fixed;
+    top: 62px;
+    right: 18px;
+    bottom: 18px;
+    width: 224px;
+    overflow-y: auto;
+    z-index: 10;
+  }
+}
+@media (max-width: 860px) {
+  .rail-toggle {
+    display: inline-flex;
+  }
+  .moments-rail {
+    position: fixed;
+    top: 62px;
+    right: 0;
+    bottom: 0;
+    width: min(300px, 82vw);
+    padding: 12px;
+    background: var(--bg);
+    border-left: 1px solid var(--line);
+    overflow-y: auto;
+    z-index: 21;
+    transform: translateX(102%);
+    transition: transform 0.2s ease;
+  }
+  .moments-rail.open {
+    transform: translateX(0);
+  }
+  .rail-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.28);
+    z-index: 20;
+  }
 }
 .moments-rail-card {
   background: var(--surface);
@@ -554,6 +608,40 @@
 .moments-comment b {
   color: var(--accent);
   font-weight: 600;
+}
+.moments-reply-btn {
+  margin-left: 8px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.moments-comment:hover .moments-reply-btn,
+.moments-reply-btn:focus-visible {
+  opacity: 1;
+}
+.moments-reply-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px 6px 0 0;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+}
+.moments-reply-cancel {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
 }
 .moments-comment-input {
   display: flex;

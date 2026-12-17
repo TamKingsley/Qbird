@@ -31,7 +31,7 @@ type PostImage = {
   thumb: string;
 };
 type Like = { actor: string; createdAt: number };
-type Comment = { id: string; actor: string; body: string; createdAt: number };
+type Comment = { id: string; actor: string; body: string; replyTo: string; createdAt: number };
 type Post = {
   id: string;
   author: string;
@@ -73,6 +73,9 @@ let draftGroups: string[] = [];
 let draftAllowed: string[] = [];
 let composerExpanded = false;
 
+/** Whether the overview rail is expanded in narrow (drawer) mode. */
+let railOpen = false;
+
 let viewAuthor: string | null = null;
 /** "single" = WeChat-style single column; "waterfall" = multi-column masonry. */
 let feedView: "single" | "waterfall" = readFeedView();
@@ -85,6 +88,10 @@ function readFeedView(): "single" | "waterfall" {
   }
 }
 let newCount = 0;
+/** Comment id being replied to, plus the post it belongs to. */
+let replyTarget: { postId: string; commentId: string; name: string } | null = null;
+/** Posts whose comment input is currently expanded. */
+let openCommentBoxes = new Set<string>();
 let knownIds = new Set<string>();
 let openPanel: "settings" | "archive" | "post" | null = null;
 let panelPostId = "";
@@ -196,10 +203,18 @@ function render(): void {
   const body = visible.length
     ? `<div class="${feedClass}">${visible.map(postCard).join("")}</div>`
     : `<div class="moments-empty">${t("还没有动态，下拉刷新或稍后再来。")}</div>`;
-  // Right rail (proposal D): only in single-column wide view; hidden when a
-  // single author is selected or in waterfall mode where columns fill the width.
+  // Right rail (proposal D): only in single-column view; hidden when a single
+  // author is selected or in waterfall mode where columns fill the width.
   const showRail = feedView === "single" && !viewAuthor;
-  const railHtml = showRail ? rightRailHtml() : "";
+  const railHtml = showRail
+    ? `${railOpen ? `<div class="rail-backdrop" data-action="toggle-rail"></div>` : ""}
+       <div class="moments-rail ${railOpen ? "open" : ""}">${rightRailHtml()}</div>`
+    : "";
+  const railToggle = showRail
+    ? `<button class="rail-toggle" data-action="toggle-rail" aria-label="${t("速览")}" title="${t("速览")}">
+         ${iconSingle()}<span>${t("速览")}</span>
+       </button>`
+    : "";
 
   app.innerHTML = `
     <div class="moments-shell">
@@ -215,10 +230,11 @@ function render(): void {
               ${composerHtml()}
               ${body}
             </div>
-            ${railHtml}
           </div>
         </div>
       </div>
+      ${railHtml}
+      ${railToggle}
       ${panelHtml()}
     </div>`;
 
@@ -246,8 +262,7 @@ function rightRailHtml(): string {
   const followed = settings.followed
     .map((fp) => contacts.find((c) => c.fingerprint === fp))
     .filter((c): c is Contact => !!c);
-  return `<aside class="moments-rail" aria-label="${t("好友圈速览")}">
-    <section class="moments-rail-card">
+  return `<section class="moments-rail-card">
       <h3>${t("本月")}</h3>
       <div class="moments-rail-stat"><b>${monthCount}</b><span>${t("条动态")}</span></div>
       <div class="moments-rail-stat"><b>${authorCount}</b><span>${t("位好友")}</span></div>
@@ -270,8 +285,7 @@ function rightRailHtml(): string {
       <button class="moments-rail-link" data-action="refresh">${t("刷新")}</button>
       <button class="moments-rail-link" data-action="settings">${t("提醒设置")}</button>
       <button class="moments-rail-link" data-action="archive">${t("归档")}</button>
-    </section>
-  </aside>`;
+    </section>`;
 }
 
 function viewBarHtml(): string {
@@ -429,10 +443,13 @@ function postCard(post: Post): string {
       ${
         post.comments.length
           ? `<div class="moments-comments">${post.comments
-              .map(
-                (c) =>
-                  `<div class="moments-comment"><b>${escapeText(contactName(c.actor))}</b>：${escapeText(c.body)}</div>`,
-              )
+              .map((c) => {
+                const target = c.replyTo ? post.comments.find((x) => x.id === c.replyTo) : null;
+                const prefix = target
+                  ? `${escapeText(contactName(c.actor))} ${t("回复")} <b>${escapeText(contactName(target.actor))}</b>`
+                  : `<b>${escapeText(contactName(c.actor))}</b>`;
+                return `<div class="moments-comment"><span>${prefix}：${escapeText(c.body)}</span><button class="moments-reply-btn" data-action="reply" data-post="${escapeText(post.id)}" data-comment="${escapeText(c.id)}" data-name="${escapeText(contactName(c.actor))}">${t("回复")}</button></div>`;
+              })
               .join("")}</div>`
           : ""
       }
@@ -440,7 +457,12 @@ function postCard(post: Post): string {
         <button class="moments-action ${liked ? "on" : ""}" data-action="like" data-post="${escapeText(post.id)}" data-liked="${liked}">${liked ? t("取消") : t("赞")}</button>
         <button class="moments-action" data-action="comment" data-post="${escapeText(post.id)}">${t("评论")}</button>
       </div>
-      <div class="moments-comment-input" id="comment-box-${escapeText(post.id)}" hidden>
+      <div class="moments-comment-input" id="comment-box-${escapeText(post.id)}" ${openCommentBoxes.has(post.id) ? "" : "hidden"}>
+        ${
+          replyTarget?.postId === post.id
+            ? `<span class="moments-reply-hint">${t("回复")} ${escapeText(replyTarget.name)} <button class="moments-reply-cancel" data-action="cancel-reply">×</button></span>`
+            : ""
+        }
         <input type="text" maxlength="500" data-comment-input="${escapeText(post.id)}" placeholder="${t("说点什么…")}">
         <button class="moments-btn" data-action="send-comment" data-post="${escapeText(post.id)}">${t("发送")}</button>
       </div>
@@ -558,8 +580,11 @@ function bindEvents(): void {
 
   app.querySelectorAll<HTMLInputElement>("[data-comment-input]").forEach((input) => {
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && input.value.trim())
-        void sendComment(input.dataset.commentInput!, input.value);
+      if (e.key === "Enter" && input.value.trim()) {
+        const pid = input.dataset.commentInput!;
+        const replyTo = replyTarget?.postId === pid ? replyTarget.commentId : "";
+        void sendComment(pid, input.value, replyTo);
+      }
     });
   });
 
@@ -606,7 +631,12 @@ async function handleAction(action: string, node: HTMLElement): Promise<void> {
     case "publish":
       await publish();
       break;
+    case "toggle-rail":
+      railOpen = !railOpen;
+      render();
+      break;
     case "refresh":
+      if (railOpen) railOpen = false;
       await refresh();
       break;
     case "add-image":
@@ -637,15 +667,40 @@ async function handleAction(action: string, node: HTMLElement): Promise<void> {
       await react(postId, node.dataset.liked === "true" ? "unlike" : "like");
       break;
     case "comment": {
-      const box = app.querySelector<HTMLElement>(`#comment-box-${CSS.escape(postId)}`);
-      if (box) box.hidden = !box.hidden;
+      if (openCommentBoxes.has(postId)) {
+        openCommentBoxes.delete(postId);
+        replyTarget = null;
+      } else {
+        openCommentBoxes.add(postId);
+      }
+      render();
+      app.querySelector<HTMLInputElement>(`[data-comment-input="${CSS.escape(postId)}"]`)?.focus();
       break;
     }
+    case "reply": {
+      replyTarget = {
+        postId,
+        commentId: node.dataset.comment ?? "",
+        name: node.dataset.name ?? "",
+      };
+      openCommentBoxes.add(postId);
+      render();
+      app.querySelector<HTMLInputElement>(`[data-comment-input="${CSS.escape(postId)}"]`)?.focus();
+      break;
+    }
+    case "cancel-reply":
+      replyTarget = null;
+      render();
+      break;
     case "send-comment": {
       const input = app.querySelector<HTMLInputElement>(
         `[data-comment-input="${CSS.escape(postId)}"]`,
       );
-      if (input?.value.trim()) await sendComment(postId, input.value);
+      if (input?.value.trim()) {
+        const replyTo = replyTarget?.postId === postId ? replyTarget.commentId : "";
+        await sendComment(postId, input.value, replyTo);
+        replyTarget = null;
+      }
       break;
     }
     case "view-image": {
@@ -658,6 +713,7 @@ async function handleAction(action: string, node: HTMLElement): Promise<void> {
     case "view-author":
       viewAuthor = node.dataset.author ?? null;
       openPanel = null;
+      railOpen = false;
       render();
       break;
     case "view-all":
@@ -687,10 +743,12 @@ async function handleAction(action: string, node: HTMLElement): Promise<void> {
       break;
     case "settings":
       openPanel = "settings";
+      railOpen = false;
       render();
       break;
     case "archive":
       openPanel = "archive";
+      railOpen = false;
       render();
       break;
     case "close-panel":
@@ -931,9 +989,13 @@ async function react(postId: string, kind: "like" | "unlike"): Promise<void> {
   }
 }
 
-async function sendComment(postId: string, body: string): Promise<void> {
+async function sendComment(postId: string, body: string, replyTo: string): Promise<void> {
   try {
-    await invoke("v1_moments_react", { postId, action: { type: "comment", body } });
+    await invoke("v1_moments_react", {
+      postId,
+      action: { type: "comment", body, replyTo },
+    });
+    openCommentBoxes.delete(postId);
     await loadPosts();
   } catch (error) {
     status = String(error);
@@ -1109,6 +1171,9 @@ async function bootstrap(): Promise<void> {
       /* main window owns the badge */
     });
   }
+  // The friend circle has no use for WebView's native context menu (back,
+  // reload, save-as, print, share). Keep the in-app interactions only.
+  document.addEventListener("contextmenu", (event) => event.preventDefault());
   document.addEventListener("paste", (event) => {
     void onPaste(event);
   });

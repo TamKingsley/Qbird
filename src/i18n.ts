@@ -641,6 +641,8 @@ const dict: Record<string, Entry> = {
   '位好友': { zh: '位好友', tw: '位好友', en: 'friends' },
   '还没有关注的人': { zh: '还没有关注的人', tw: '還沒有關注的人', en: 'No followed people yet' },
   '快捷': { zh: '快捷', tw: '快捷', en: 'Quick actions' },
+  '速览': { zh: '速览', tw: '速覽', en: 'Overview' },
+  '回复': { zh: '回复', tw: '回覆', en: 'Reply' },
   '有 {n} 条新动态，点击查看': { zh: '有 {n} 条新动态，点击查看', tw: '有 {n} 則新動態，點擊查看', en: '{n} new moments, tap to view' },
   '好友圈操作': { zh: '好友圈操作', tw: '好友圈操作', en: 'Circle actions' },
   '返回全部': { zh: '返回全部', tw: '返回全部', en: 'Back to all' },

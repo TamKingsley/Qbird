@@ -169,8 +169,8 @@ pub fn v1_moments_react(
         match &action {
             Reaction::Like => guard.set_like(&post_id, &me, true)?,
             Reaction::Unlike => guard.set_like(&post_id, &me, false)?,
-            Reaction::Comment { body } => {
-                guard.add_comment(&post_id, &me, body)?;
+            Reaction::Comment { body, reply_to } => {
+                guard.add_comment(&post_id, &me, body, reply_to)?;
             }
         }
         moments_sync::broadcast_invalidate(&post_id);

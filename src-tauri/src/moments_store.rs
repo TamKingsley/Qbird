@@ -89,6 +89,10 @@ pub struct MomentComment {
     pub id: String,
     pub actor: String,
     pub body: String,
+    /// Fingerprint of the comment this one replies to; empty for a top-level
+    /// comment. `default` keeps archives from older versions importable.
+    #[serde(default)]
+    pub reply_to: String,
     pub created_at: i64,
 }
 
@@ -244,6 +248,7 @@ impl MomentsStore {
                 post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
                 actor TEXT NOT NULL,
                 body TEXT NOT NULL,
+                reply_to TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_post_comments ON post_comments(post_id, created_at);
@@ -252,7 +257,23 @@ impl MomentsStore {
                 value TEXT NOT NULL
             );
             INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1');",
-        ).map_err(|e| format!("好友圈数据库迁移失败: {e}"))
+        ).map_err(|e| format!("好友圈数据库迁移失败: {e}"))?;
+        // v2: comment replies. Existing databases from v1 lack this column;
+        // add it idempotently so old data keeps working unchanged.
+        let has_reply_to: bool = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('post_comments') WHERE name = 'reply_to'",
+                [],
+                |row| row.get::<_, i64>(0).map(|n| n > 0),
+            )
+            .unwrap_or(false);
+        if !has_reply_to {
+            self.conn
+                .execute_batch("ALTER TABLE post_comments ADD COLUMN reply_to TEXT NOT NULL DEFAULT '';")
+                .map_err(|e| format!("好友圈数据库迁移失败: {e}"))?;
+        }
+        Ok(())
     }
 
     fn decode_list(value: &str) -> Vec<String> {
@@ -365,7 +386,7 @@ impl MomentsStore {
     fn comments(&self, post_id: &str) -> Result<Vec<MomentComment>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, actor, body, created_at FROM post_comments WHERE post_id = ?1 ORDER BY created_at ASC")
+            .prepare("SELECT id, actor, body, reply_to, created_at FROM post_comments WHERE post_id = ?1 ORDER BY created_at ASC")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![post_id], |row| {
@@ -373,7 +394,8 @@ impl MomentsStore {
                     id: row.get(0)?,
                     actor: row.get(1)?,
                     body: row.get(2)?,
-                    created_at: row.get(3)?,
+                    reply_to: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    created_at: row.get(4)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -565,28 +587,45 @@ impl MomentsStore {
         Ok(())
     }
 
-    pub fn add_comment(&self, post_id: &str, actor: &str, body: &str) -> Result<MomentComment, String> {
+    pub fn add_comment(
+        &self,
+        post_id: &str,
+        actor: &str,
+        body: &str,
+        reply_to: &str,
+    ) -> Result<MomentComment, String> {
         let body = body.trim();
         if body.is_empty() || body.chars().count() > 500 {
             return Err(invalid("评论内容无效"));
         }
-        if self.get(post_id)?.is_none() {
+        let Some(post) = self.get(post_id)? else {
             return Err(invalid("动态不存在"));
-        }
+        };
+        // A reply must target a comment on this same post; otherwise treat it
+        // as a top-level comment instead of trusting arbitrary fingerprints.
+        let reply_to = if reply_to.is_empty()
+            || !post.comments.iter().any(|c| c.id == reply_to)
+        {
+            String::new()
+        } else {
+            reply_to.to_owned()
+        };
         let comment = MomentComment {
             id: new_id(),
             actor: actor.to_owned(),
             body: body.to_owned(),
+            reply_to,
             created_at: now_secs(),
         };
         self.conn
             .execute(
-                "INSERT INTO post_comments(id, post_id, actor, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO post_comments(id, post_id, actor, body, reply_to, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     comment.id,
                     post_id,
                     comment.actor,
                     comment.body,
+                    comment.reply_to,
                     comment.created_at
                 ],
             )
@@ -688,8 +727,8 @@ impl MomentsStore {
             }
             for comment in &post.comments {
                 tx.execute(
-                    "INSERT OR REPLACE INTO post_comments(id, post_id, actor, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![comment.id, post.id, comment.actor, comment.body, comment.created_at],
+                    "INSERT OR REPLACE INTO post_comments(id, post_id, actor, body, reply_to, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![comment.id, post.id, comment.actor, comment.body, comment.reply_to, comment.created_at],
                 )
                 .map_err(|e| e.to_string())?;
             }
@@ -860,7 +899,7 @@ mod tests {
             .unwrap();
         store.set_like(&post.id, "bob", true).unwrap();
         store.set_like(&post.id, "bob", true).unwrap();
-        store.add_comment(&post.id, "bob", "nice").unwrap();
+        store.add_comment(&post.id, "bob", "nice", "").unwrap();
         let post = store.get(&post.id).unwrap().unwrap();
         assert_eq!(post.likes.len(), 1);
         assert_eq!(post.comments.len(), 1);
@@ -928,5 +967,86 @@ mod tests {
             },
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn comment_reply_targets_are_validated() {
+        let dir = temp_dir("replies");
+        let store = MomentsStore::open(&dir).unwrap();
+        let post = store
+            .create(
+                "alice",
+                &NewMoment {
+                    text: "x".into(),
+                    visibility: "public".into(),
+                    groups: vec![],
+                    allowed: vec![],
+                    images: vec![],
+                },
+            )
+            .unwrap();
+        let first = store
+            .add_comment(&post.id, "bob", "first", "")
+            .unwrap();
+        let reply = store
+            .add_comment(&post.id, "carol", "second", &first.id)
+            .unwrap();
+        assert_eq!(reply.reply_to, first.id);
+        // A reply to a non-existent comment degrades to a top-level comment.
+        let bogus = store
+            .add_comment(&post.id, "bob", "bogus", "no-such-comment")
+            .unwrap();
+        assert!(bogus.reply_to.is_empty());
+        let comments = store.get(&post.id).unwrap().unwrap().comments;
+        assert_eq!(comments.len(), 3);
+        assert_eq!(comments[1].reply_to, first.id);
+    }
+
+    #[test]
+    fn old_database_without_reply_column_migrates() {
+        let dir = temp_dir("legacy");
+        {
+            let store = MomentsStore::open(&dir).unwrap();
+            let post = store
+                .create(
+                    "alice",
+                    &NewMoment {
+                        text: "x".into(),
+                        visibility: "public".into(),
+                        groups: vec![],
+                        allowed: vec![],
+                        images: vec![],
+                    },
+                )
+                .unwrap();
+            store.add_comment(&post.id, "bob", "hi", "").unwrap();
+        }
+        // Drop the column to simulate a v1 database, then reopen: migrate must
+        // re-add it without losing existing comments.
+        {
+            let conn = rusqlite::Connection::open(dir.join("moments.db")).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE post_comments RENAME TO post_comments_v1;
+                 CREATE TABLE post_comments (
+                    id TEXT PRIMARY KEY,
+                    post_id TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                 );
+                 INSERT INTO post_comments(id, post_id, actor, body, created_at)
+                    SELECT id, post_id, actor, body, created_at FROM post_comments_v1;
+                 DROP TABLE post_comments_v1;",
+            )
+            .unwrap();
+        }
+        let store = MomentsStore::open(&dir).unwrap();
+        let posts = store.list().unwrap();
+        assert_eq!(posts[0].comments.len(), 1);
+        assert_eq!(posts[0].comments[0].body, "hi");
+        let reply = store
+            .add_comment(&posts[0].id, "carol", "reply", &posts[0].comments[0].id)
+            .unwrap();
+        assert_eq!(reply.reply_to, posts[0].comments[0].id);
     }
 }
