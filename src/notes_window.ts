@@ -54,7 +54,6 @@ type NoteItem = {
   remindAt: number | null;
   repeatIntervalSec: number | null;
   nextFireAt: number | null;
-  pinDesktop: boolean;
   color: string;
   tags: string[];
   createdAt: number;
@@ -586,10 +585,6 @@ function paintDetail(): void {
   }
   const spacer = document.createElement("span");
   spacer.style.flex = "1";
-  const pin = document.createElement("button");
-  pin.className = "notes-pin";
-  pin.textContent = item.pinDesktop ? t("取消钉住") : t("钉到桌面");
-  pin.addEventListener("click", () => void togglePin(item));
   const del = document.createElement("button");
   del.className = "notes-delete";
   del.textContent = t("删除");
@@ -598,7 +593,7 @@ function paintDetail(): void {
   link.className = "notes-pin";
   link.textContent = t("关联对话");
   link.addEventListener("click", () => void openLinkPicker(item));
-  head.append(spacer, link, pin, del);
+  head.append(spacer, link, del);
 
   // Title + body, autosaved.
   const title = document.createElement("input");
@@ -921,21 +916,6 @@ async function pasteImageFromClipboard(item: NoteItem): Promise<void> {
     notify(t("剪贴板里没有图片"));
   } catch (error) {
     notify(trError(error, t("粘贴失败")));
-  }
-}
-
-async function togglePin(item: NoteItem): Promise<void> {
-  try {
-    if (item.pinDesktop) await invoke("v1_notes_close_sticky", { id: item.id });
-    else await invoke("v1_notes_open_sticky", { id: item.id });
-    const updated = await invoke<NoteItem | null>("v1_notes_get", { id: item.id });
-    if (updated) {
-      const index = items.findIndex((entry) => entry.id === item.id);
-      if (index >= 0) items[index] = updated;
-    }
-    paint();
-  } catch (error) {
-    notify(trError(error, t("操作失败")));
   }
 }
 
@@ -1319,17 +1299,6 @@ export async function runNotesWindow(): Promise<void> {
     selectedId = event.payload.id;
     if (!items.some((item) => item.id === selectedId)) void load();
     else paint();
-  }).catch(() => undefined);
-  // A desktop sticky can edit a note while this window stays open. Refresh the
-  // list in place so focus in the detail editor is never stolen.
-  void listen("qbird://notes-changed", () => {
-    void invoke<NoteItem[]>("v1_notes_list")
-      .then((fresh) => {
-        items = fresh;
-        paintTagFilters();
-        paintList();
-      })
-      .catch(() => undefined);
   }).catch(() => undefined);
   // Flush the WAL when the window loses focus or closes: the editor's last
   // debounced write is also forced on blur, so nothing waits for a timer.

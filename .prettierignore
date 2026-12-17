@@ -36,6 +36,8 @@ src/chat_prefs.ts
 # 一旦被钩子重排，逻辑改动会淹没在换行噪音里。
 src/workspace.ts
 src/direct_chat.ts
+# 测试脚本在改动前就不是 Prettier 风格，钩子重排会淹没真实改动。
+scripts/rich-editor-heading.test.mjs
 
 # 二进制 / 资源
 *.png

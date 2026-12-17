@@ -13,9 +13,8 @@ export default defineConfig({
         records: resolve(__dirname, "records.html"),
         capture: resolve(__dirname, "capture.html"),
         notify: resolve(__dirname, "notify.html"),
-        // Experimental notes/todos: center window + desktop sticky windows.
+        // Experimental notes/todos center window.
         notes: resolve(__dirname, "notes.html"),
-        sticky: resolve(__dirname, "sticky.html"),
         // Experimental collaborative task center.
         tasks: resolve(__dirname, "tasks.html"),
       },
