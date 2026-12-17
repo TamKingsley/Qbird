@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { shouldRaiseBadge } from "../src/moments_bridge.ts";
+import { shouldRaiseBadge, isAnimatedImageMime, isHeicMime } from "../src/moments_bridge.ts";
+
+test("animated image detection keeps GIF and WebP, not stills", () => {
+  assert.equal(isAnimatedImageMime("data:image/gif;base64,AAA"), true);
+  assert.equal(isAnimatedImageMime("data:image/webp;base64,AAA"), true);
+  assert.equal(isAnimatedImageMime("image/gif"), true);
+  assert.equal(isAnimatedImageMime("data:image/png;base64,AAA"), false);
+  assert.equal(isAnimatedImageMime("data:image/jpeg;base64,AAA"), false);
+});
+
+test("HEIC detection matches mime and file name", () => {
+  assert.equal(isHeicMime("image/heic"), true);
+  assert.equal(isHeicMime("photo.HEIF"), true);
+  assert.equal(isHeicMime("image/jpeg"), false);
+  assert.equal(isHeicMime("photo.png"), false);
+});
 
 test("badge off never raises", () => {
   assert.equal(shouldRaiseBadge({ notifyMode: "off", followed: [] }, "alice", false), false);

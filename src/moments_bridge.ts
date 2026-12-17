@@ -34,6 +34,18 @@ export async function markMomentsSeen(): Promise<void> {
   await invoke("v1_moments_mark_seen").catch(() => undefined);
 }
 
+/** True for image formats whose animation must be preserved in a thumbnail. */
+export function isAnimatedImageMime(mimeOrDataUrl: string): boolean {
+  return (
+    /^data:image\/(gif|webp)/i.test(mimeOrDataUrl) || /^image\/(gif|webp)$/i.test(mimeOrDataUrl)
+  );
+}
+
+/** True for HEIC/HEIF, which must be converted before the webview can show it. */
+export function isHeicMime(mimeOrName: string): boolean {
+  return /heic|heif/i.test(mimeOrName);
+}
+
 /**
  * Pure helper: whether a newly arriving moment should surface a soft badge
  * given local preferences. Kept here (and unit-tested) so the UI and the Rust

@@ -14,7 +14,12 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { t } from "./i18n";
 import { initTheme } from "./theme";
 import { showImage } from "./image_viewer";
-import type { MomentsSettings, MomentsVisibility } from "./moments_bridge";
+import {
+  isAnimatedImageMime,
+  isHeicMime,
+  type MomentsSettings,
+  type MomentsVisibility,
+} from "./moments_bridge";
 
 void initTheme();
 
@@ -191,6 +196,10 @@ function render(): void {
   const body = visible.length
     ? `<div class="${feedClass}">${visible.map(postCard).join("")}</div>`
     : `<div class="moments-empty">${t("还没有动态，下拉刷新或稍后再来。")}</div>`;
+  // Right rail (proposal D): only in single-column wide view; hidden when a
+  // single author is selected or in waterfall mode where columns fill the width.
+  const showRail = feedView === "single" && !viewAuthor;
+  const railHtml = showRail ? rightRailHtml() : "";
 
   app.innerHTML = `
     <div class="moments-shell">
@@ -200,10 +209,13 @@ function render(): void {
         ${viewAuthor ? authorBar(viewAuthor) : ""}
         <div class="moments-scroll">
           ${newCount > 0 && !viewAuthor ? `<button class="moments-newbar" data-action="scroll-top">↑ ${t("有 {n} 条新动态，点击查看", { n: newCount })}</button>` : ""}
-          <div class="moments-column">
-            ${viewBarHtml()}
-            ${composerHtml()}
-            ${body}
+          <div class="moments-canvas ${showRail ? "with-rail" : ""}">
+            <div class="moments-column">
+              ${viewBarHtml()}
+              ${composerHtml()}
+              ${body}
+            </div>
+            ${railHtml}
           </div>
         </div>
       </div>
@@ -220,6 +232,46 @@ function render(): void {
     if (post.author !== me) void loadAvatar(post.author);
   }
   for (const fp of settings.followed) void loadAvatar(fp);
+}
+
+/** Companion rail (proposal D): month stats, followed people, quick actions. */
+function rightRailHtml(): string {
+  const month = new Date();
+  const prefix = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}`;
+  const monthCount = posts.filter((p) => {
+    const d = new Date(p.createdAt * 1000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}` === prefix;
+  }).length;
+  const authorCount = new Set(posts.map((p) => p.author)).size;
+  const followed = settings.followed
+    .map((fp) => contacts.find((c) => c.fingerprint === fp))
+    .filter((c): c is Contact => !!c);
+  return `<aside class="moments-rail" aria-label="${t("好友圈速览")}">
+    <section class="moments-rail-card">
+      <h3>${t("本月")}</h3>
+      <div class="moments-rail-stat"><b>${monthCount}</b><span>${t("条动态")}</span></div>
+      <div class="moments-rail-stat"><b>${authorCount}</b><span>${t("位好友")}</span></div>
+    </section>
+    <section class="moments-rail-card">
+      <h3>${t("关注的人")}</h3>
+      ${
+        followed.length
+          ? followed
+              .map(
+                (c) =>
+                  `<button class="moments-rail-person" data-action="view-author" data-author="${escapeText(c.fingerprint)}">${avatarHtml(c.fingerprint, true)}<span>${escapeText(c.remark || c.display_name)}</span></button>`,
+              )
+              .join("")
+          : `<p class="moments-hint">${t("还没有关注的人")}</p>`
+      }
+    </section>
+    <section class="moments-rail-card">
+      <h3>${t("快捷")}</h3>
+      <button class="moments-rail-link" data-action="refresh">${t("刷新")}</button>
+      <button class="moments-rail-link" data-action="settings">${t("提醒设置")}</button>
+      <button class="moments-rail-link" data-action="archive">${t("归档")}</button>
+    </section>
+  </aside>`;
 }
 
 function viewBarHtml(): string {
@@ -343,10 +395,13 @@ function photosHtml(post: Post): string {
   const n = Math.min(post.images.length, 9);
   return `<div class="moments-photos n${n}">${post.images
     .slice(0, 9)
-    .map(
-      (img, index) =>
-        `<img src="${escapeText(img.thumb)}" data-action="view-image" data-index="${index}" data-post="${escapeText(post.id)}" alt="${escapeText(img.name)}">`,
-    )
+    .map((img, index) => {
+      const animated = isAnimatedThumb(img);
+      return `<span class="moments-photo ${animated ? "animated" : ""}">
+        <img src="${escapeText(img.thumb)}" loading="lazy" data-action="view-image" data-index="${index}" data-post="${escapeText(post.id)}" alt="${escapeText(img.name)}">
+        ${animated ? `<i class="moments-anim-badge">GIF</i>` : ""}
+      </span>`;
+    })
     .join("")}</div>`;
 }
 
@@ -363,6 +418,7 @@ function postCard(post: Post): string {
         </div>
         ${mine ? `<button class="moments-btn ghost tiny" data-action="post-menu" data-post="${escapeText(post.id)}">···</button>` : ""}
       </div>
+      <div class="moments-post-body">
       ${post.text ? `<div class="moments-text">${escapeText(post.text)}</div>` : ""}
       ${photosHtml(post)}
       ${
@@ -387,6 +443,7 @@ function postCard(post: Post): string {
       <div class="moments-comment-input" id="comment-box-${escapeText(post.id)}" hidden>
         <input type="text" maxlength="500" data-comment-input="${escapeText(post.id)}" placeholder="${t("说点什么…")}">
         <button class="moments-btn" data-action="send-comment" data-post="${escapeText(post.id)}">${t("发送")}</button>
+      </div>
       </div>
     </article>`;
 }
@@ -516,6 +573,25 @@ function bindEvents(): void {
   );
 }
 
+/** Ctrl+V pasting images straight into the composer (proposal: screenshot paste). */
+async function onPaste(event: ClipboardEvent): Promise<void> {
+  const items = Array.from(event.clipboardData?.items ?? []);
+  const images = items
+    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+    .map((item) => {
+      const f = item.getAsFile();
+      return f
+        ? { blob: f, name: `pasted-${Date.now()}.${item.type.split("/")[1] || "png"}` }
+        : null;
+    })
+    .filter((x): x is { blob: File; name: string } => !!x);
+  if (!images.length) return;
+  event.preventDefault();
+  if (draftImages.length >= 9) return;
+  composerExpanded = true;
+  await addImageBlobs(images);
+}
+
 async function handleAction(action: string, node: HTMLElement): Promise<void> {
   const postId = node.dataset.post ?? "";
   switch (action) {
@@ -574,8 +650,9 @@ async function handleAction(action: string, node: HTMLElement): Promise<void> {
     }
     case "view-image": {
       const post = posts.find((p) => p.id === postId);
-      const img = post?.images[Number(node.dataset.index)];
-      if (img) showImage(img.thumb, img.name);
+      const index = Number(node.dataset.index);
+      const img = post?.images[index];
+      if (img) await openImage(post!, img);
       break;
     }
     case "view-author":
@@ -716,43 +793,113 @@ async function publish(): Promise<void> {
   }
 }
 
+/** Appends image blobs (from a file dialog or clipboard paste) to the draft. */
+async function addImageBlobs(blobs: { blob: File; name: string }[]): Promise<void> {
+  let added = 0;
+  for (const { blob, name } of blobs) {
+    if (draftImages.length >= 9) break;
+    try {
+      const dataUrl = await fileToDataUrl(blob);
+      if (!dataUrl.startsWith("data:image/")) continue;
+      draftImages.push({ name, thumb: await makeThumb(dataUrl), dataUrl });
+      added += 1;
+    } catch {
+      // A single undecodable image must not abort the whole batch.
+    }
+  }
+  if (added) status = t("已添加 {n} 张").replace("{n}", String(added));
+  render();
+}
+
 async function addImages(): Promise<void> {
   if (!isTauri()) return;
   try {
     const picked = await openDialog({
       multiple: true,
-      filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
+      filters: [
+        {
+          name: "图片",
+          extensions: ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"],
+        },
+      ],
     });
     const paths = typeof picked === "string" ? [picked] : (picked ?? []);
+    const blobs: { blob: File; name: string }[] = [];
     for (const path of paths) {
-      if (draftImages.length >= 9) break;
       const dataUrl = await invoke<string>("v1_moments_read_image", { path });
-      draftImages.push({
-        name: path.split(/[\\/]/).pop() || "image.jpg",
-        thumb: makeThumb(dataUrl),
-        dataUrl,
-      });
+      const mime = dataUrl.slice(dataUrl.indexOf(":") + 1, dataUrl.indexOf(";"));
+      const name = path.split(/[\\/]/).pop() || "image";
+      const raw = await (await fetch(dataUrl)).blob();
+      blobs.push({ blob: new File([raw], name, { type: mime }), name });
     }
-    status = picked ? t("已添加 {n} 张").replace("{n}", String(paths.length)) : "";
+    await addImageBlobs(blobs);
   } catch (error) {
     status = String(error);
+    render();
   }
-  render();
 }
 
-/** Produces a small square data URL for the grid and P2P snapshot. */
-function makeThumb(dataUrl: string): string {
+/** Whether a post's thumbnail still carries its animation (kept verbatim). */
+function isAnimatedThumb(img: PostImage): boolean {
+  return isAnimatedImageMime(img.thumb);
+}
+
+/**
+ * Produces a bounded data URL for the grid and P2P snapshot. Aware of async
+ * image decoding (the old sync check truncated large JPEGs into broken URLs).
+ * Animations are kept verbatim when small; stills become a square JPEG thumb.
+ */
+async function makeThumb(dataUrl: string): Promise<string> {
+  const mime = dataUrl.slice(0, dataUrl.indexOf(","));
+  if (isAnimatedImageMime(dataUrl) && dataUrl.length <= 22_000) return dataUrl;
   const img = new Image();
   img.src = dataUrl;
-  if (!img.complete || !img.naturalWidth) return dataUrl.slice(0, 20_000);
+  try {
+    await img.decode();
+  } catch {
+    // Decode failed: keep a short, valid slice rather than a broken URL.
+    return dataUrl.length <= 18_000 ? dataUrl : dataUrl.slice(0, 18_000);
+  }
+  if (!img.naturalWidth) return dataUrl.slice(0, 18_000);
   const size = 240;
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return dataUrl.slice(0, 20_000);
-  ctx.drawImage(img, 0, 0, size, size);
-  return canvas.toDataURL("image/jpeg", 0.72);
+  if (!ctx) return dataUrl.slice(0, 18_000);
+  const scale = Math.min(size / img.naturalWidth, size / img.naturalHeight);
+  const w = Math.max(1, Math.round(img.naturalWidth * scale));
+  const h = Math.max(1, Math.round(img.naturalHeight * scale));
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, size, size);
+  ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+  let thumb = canvas.toDataURL("image/jpeg", 0.72);
+  // WEBP/PNG with transparency still decode to canvas; keep quality bounded.
+  if (thumb.length > 22_000) thumb = canvas.toDataURL("image/jpeg", 0.55);
+  void mime;
+  return thumb;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** Converts a heic/heif blob to JPEG via a lazily-loaded local decoder. */
+async function convertHeic(blob: Blob): Promise<Blob> {
+  const { default: heic2any } = await import("heic2any");
+  const result = (await heic2any({ blob, toType: "image/jpeg", quality: 0.9 })) as Blob | Blob[];
+  return Array.isArray(result) ? result[0] : result;
+}
+
+/** Reads a File/Blob image into a data URL, converting HEIC/HEIF on the way. */
+async function fileToDataUrl(file: File): Promise<string> {
+  const isHeic = isHeicMime(file.type) || isHeicMime(file.name);
+  return blobToDataUrl(isHeic ? await convertHeic(file) : file);
 }
 
 async function refresh(): Promise<void> {
@@ -843,6 +990,63 @@ async function loadPosts(): Promise<void> {
   render();
 }
 
+/** Opens an image: own posts read the local original; others fetch on demand. */
+async function openImage(post: Post, img: PostImage): Promise<void> {
+  if (!isTauri()) {
+    showImage(img.thumb, img.name);
+    return;
+  }
+  try {
+    if (post.author === me) {
+      const url = await invoke<string>("v1_moments_original_image", {
+        postId: post.id,
+        imageId: img.id,
+      });
+      showImage(url, img.name);
+      return;
+    }
+    // Already fetched from the author this session?
+    const cached = await invoke<string | null>("v1_moments_cached_image", {
+      postId: post.id,
+      imageId: img.id,
+    });
+    if (cached) {
+      showImage(cached, img.name);
+      return;
+    }
+    // Register before sending so a fast reply cannot race past the listener.
+    let done = false;
+    let off = () => undefined as void;
+    off = await listen("qbird://moments-image", (event) => {
+      const payload = event.payload as { postId: string; imageId: string; dataUrl?: string };
+      if (done || payload.postId !== post.id || payload.imageId !== img.id) return;
+      done = true;
+      off();
+      if (payload.dataUrl) showImage(payload.dataUrl, img.name);
+      else
+        void invoke<string | null>("v1_moments_cached_image", {
+          postId: post.id,
+          imageId: img.id,
+        }).then((url) => url && showImage(url, img.name));
+    });
+    // If the author is offline there is no reply; release the listener so
+    // repeated clicks cannot accumulate stale handlers.
+    window.setTimeout(() => {
+      if (!done) {
+        done = true;
+        off();
+      }
+    }, 8000);
+    showImage(img.thumb, img.name);
+    await invoke("v1_moments_request_image", {
+      postId: post.id,
+      imageId: img.id,
+    }).catch(() => undefined);
+  } catch {
+    showImage(img.thumb, img.name);
+  }
+}
+
 function askConfirm(message: string): Promise<boolean> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
@@ -905,6 +1109,9 @@ async function bootstrap(): Promise<void> {
       /* main window owns the badge */
     });
   }
+  document.addEventListener("paste", (event) => {
+    void onPaste(event);
+  });
   window.addEventListener("message", (event) => {
     const data = event.data;
     if (!data?.type) return;

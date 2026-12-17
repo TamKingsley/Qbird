@@ -24,7 +24,8 @@
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.5",
-    "@tauri-apps/plugin-dialog": "2.8.4"
+    "@tauri-apps/plugin-dialog": "2.8.4",
+    "heic2any": "^0.0.4"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.2.4",

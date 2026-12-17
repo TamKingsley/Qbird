@@ -274,18 +274,66 @@ pub fn v1_moments_read_image(path: String) -> Result<String, String> {
     if bytes.is_empty() || bytes.len() > 12 * 1024 * 1024 {
         return Err("图片过大或为空".into());
     }
-    let mime = match Path::new(&path)
+    let ext = Path::new(&path)
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
+        .unwrap_or_default();
+    // HEIC needs the real MIME so the frontend knows to convert it; for
+    // everything else trust the extension (magic-byte sniffing is done when
+    // the bounded view image is produced).
+    let mime = match ext.as_str() {
+        "heic" | "heif" => "image/heic",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "jpeg" | "jpg" => "image/jpeg",
         _ => "image/jpeg",
     };
     Ok(format!("data:{mime};base64,{}", crate::base64::encode(&bytes)))
+}
+
+/// Opens a full image from one of our own posts, bounded to one control frame.
+/// FE uses this for the author's own images; other people's images come from
+/// the volatile cache filled by `ImageResponse`.
+#[tauri::command]
+pub fn v1_moments_original_image(
+    state: tauri::State<'_, MomentsState>,
+    app_state: tauri::State<'_, crate::app_state::AppState>,
+    post_id: String,
+    image_id: String,
+) -> Result<String, String> {
+    let me = self_fingerprint(&app_state);
+    let guarded = {
+        let guard = store(&state)?;
+        let post = guard.get(&post_id)?;
+        if post.as_ref().map(|p| p.author.clone()) != Some(me.clone()) {
+            return Err("只能打开自己发布的原图".into());
+        }
+        guard.image_path(&post_id, &image_id)
+    };
+    moments_sync::read_bounded_image(&guarded)
+}
+
+/// Returns a view-sized image previously fetched from the author, if any.
+#[tauri::command]
+pub fn v1_moments_cached_image(post_id: String, image_id: String) -> Option<String> {
+    moments_sync::cached_image(&post_id, &image_id)
+}
+
+/// Asks the author for a view-sized copy of an image we are allowed to see.
+#[tauri::command]
+pub fn v1_moments_request_image(
+    app_state: tauri::State<'_, crate::app_state::AppState>,
+    post_id: String,
+    image_id: String,
+) -> Result<(), String> {
+    let me = self_fingerprint(&app_state);
+    if moments_sync::request_image(&post_id, &image_id, &me) {
+        Ok(())
+    } else {
+        Err("作者暂时不在线，已显示缩略图".into())
+    }
 }
 
 fn archive_path(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
