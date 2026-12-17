@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Bump whenever the schema changes. Kept in `meta` as `schema_version`.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 pub fn now_secs() -> i64 {
     SystemTime::now()
@@ -125,6 +125,12 @@ pub struct Task {
     pub field_lamports: std::collections::HashMap<String, FieldStamp>,
     /// Fingerprint of the designated approver (notification only).
     pub approver: String,
+    /// Soft-delete tombstone. Deleted tasks stay in the database (and leave
+    /// their event/comment/subtask history intact) but are hidden from the
+    /// active board; the initiator may still restore them later.
+    pub deleted_at: Option<i64>,
+    pub deleted_by: String,
+    pub delete_reason: String,
 }
 
 /// A field's last-write stamp: Lamport counter plus the writer's fingerprint.
@@ -227,6 +233,11 @@ pub struct TaskComment {
     pub edited_at: Option<i64>,
     pub lamport: i64,
     pub created_at: i64,
+    /// Soft-delete tombstone: the comment row stays for audit, the UI shows
+    /// "该评论已删除" instead of its body.
+    pub deleted_at: Option<i64>,
+    pub deleted_by: String,
+    pub delete_reason: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -356,7 +367,10 @@ impl TaskStore {
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
                     field_lamports TEXT NOT NULL DEFAULT '{}',
-                    approver TEXT NOT NULL DEFAULT ''
+                    approver TEXT NOT NULL DEFAULT '',
+                    deleted_at INTEGER,
+                    deleted_by TEXT NOT NULL DEFAULT '',
+                    delete_reason TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner_fingerprint);
                 CREATE TABLE IF NOT EXISTS task_members (
@@ -378,7 +392,10 @@ impl TaskStore {
                     source_refs TEXT NOT NULL DEFAULT '[]',
                     edited_at INTEGER,
                     lamport INTEGER NOT NULL DEFAULT 0,
-                    created_at INTEGER NOT NULL
+                    created_at INTEGER NOT NULL,
+                    deleted_at INTEGER,
+                    deleted_by TEXT NOT NULL DEFAULT '',
+                    delete_reason TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_comments_task ON task_comments(task_id, scope);
                 CREATE TABLE IF NOT EXISTS task_subtasks (
@@ -497,6 +514,30 @@ impl TaskStore {
                 .execute("ALTER TABLE tasks ADD COLUMN approver TEXT NOT NULL DEFAULT ''", [])
                 .map_err(|e| format!("审批人字段迁移失败: {e}"))?;
         }
+        // Soft-delete tombstones (v5). Same PRAGMA guard keeps this safe when
+        // a test rolls user_version back on an already-migrated database.
+        for (table, column, ddl) in [
+            ("tasks", "deleted_at", "ALTER TABLE tasks ADD COLUMN deleted_at INTEGER"),
+            ("tasks", "deleted_by", "ALTER TABLE tasks ADD COLUMN deleted_by TEXT NOT NULL DEFAULT ''"),
+            ("tasks", "delete_reason", "ALTER TABLE tasks ADD COLUMN delete_reason TEXT NOT NULL DEFAULT ''"),
+            ("task_comments", "deleted_at", "ALTER TABLE task_comments ADD COLUMN deleted_at INTEGER"),
+            ("task_comments", "deleted_by", "ALTER TABLE task_comments ADD COLUMN deleted_by TEXT NOT NULL DEFAULT ''"),
+            ("task_comments", "delete_reason", "ALTER TABLE task_comments ADD COLUMN delete_reason TEXT NOT NULL DEFAULT ''"),
+        ] {
+            let mut stmt = self
+                .conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .map_err(|e| e.to_string())?;
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            drop(stmt);
+            if !names.iter().any(|name| name == column) {
+                self.conn.execute(ddl, []).map_err(|e| format!("软删除字段迁移失败: {e}"))?;
+            }
+        }
         // Idempotent version bump: later code may add columns guarded by
         // PRAGMA table_info; this stores the current schema level only.
         self.conn
@@ -552,12 +593,16 @@ impl TaskStore {
             updated_at: row.get(12)?,
             field_lamports: serde_json::from_str(&field_lamports).unwrap_or_default(),
             approver,
+            deleted_at: row.get(15)?,
+            deleted_by: row.get(16)?,
+            delete_reason: row.get(17)?,
         })
     }
 
     const TASK_COLS: &'static str =
         "id, title, body, grp, owner_fingerprint, status, due_at, due_reminders,
-         remind_at, source_refs, lamport, created_at, updated_at, field_lamports, approver";
+         remind_at, source_refs, lamport, created_at, updated_at, field_lamports, approver,
+         deleted_at, deleted_by, delete_reason";
 
     pub fn create(&mut self, input: &NewTask) -> Result<Task, String> {
         if input.title.trim().is_empty() {
@@ -608,7 +653,23 @@ impl TaskStore {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT {} FROM tasks ORDER BY updated_at DESC",
+                "SELECT {} FROM tasks WHERE deleted_at IS NULL ORDER BY updated_at DESC",
+                Self::TASK_COLS
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], Self::row_to_task)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Soft-deleted tasks, shown only in the "已删除" filter so executors keep
+    /// a read-only backup with the full audit trail intact.
+    pub fn list_deleted(&self) -> Result<Vec<Task>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {} FROM tasks WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC",
                 Self::TASK_COLS
             ))
             .map_err(|e| e.to_string())?;
@@ -625,7 +686,7 @@ impl TaskStore {
             .prepare(&format!(
                 "SELECT t.{} FROM tasks t
                  JOIN task_members m ON m.task_id = t.id
-                 WHERE m.fingerprint = ?1
+                 WHERE m.fingerprint = ?1 AND t.deleted_at IS NULL
                  ORDER BY t.updated_at DESC",
                 Self::TASK_COLS
             ))
@@ -709,11 +770,72 @@ impl TaskStore {
         self.get(id)?.ok_or_else(|| "任务更新后读取失败".to_owned())
     }
 
+    /// Legacy wrapper: tombstone with no actor/reason (used by older tests and
+    /// by remote events that predate the delete payload).
     pub fn delete(&mut self, id: &str) -> Result<(), String> {
-        self.conn
-            .execute("DELETE FROM tasks WHERE id = ?1", params![id])
+        self.soft_delete(id, "", "")
+    }
+
+    /// Soft delete: keep the row (and its whole audit trail) but hide it from
+    /// active lists. Idempotent so a replayed remote event is harmless.
+    pub fn soft_delete(&mut self, id: &str, actor: &str, reason: &str) -> Result<(), String> {
+        let now = now_secs();
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE tasks SET deleted_at=?2, deleted_by=?3, delete_reason=?4, updated_at=?5
+                 WHERE id=?1 AND deleted_at IS NULL",
+                params![id, now, actor, reason, now],
+            )
             .map_err(|e| format!("删除任务失败: {e}"))?;
+        if changed == 0 {
+            let exists: Option<i64> = self
+                .conn
+                .query_row("SELECT deleted_at FROM tasks WHERE id=?1", params![id], |row| row.get(0))
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if exists.is_none() {
+                return Err("任务不存在".to_owned());
+            }
+        }
         Ok(())
+    }
+
+    /// Restore a tombstoned task. Only the initiator is allowed by the caller.
+    pub fn restore_task(&mut self, id: &str, actor: &str) -> Result<Task, String> {
+        let now = now_secs();
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE tasks SET deleted_at=NULL, deleted_by='', delete_reason='', updated_at=?2
+                 WHERE id=?1 AND deleted_at IS NOT NULL",
+                params![id, now],
+            )
+            .map_err(|e| format!("恢复任务失败: {e}"))?;
+        if changed == 0 {
+            return Err("任务不存在或未被删除".to_owned());
+        }
+        let _ = actor; // caller carries the actor in the sync event, not the row
+        self.get(id)?.ok_or_else(|| "任务恢复后读取失败".to_owned())
+    }
+
+    /// Authoritative task-delete gate. Only the initiator may delete; once the
+    /// task has been assigned/started a reason is mandatory so the executor is
+    /// not left wondering why their work disappeared.
+    pub fn assert_can_delete(&self, id: &str, actor: &str, reason: Option<&str>) -> Result<Task, String> {
+        let task = self.get(id)?.ok_or_else(|| "任务不存在".to_owned())?;
+        if task.deleted_at.is_some() {
+            return Err("任务已删除".to_owned());
+        }
+        if self.role_of(id, actor)?.as_deref() != Some("initiator") {
+            return Err("只有发起人可以删除任务".to_owned());
+        }
+        let members = self.members(id)?;
+        let assigned = members.len() > 1 || task.group != "todo";
+        if assigned && reason.map(|r| r.trim().is_empty()).unwrap_or(true) {
+            return Err("已分配或已开始的任务删除时必须填写原因".to_owned());
+        }
+        Ok(task)
     }
 
     fn set_member_raw(
@@ -1043,12 +1165,16 @@ impl TaskStore {
             edited_at: row.get(9)?,
             lamport: row.get(10)?,
             created_at: row.get(11)?,
+            deleted_at: row.get(12)?,
+            deleted_by: row.get(13)?,
+            delete_reason: row.get(14)?,
         })
     }
 
     const COMMENT_COLS: &'static str =
         "id, task_id, author_fingerprint, body, scope, parent_id, reply_sender,
-         reply_preview, source_refs, edited_at, lamport, created_at";
+         reply_preview, source_refs, edited_at, lamport, created_at,
+         deleted_at, deleted_by, delete_reason";
 
     pub fn add_comment(&mut self, input: &NewComment) -> Result<TaskComment, String> {
         if input.body.trim().is_empty() {
@@ -1189,19 +1315,70 @@ impl TaskStore {
         self.get_comment(id)?.ok_or_else(|| "评论更新失败".to_owned())
     }
 
-    /// Only the initiator may delete someone else's comment; anyone may delete
-    /// their own.
+    /// Legacy wrapper used by older tests: tombstone without a reason.
     pub fn delete_comment(&mut self, id: &str, actor: &str) -> Result<(), String> {
+        self.soft_delete_comment(id, actor, "").map(|_| ())
+    }
+
+    /// Tombstone a comment. The author may always delete their own comment;
+    /// the initiator may moderate others'. The row stays so every replica can
+    /// render "该评论已删除" and the audit trail remains intact.
+    pub fn soft_delete_comment(
+        &mut self,
+        id: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<TaskComment, String> {
         let comment = self.get_comment(id)?.ok_or_else(|| "评论不存在".to_owned())?;
+        if comment.deleted_at.is_some() {
+            return Ok(comment); // idempotent remote replay
+        }
         if comment.author_fingerprint != actor {
             let role = self.role_of(&comment.task_id, actor)?;
             if role.as_deref() != Some("initiator") {
                 return Err("只有发起人可以删除他人的评论".to_owned());
             }
         }
+        let lamport = self.next_lamport()?;
         self.conn
-            .execute("DELETE FROM task_comments WHERE id=?1", params![id])
+            .execute(
+                "UPDATE task_comments SET deleted_at=?2, deleted_by=?3, delete_reason=?4, lamport=?5
+                 WHERE id=?1 AND deleted_at IS NULL",
+                params![id, now_secs(), actor, reason, lamport],
+            )
             .map_err(|e| e.to_string())?;
+        self.get_comment(id)?.ok_or_else(|| "评论删除后读取失败".to_owned())
+    }
+
+    /// Apply a remote comment tombstone. The event payload carries the author
+    /// so a replica that has not seen the original comment can still validate
+    /// that the deleter was the author or the initiator.
+    pub fn apply_remote_comment_delete(
+        &mut self,
+        data: &serde_json::Value,
+        actor: &str,
+    ) -> Result<(), String> {
+        let id = data.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let task_id = data.get("taskId").and_then(|v| v.as_str()).unwrap_or("");
+        let author = data.get("authorFingerprint").and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() || task_id.is_empty() {
+            return Ok(());
+        }
+        if actor != author && self.role_of(task_id, actor)?.as_deref() != Some("initiator") {
+            return Err("只有评论作者或发起人可以删除评论".to_owned());
+        }
+        let deleted_at = data.get("deletedAt").and_then(|v| v.as_i64()).unwrap_or_else(now_secs);
+        let deleted_by = data.get("deletedBy").and_then(|v| v.as_str()).unwrap_or(actor);
+        let reason = data.get("deleteReason").and_then(|v| v.as_str()).unwrap_or("");
+        let lamport = data.get("lamport").and_then(|v| v.as_i64()).unwrap_or(0);
+        self.conn
+            .execute(
+                "UPDATE task_comments SET deleted_at=?2, deleted_by=?3, delete_reason=?4,
+                    lamport=MAX(lamport, ?5), reply_preview=NULL
+                 WHERE id=?1 AND deleted_at IS NULL",
+                params![id, deleted_at, deleted_by, reason, lamport],
+            )
+            .map_err(|e| format!("远端评论删除失败: {e}"))?;
         Ok(())
     }
 
@@ -1798,6 +1975,17 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
 
     /// Idempotently materialise an entity carried by a remote event. All writes
     /// are INSERT OR IGNORE / keyed upserts, so replaying an event is harmless.
+    /// Apply a remote task tombstone. Older delete events carry no `_data`,
+    /// so fall back to the event's actor and reason for those.
+    fn apply_remote_task_delete(&mut self, event: &TaskEvent) -> Result<(), String> {
+        let payload: serde_json::Value =
+            serde_json::from_str(&event.payload).unwrap_or(serde_json::Value::Null);
+        let data = payload.get("_data").cloned().unwrap_or(serde_json::Value::Null);
+        let actor = data.get("deletedBy").and_then(|v| v.as_str()).unwrap_or(&event.actor_fingerprint);
+        let reason = data.get("deleteReason").and_then(|v| v.as_str()).unwrap_or(&event.reason);
+        self.soft_delete(&event.task_id, actor, reason)
+    }
+
     pub fn apply_remote_entity(&mut self, event: &TaskEvent) -> Result<(), String> {
         let payload: serde_json::Value =
             serde_json::from_str(&event.payload).unwrap_or(serde_json::Value::Null);
@@ -1865,7 +2053,12 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
                 ).map_err(|e| e.to_string())?;
                 Ok(())
             }
-            "delete" => self.delete(&event.task_id),
+            "delete" => self.apply_remote_task_delete(event),
+            "restore" => self.restore_task(&event.task_id, &event.actor_fingerprint).map(|_| ()),
+            "comment_delete" => {
+                let data = payload.get("_data").cloned().unwrap_or(serde_json::Value::Null);
+                self.apply_remote_comment_delete(&data, &event.actor_fingerprint)
+            }
             "transfer" => {
                 let new_initiator = data.as_str().unwrap_or("");
                 let old_initiator = payload.get("_old").and_then(|v| v.as_str()).unwrap_or("");
@@ -1896,8 +2089,9 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
         let stamps = data.get("fieldLamports").cloned().unwrap_or(serde_json::json!({})).to_string();
         self.conn.execute(
             "INSERT OR IGNORE INTO tasks (id, title, body, grp, owner_fingerprint, status, due_at,
-                due_reminders, remind_at, source_refs, lamport, created_at, updated_at, field_lamports, approver)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                due_reminders, remind_at, source_refs, lamport, created_at, updated_at, field_lamports,
+                approver, deleted_at, deleted_by, delete_reason)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
             params![get_str("id"), get_str("title"), get_str("body"), get_str("group"),
                 get_str("ownerFingerprint"), get_str("status"),
                 data.get("dueAt").and_then(|v| v.as_i64()),
@@ -1905,7 +2099,9 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
                 data.get("lamport").and_then(|v| v.as_i64()).unwrap_or(0),
                 data.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0),
                 data.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0), stamps,
-                get_str("approver")],
+                get_str("approver"),
+                data.get("deletedAt").and_then(|v| v.as_i64()),
+                get_str("deletedBy"), get_str("deleteReason")],
         ).map_err(|e| format!("远端任务落库失败: {e}"))?;
         Ok(())
     }
@@ -1916,14 +2112,21 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
         let refs = data.get("sourceRefs").cloned().unwrap_or(serde_json::json!([])).to_string();
         self.conn.execute(
             "INSERT INTO task_comments (id, task_id, author_fingerprint, body, scope, parent_id,
-                reply_sender, reply_preview, source_refs, edited_at, lamport, created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
-             ON CONFLICT(id) DO UPDATE SET body=excluded.body, edited_at=excluded.edited_at, lamport=excluded.lamport",
+                reply_sender, reply_preview, source_refs, edited_at, lamport, created_at,
+                deleted_at, deleted_by, delete_reason)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+             ON CONFLICT(id) DO UPDATE SET body=excluded.body, edited_at=excluded.edited_at,
+                lamport=MAX(task_comments.lamport, excluded.lamport),
+                deleted_at=COALESCE(task_comments.deleted_at, excluded.deleted_at),
+                deleted_by=CASE WHEN excluded.deleted_by<>'' THEN excluded.deleted_by ELSE task_comments.deleted_by END,
+                delete_reason=CASE WHEN excluded.delete_reason<>'' THEN excluded.delete_reason ELSE task_comments.delete_reason END",
             params![get_str("id"), get_str("taskId"), get_str("authorFingerprint"), get_str("body"),
                 get_str("scope"), opt_str("parentId"), opt_str("replySender"), opt_str("replyPreview"),
                 refs, data.get("editedAt").and_then(|v| v.as_i64()),
                 data.get("lamport").and_then(|v| v.as_i64()).unwrap_or(0),
-                data.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0)],
+                data.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0),
+                data.get("deletedAt").and_then(|v| v.as_i64()),
+                get_str("deletedBy"), get_str("deleteReason")],
         ).map_err(|e| format!("远端评论落库失败: {e}"))?;
         Ok(())
     }
@@ -2013,7 +2216,60 @@ mod tests {
         assert!(updated.lamport > task.lamport);
 
         store.delete(&task.id).unwrap();
-        assert!(store.get(&task.id).unwrap().is_none());
+        // Soft delete keeps the row and its event history for audit; only the
+        // active list hides it.
+        let tombstone = store.get(&task.id).unwrap().unwrap();
+        assert!(tombstone.deleted_at.is_some());
+        assert_eq!(store.list().unwrap().len(), 0);
+        assert_eq!(store.list_deleted().unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_task_is_initiator_only_and_needs_reason_when_assigned() {
+        let dir = temp_dir("delete-gate");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store.create(&NewTask {
+            title: "待分派".into(),
+            owner_fingerprint: "fp-init".into(),
+            ..Default::default()
+        }).unwrap();
+        assert!(store.assert_can_delete(&task.id, "fp-other", Some("x")).is_err());
+        assert!(store.assert_can_delete(&task.id, "fp-init", None).is_ok());
+        store.add_member(&task.id, "fp-exec", TaskRole::Executor).unwrap();
+        assert!(store.assert_can_delete(&task.id, "fp-init", None).is_err());
+        assert!(store.assert_can_delete(&task.id, "fp-init", Some("   ")).is_err());
+        assert!(store.assert_can_delete(&task.id, "fp-init", Some("已分派，说明原因")).is_ok());
+        store.soft_delete(&task.id, "fp-init", "已分派，说明原因").unwrap();
+        let restored = store.restore_task(&task.id, "fp-init").unwrap();
+        assert!(restored.deleted_at.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleted_comment_stays_queryable_as_a_tombstone() {
+        let dir = temp_dir("comment-tombstone");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store.create(&NewTask {
+            title: "评论测试".into(),
+            owner_fingerprint: "fp-init".into(),
+            ..Default::default()
+        }).unwrap();
+        let comment = store.add_comment(&NewComment {
+            task_id: task.id.clone(),
+            author_fingerprint: "fp-author".into(),
+            body: "原文".into(),
+            ..Default::default()
+        }).unwrap();
+        store.add_member(&task.id, "fp-author", TaskRole::Executor).unwrap();
+        let tomb = store.soft_delete_comment(&comment.id, "fp-author", "手误").unwrap();
+        assert!(tomb.deleted_at.is_some());
+        assert_eq!(tomb.deleted_by, "fp-author");
+        let visible = store.comments_for(&task.id, "fp-init").unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, comment.id);
+        assert!(visible[0].deleted_at.is_some());
+        assert_eq!(visible[0].body, "原文"); // kept for audit, UI shows tombstone
         let _ = fs::remove_dir_all(&dir);
     }
 

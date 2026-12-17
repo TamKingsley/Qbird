@@ -196,6 +196,9 @@ fn raise_notice(event: &crate::task_store::TaskEvent) {
             format!("状态更新：{}", if event.reason.is_empty() { "任务变更" } else { &event.reason })
         }
         "member_add" => "你被加入任务".to_owned(),
+        "comment_delete" => "评论已删除".to_owned(),
+        "delete" => format!("任务已删除：{}", if event.reason.is_empty() { "发起人操作" } else { &event.reason }),
+        "restore" => "任务已恢复".to_owned(),
         _ => "任务有更新".to_owned(),
     };
     let _ = app.emit_to("main", "qbird://notice", serde_json::json!({

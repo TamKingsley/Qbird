@@ -62,6 +62,13 @@ pub fn v1_tasks_list(state: tauri::State<'_, TaskState>) -> Result<Vec<Task>, St
     store(&state)?.list()
 }
 
+/// Read-only tombstones for the "已删除" filter. Members keep a local backup
+/// with the full event history; no mutations are possible from this view.
+#[tauri::command]
+pub fn v1_tasks_deleted(state: tauri::State<'_, TaskState>) -> Result<Vec<Task>, String> {
+    store(&state)?.list_deleted()
+}
+
 #[tauri::command]
 pub fn v1_tasks_mine(
     state: tauri::State<'_, TaskState>,
@@ -187,25 +194,78 @@ pub fn v1_tasks_delete(
     actor: String,
     reason: Option<String>,
 ) -> Result<(), String> {
+    let reason = reason.unwrap_or_default().trim().to_owned();
     let mut s = store(&state)?;
-    let payload = r#"{"_kind":"delete","_data":{}}"#.to_owned();
+    // Only the initiator may delete. Assigned/started tasks must carry a reason.
+    s.assert_can_delete(&id, &actor, Some(&reason))?;
+    let deleted_at = crate::task_store::now_secs();
+    let payload = serde_json::json!({
+        "_kind": "delete",
+        "_data": {
+            "id": id,
+            "deletedBy": actor,
+            "deleteReason": reason,
+            "deletedAt": deleted_at,
+        },
+    })
+    .to_string();
     if let Ok(event) = s.append_event(&NewEvent {
         task_id: id.clone(),
-        actor_fingerprint: actor,
+        actor_fingerprint: actor.clone(),
         op: "delete".into(),
         payload,
-        reason,
+        reason: Some(reason.clone()),
         before: None,
         after: None,
         signature: Some("owner-signed".into()),
     }) {
         crate::task_sync_net::broadcast_event(&event, &s);
     }
-    let result = s.delete(&id);
+    s.soft_delete(&id, &actor, &reason)?;
     drop(s);
     crate::task_sync_net::flush_outbox();
     crate::task_sync_net::notify_changed();
-    result
+    Ok(())
+}
+
+/// Initiator-only restore from the "已删除" filter. Replicates a `restore`
+/// event so every member's tombstone clears together.
+#[tauri::command]
+pub fn v1_tasks_restore(
+    state: tauri::State<'_, TaskState>,
+    id: String,
+    actor: String,
+) -> Result<Task, String> {
+    let mut s = store(&state)?;
+    let task = s.get(&id)?.ok_or_else(|| "任务不存在".to_owned())?;
+    if task.deleted_at.is_none() {
+        return Err("任务未被删除".to_owned());
+    }
+    if s.role_of(&id, &actor)?.as_deref() != Some("initiator") {
+        return Err("只有发起人可以恢复任务".to_owned());
+    }
+    let payload = serde_json::json!({
+        "_kind": "restore",
+        "_data": { "id": id },
+    })
+    .to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
+        task_id: id.clone(),
+        actor_fingerprint: actor.clone(),
+        op: "restore".into(),
+        payload,
+        reason: None,
+        before: None,
+        after: None,
+        signature: Some("owner-signed".into()),
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    let task = s.restore_task(&id, &actor)?;
+    drop(s);
+    crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
+    Ok(task)
 }
 
 #[tauri::command]
@@ -465,7 +525,22 @@ pub fn v1_tasks_comment_edit(
     actor: String,
     body: String,
 ) -> Result<crate::task_store::TaskComment, String> {
-    store(&state)?.edit_comment(&id, &actor, &body)
+    let mut s = store(&state)?;
+    let comment = s.edit_comment(&id, &actor, &body)?;
+    let payload = serde_json::json!({ "_kind": "comment", "_data": comment.clone() }).to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
+        task_id: comment.task_id.clone(),
+        actor_fingerprint: actor,
+        op: "comment_edit".into(),
+        payload,
+        reason: None, before: None, after: None, signature: None,
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    drop(s);
+    crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
+    Ok(comment)
 }
 
 #[tauri::command]
@@ -473,8 +548,36 @@ pub fn v1_tasks_comment_delete(
     state: tauri::State<'_, TaskState>,
     id: String,
     actor: String,
-) -> Result<(), String> {
-    store(&state)?.delete_comment(&id, &actor)
+    reason: Option<String>,
+) -> Result<crate::task_store::TaskComment, String> {
+    let reason = reason.unwrap_or_default().trim().to_owned();
+    let mut s = store(&state)?;
+    let comment = s.soft_delete_comment(&id, &actor, &reason)?;
+    let payload = serde_json::json!({
+        "_kind": "comment_delete",
+        "_data": {
+            "id": comment.id,
+            "taskId": comment.task_id,
+            "authorFingerprint": comment.author_fingerprint,
+            "deletedBy": comment.deleted_by,
+            "deleteReason": comment.delete_reason,
+            "deletedAt": comment.deleted_at,
+            "lamport": comment.lamport,
+        }
+    }).to_string();
+    if let Ok(event) = s.append_event(&NewEvent {
+        task_id: comment.task_id.clone(),
+        actor_fingerprint: actor,
+        op: "comment_delete".into(),
+        payload,
+        reason: Some(reason), before: None, after: None, signature: None,
+    }) {
+        crate::task_sync_net::broadcast_event(&event, &s);
+    }
+    drop(s);
+    crate::task_sync_net::flush_outbox();
+    crate::task_sync_net::notify_changed();
+    Ok(comment)
 }
 
 // ---- Subtasks (FR11) ------------------------------------------------------
