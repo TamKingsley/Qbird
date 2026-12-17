@@ -19,7 +19,7 @@ import {
   hydrateRichImages,
 } from "./notes_richtext_editor";
 import { showImage } from "./image_viewer";
-import { showConfirm } from "./notes_dialog";
+import { showConfirm, showPrompt } from "./notes_dialog";
 import pkg from "../package.json";
 import {
   NOTE_FONTS,
@@ -1073,11 +1073,24 @@ function dataUrlToBytes(dataUrl: string): Uint8Array {
   return bytes;
 }
 
+async function localFingerprint(): Promise<string> {
+  return invoke<string>("identity_fingerprint");
+}
+
 async function exportNotesBackup(): Promise<void> {
   try {
+    const password = await showPrompt({
+      message: t("dataArchive.setPasswordNotes"),
+      password: true,
+    });
+    if (password === null) return;
+    if (password.length < 8) {
+      notify(t("dataArchive.passwordShort"));
+      return;
+    }
     const path = await saveFileDialog({
-      defaultPath: backupFileName(),
-      filters: [{ name: t("Qbird 便签备份"), extensions: ["json"] }],
+      defaultPath: backupFileName().replace(/\.json$/, ".qnote"),
+      filters: [{ name: t("Qbird 便签备份"), extensions: ["qnote"] }],
     });
     if (typeof path !== "string") return;
     const backupItems: NotesBackupItem[] = [];
@@ -1106,8 +1119,17 @@ async function exportNotesBackup(): Promise<void> {
       exportedAt: Math.floor(Date.now() / 1000),
       items: backupItems,
     };
-    await invoke("v1_notes_write_json", { path, content: JSON.stringify(backup) });
-    notify(t("已导出 {n} 条便签与提醒", { n: backupItems.length }));
+    const fingerprint = await localFingerprint();
+    await invoke("v1_data_archive_export", {
+      password,
+      path,
+      kind: "notes",
+      exporter: fingerprint,
+      payload: JSON.stringify(backup),
+    });
+    notify(
+      `${t("已导出 {n} 条便签与提醒", { n: backupItems.length })}；${t("dataArchive.boundHint")}`,
+    );
   } catch (error) {
     notify(trError(error, t("导出失败")));
   }
@@ -1117,11 +1139,27 @@ async function importNotesBackup(): Promise<void> {
   try {
     const path = await openFileDialog({
       multiple: false,
-      filters: [{ name: t("Qbird 便签备份"), extensions: ["json"] }],
+      filters: [{ name: t("Qbird 便签备份"), extensions: ["qnote"] }],
     });
     if (typeof path !== "string") return;
     if (!(await showConfirm(t("导入会追加便签与提醒，不会覆盖现有数据，继续吗？")))) return;
-    const raw = await invoke<string>("v1_notes_read_json", { path });
+    let raw: string;
+    if (path.toLowerCase().endsWith(".qnote")) {
+      const password = await showPrompt({
+        message: t("dataArchive.enterPassword"),
+        password: true,
+      });
+      if (password === null) return;
+      // The backend verifies the exporter fingerprint before returning any payload.
+      const info = await invoke<{ payload: string }>("v1_data_archive_import", {
+        password,
+        path,
+        kind: "notes",
+      });
+      raw = info.payload;
+    } else {
+      throw new Error(t("dataArchive.legacyRejected"));
+    }
     const backup = JSON.parse(raw) as NotesBackup;
     if (backup.version !== 1 || !Array.isArray(backup.items)) throw new Error("invalid backup");
     for (const saved of backup.items) {
@@ -1219,8 +1257,8 @@ function shell(): void {
       <div class="notes-footer">
         <span id="notes-status" role="status"></span>
         <div class="notes-footer-actions">
-          <button type="button" data-action="notes-export">${t("导出备份")}</button>
-          <button type="button" data-action="notes-import">${t("导入备份")}</button>
+          <button type="button" data-action="notes-export" title="${t("dataArchive.boundHint")}">${t("导出备份")}</button>
+          <button type="button" data-action="notes-import" title="${t("dataArchive.legacyRejected")}">${t("导入备份")}</button>
           <span class="notes-version" title="${t("当前版本")}">${pkg.version}</span>
         </div>
       </div>

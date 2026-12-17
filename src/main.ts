@@ -439,6 +439,7 @@ type BackupInfo = {
   include_chat: boolean;
   message_count: number;
   checksum: string;
+  exporter?: string | null;
 };
 type RestoreReport = {
   mode: string;
@@ -2248,12 +2249,13 @@ async function runExportWizard(): Promise<void> {
 }
 
 function backupSettingsHtml(): string {
+  const backupOwner = backupInfo?.exporter ? ` · ${t("archive.boundTo", { id: shortId(backupInfo.exporter) })}` : "";
   const backupSummary = backupInfo
     ? t("pr.verifiedBackup", {
         n: backupInfo.message_count,
         time: new Date(backupInfo.created_at * 1000).toLocaleString(),
         chat: backupInfo.include_chat ? t("pr.withChat") : t("pr.noChat"),
-      })
+      }) + backupOwner
     : t("pr.noBackupYet");
   const targetRows = exportTargets
     .map((item) => {
@@ -2264,9 +2266,16 @@ function backupSettingsHtml(): string {
       return `<label class="export-target"><input type="checkbox" data-export-target="${escapeText(key)}" ${checked}> <span>${escapeText(item.name)}</span><small>${kindLabel}</small></label>`;
     })
     .join("");
-  return `<p>${t("备份使用密码加密并校验完整性；恢复前会校验备份文件。合并恢复会跳过相同同 ID 且内容一致的消息；覆盖恢复会先在本机保存一份恢复前快照。")}</p>
+  return `<div class="backup-center-intro">
+      <p>${t("backupCenter.intro")}</p>
+      <p class="hint">${t("backupCenter.introHint")}</p>
+    </div>
+    <div class="backup-section-title">${t("backupCenter.sectionMigration")}</div>
+    ${userArchiveSettingsHtml()}
+    <div class="backup-section-title">${t("backupCenter.sectionChat")}</div>
     <div class="probe-box"><h3>${t("pr.backup")}</h3>
       <p>${t("pr.backupIntro")}${backupSummary}</p>
+      <p class="hint">${t("archive.qbirdIdentityHint")}</p>
       <label for="backup-password">${t("pr.backupPassword")}</label>
       <input id="backup-password" type="password" maxlength="256" autocomplete="new-password" value="${backupPassword.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}">
       <p><label><input id="backup-include-chat" type="checkbox" checked> ${t("pr.includeChat")}</label></p>
@@ -2279,6 +2288,7 @@ function backupSettingsHtml(): string {
     </div>
     <div class="probe-box"><h3>${t("导出会话")}</h3>
       <p>${t("按联系人（单聊/群聊/自聊）选择会话，导出全部聊天记录；每个会话分别生成加密的 .qchat 文件。")}</p>
+      <p class="hint">${t("archive.chatIdentityHint")}</p>
       <label for="chat-archive-password">${t("pr.archivePassword")}</label>
       <input id="chat-archive-password" type="password" maxlength="256" autocomplete="new-password">
       <div class="probe-row">
@@ -2303,13 +2313,17 @@ function backupSettingsHtml(): string {
     </div>
     <div class="probe-box"><h3>${t("导入聊天记录")}</h3>
       <p>${t("pr.archiveIntro")}</p>
+      <p class="hint">${t("archive.chatImportHint")}</p>
       <label for="chat-archive-import-password">${t("请输入导出时使用的密码")}</label>
       <input id="chat-archive-import-password" type="password" maxlength="256" autocomplete="off">
       <div class="probe-row"><button class="outline" data-action="import-chat-archive" ${chatArchiveBusy ? "disabled" : ""}>${t("pr.importArchive")}</button></div>
       <p id="chat-archive-import-notice" role="status">${chatArchiveNotice}</p>
       <small>${t('pr.archiveHint')}</small>
     </div>
-    ${userArchiveSettingsHtml()}`;
+    <div class="backup-section-title">${t("backupCenter.sectionOthers")}</div>
+    <div class="probe-box"><h3>${t("backupCenter.othersTitle")}</h3>
+      <p>${t("backupCenter.othersHint")}</p>
+    </div>`;
 }
 
 function privacySettingsHtml(): string {
@@ -2319,12 +2333,13 @@ function privacySettingsHtml(): string {
   const remembered = fileAccept.remembered.length
     ? t("pr.remembered", { n: fileAccept.remembered.length })
     : t("pr.noneRemembered");
+  const backupOwner = backupInfo?.exporter ? ` · ${t("archive.boundTo", { id: shortId(backupInfo.exporter) })}` : "";
   const backupSummary = backupInfo
     ? t("pr.verifiedBackup", {
         n: backupInfo.message_count,
         time: new Date(backupInfo.created_at * 1000).toLocaleString(),
         chat: backupInfo.include_chat ? t("pr.withChat") : t("pr.noChat"),
-      })
+      }) + backupOwner
     : t("pr.noBackupYet");
   return `<div class="probe-box"><h3>${t("pr.requests")}</h3>
       <p>${t("pr.currentPolicy")}：<strong>${contactRequestMode === "auto" ? t("pr.autoAccept") : t("pr.needConfirm")}</strong>；${t("pr.lanVisibility")}：<strong>${lanVisible ? t("pr.visible") : t("pr.hidden")}</strong>。</p>
@@ -3032,7 +3047,10 @@ async function exportBackup(): Promise<void> {
     });
     backupInfo = info;
     backupPath = target;
-    backupNotice = t("status.backupGenerated", { n: info.message_count });
+    backupNotice = t("status.backupGenerated", {
+      n: info.message_count,
+      id: shortId(info.exporter || fingerprint),
+    });
   } catch (error) {
     backupNotice = trError(error, t("status.backupExportErr"));
   } finally {
@@ -3064,7 +3082,9 @@ async function inspectBackup(): Promise<void> {
       password: backupPassword,
       path: backupPath,
     });
-    backupNotice = t("密码正确，备份完整性校验通过。");
+    backupNotice = t("archive.inspectBound", {
+      id: shortId(backupInfo.exporter || fingerprint),
+    });
   } catch (error) {
     backupInfo = null;
     backupNotice = trError(error, t("校验失败"));
@@ -3115,6 +3135,7 @@ async function restoreBackup(overwrite: boolean): Promise<void> {
 type UserArchiveManifest = {
   format: number; exported_at: number; fingerprint: string; qbird_id: string;
   nickname: string; username: string; message_count: number; conversation_count: number;
+  contact_count: number; group_count: number;
   attachment_count: number; sticker_count: number; include_chat: boolean;
 };
 
@@ -3133,6 +3154,7 @@ function userArchiveDialogHtml(): string {
       <div><dt>${t('ua.fingerprint')}</dt><dd>${escapeText(preview.fingerprint.slice(0, 8).toUpperCase())}</dd></div>
       <div><dt>${t('ua.nickname')}</dt><dd>${escapeText(preview.nickname)}${preview.username ? ` · @${escapeText(preview.username)}` : ''}</dd></div>
       <div><dt>${t('ua.conversations')}</dt><dd>${preview.conversation_count}${preview.include_chat ? ` · ${t('ua.messages', { n: preview.message_count })}` : ''}</dd></div>
+      <div><dt>${t('ua.contacts', { n: preview.contact_count ?? 0 })}</dt><dd>${preview.contact_count ?? 0} · ${t('ua.groups', { n: preview.group_count ?? 0 })}</dd></div>
       <div><dt>${t('ua.exportedAt')}</dt><dd>${new Date(preview.exported_at * 1000).toLocaleString()}</dd></div>
     </dl>` : '';
   return `<div class="close-dialog-backdrop">
@@ -3144,8 +3166,10 @@ function userArchiveDialogHtml(): string {
       <div class="probe-row"><button class="outline" data-action="ua-pick" ${uaBusy ? 'disabled' : ''}>${uaPath ? t('ua.changeFile') : t('ua.pickFile')}</button></div>
       <p class="ua-path">${uaPath ? escapeText(uaPath) : t('ua.noFile')}</p>
       <label for="ua-password">${t('ua.password')}</label>
-      <input id="ua-password" type="password" maxlength="256" autocomplete="off" spellcheck="false" value="${escapeText(uaPassword)}">
-      <div class="probe-row"><button class="outline" data-action="ua-verify" ${uaBusy || !uaPath ? 'disabled' : ''}>${t('ua.verify')}</button></div>
+      <div class="ua-verify-row">
+        <input id="ua-password" type="password" maxlength="256" autocomplete="off" spellcheck="false" placeholder="${t('ua.password')}" value="${escapeText(uaPassword)}">
+        <button class="outline" data-action="ua-verify" ${uaBusy || !uaPath ? 'disabled' : ''}>${t('ua.verify')}</button>
+      </div>
       ${rows}
       <p class="ua-notice" role="status">${escapeText(uaNotice)}</p>
       <small>${t('ua.warning')}</small>
@@ -5426,7 +5450,18 @@ function setAppMarkup(markup: string): void {
   app.replaceChildren(template.content);
 }
 
+/// Tracks the last rendered view so an in-place re-render (e.g. a validation
+/// notice while exporting conversations) keeps its scroll offset. Switching
+/// tabs or pages produces a different key and intentionally starts at the top.
+let lastRenderViewKey = "";
+
 function render(): void {
+  const viewKey = page === "settings" ? `settings:${settingsTab}` : page;
+  const keepScroll = page === "settings" && viewKey === lastRenderViewKey;
+  const savedScroll = keepScroll
+    ? (app.querySelector<HTMLElement>(".workspace-doc")?.scrollTop ?? 0)
+    : 0;
+  lastRenderViewKey = viewKey;
   if (lockState.locked) {
     document.dispatchEvent(new Event("qbird:lock"));
     workspace.suspend();
@@ -5472,6 +5507,10 @@ function render(): void {
           : page === "messages" && groupChat.groupId ? groupChat.view() : page === "messages" && direct.peer ? direct.view() : page === "messages" && selfOpen ? selfChatView() : page === "discover" ? discoveryView() : page === "settings" ? settingsView() : page === "profile" ? profileView() : page === "contacts" ? contactsPageView() : page === "about" ? aboutView() : `<section class="empty"><div class="empty-mark">${icon("spark")}</div><h2>${current.heading()}</h2><p>${current.copy()}</p></section>`}
       </main>
     </div>`);
+  if (savedScroll > 0) {
+    const doc = app.querySelector<HTMLElement>(".workspace-doc");
+    if (doc) doc.scrollTop = savedScroll;
+  }
   if (page === "contacts") watchContactsScroll();
   if (page === "discover") {
     paintLan();
@@ -7040,6 +7079,14 @@ if (isTauri()) {
   }).catch(() => undefined);
   void listen<{ id: string }>("qbird://open-tasks", (event) => {
     void openTaskWindow(event.payload.id).catch((error) => workspace.notify(displayError(error)));
+  }).catch(() => undefined);
+  // Task center's device-change banner asks to restore the identity archive;
+  // route it straight to the backup & migration wizard in the main window.
+  void listen("qbird://open-backup", () => {
+    settingsTab = "backup";
+    page = "settings";
+    menuOpen = false;
+    render();
   }).catch(() => undefined);
   // Inline task panel: Tauri events only reach the window's top-level document,
   // so an <iframe>-hosted task center never sees them. Forward the task events

@@ -12,8 +12,8 @@ import "./task.css";
 import "./notes.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { t } from "./i18n";
-import { showAlert } from "./notes_dialog";
+import { t, trError } from "./i18n";
+import { showAlert, showPrompt } from "./notes_dialog";
 import { showImage } from "./image_viewer";
 import { taskBodyHtml, taskBodySnippet } from "./task_body";
 import { createRichEditor, fileToThumbnailDataUrl } from "./notes_richtext_editor";
@@ -72,6 +72,14 @@ let deletedTasks: Task[] = [];
 let showDeleted = false;
 let selectedId: string | null = null;
 let myFingerprint = "";
+type IdentityStatus = {
+  currentFingerprint: string;
+  recordedFingerprint: string | null;
+  mismatch: boolean;
+};
+/** Set when the data's recorded identity differs from the loaded key (device change). */
+let identityStatus: IdentityStatus | null = null;
+let reinstallBannerDismissed = false;
 let membersCache = new Map<string, Member[]>();
 let pendingChange: { id: string; to: string; op: string } | null = null;
 let commentsCache: Comment[] = [];
@@ -469,9 +477,26 @@ async function loadIdentity(): Promise<void> {
   } catch {
     myFingerprint = "";
   }
+  // Detect a restored-data / lost-identity mismatch (portable folder copy or
+  // reinstall where DPAPI-bound identity.bin no longer decrypts).
+  try {
+    identityStatus = await invoke<IdentityStatus>("v1_task_identity_status");
+  } catch {
+    identityStatus = null;
+  }
   // Preload contacts so every fingerprint can render as a display name.
   await loadContacts();
   await loadConversations();
+}
+
+/** Open the main window's backup & migration wizard from this window. */
+async function openBackupCenter(): Promise<void> {
+  try {
+    const { emit } = await import("@tauri-apps/api/event");
+    await emit("qbird://open-backup");
+  } catch {
+    taskNotify(t("task.reinstall.import"));
+  }
 }
 
 async function refresh(): Promise<void> {
@@ -579,6 +604,26 @@ function renderPreservingScroll(): void {
   render();
 }
 
+/** Banner shown when task data belongs to an identity this device no longer has. */
+function reinstallBannerHtml(): string {
+  const status = identityStatus;
+  if (!status?.mismatch || reinstallBannerDismissed) return "";
+  const short = (fp: string) => (fp.length > 8 ? `${fp.slice(0, 8)}…` : fp);
+  return `<div class="task-reinstall-banner" role="alert">
+    <div class="task-reinstall-msg">⚠ ${esc(
+      t("task.reinstall.banner", {
+        cur: short(status.currentFingerprint),
+        rec: short(status.recordedFingerprint ?? ""),
+      }),
+    )}</div>
+    <div class="task-reinstall-actions">
+      <button class="task-btn primary" data-act="reimport-identity">${esc(t("task.reinstall.import"))}</button>
+      <button class="task-btn" data-act="ask-owner">${esc(t("task.reinstall.askOwner"))}</button>
+      <button class="task-btn ghost" data-act="reinstall-dismiss">${esc(t("task.reinstall.dismiss"))}</button>
+    </div>
+  </div>`;
+}
+
 function render(): void {
   // Preserve the scroll position across every re-render (comments, tasks-changed
   // events, filter toggles). Without this the view jumps back to the top.
@@ -599,6 +644,7 @@ function render(): void {
         </div>
       </header>
       <div class="task-body">
+        ${reinstallBannerHtml()}
         ${detail ? renderDetail(detail) : viewMode === "board" ? renderTaskBoard() : renderBoard()}
       </div>
       <div class="task-modal" id="confirmModal" aria-hidden="true">
@@ -1265,6 +1311,22 @@ function wire(): void {
   app.querySelector<HTMLElement>('[data-act="refresh"]')?.addEventListener("click", () => {
     void refresh();
   });
+  app
+    .querySelector<HTMLElement>('[data-act="reimport-identity"]')
+    ?.addEventListener("click", () => {
+      void openBackupCenter();
+    });
+  app.querySelector<HTMLElement>('[data-act="ask-owner"]')?.addEventListener("click", () => {
+    const fp = identityStatus?.currentFingerprint || myFingerprint;
+    void showAlert(`${t("task.reinstall.askOwnerHint")}\n${fp}`);
+    void navigator.clipboard?.writeText(fp).catch(() => undefined);
+  });
+  app
+    .querySelector<HTMLElement>('[data-act="reinstall-dismiss"]')
+    ?.addEventListener("click", () => {
+      reinstallBannerDismissed = true;
+      render();
+    });
   app.querySelector<HTMLElement>('[data-act="view-sources"]')?.addEventListener("click", () => {
     const task = selectedId ? tasks.find((x) => x.id === selectedId) : null;
     if (!task) return;
@@ -2270,9 +2332,13 @@ async function openMemberManage(taskId: string): Promise<void> {
       const removeBtn = isInitiator
         ? ""
         : `<button class="task-btn tiny danger" data-mremove="${i}">${esc(t("task.member.remove"))}</button>`;
+      const resendBtn =
+        m.fingerprint === myFingerprint
+          ? ""
+          : `<button class="task-btn tiny ghost" data-mresend="${i}" title="${esc(t("task.member.resendHint"))}">${esc(t("task.member.resend"))}</button>`;
       return `<div class="task-manage-row">
         <span class="task-pick-name">${esc(nameOfFingerprint(m.fingerprint))}</span>
-        ${roleSel}${removeBtn}
+        ${roleSel}${resendBtn}${removeBtn}
       </div>`;
     })
     .join("");
@@ -2281,6 +2347,7 @@ async function openMemberManage(taskId: string): Promise<void> {
   overlay.innerHTML = `<div class="task-dialog">
     <h3>${esc(t("task.member.manage"))}</h3>
     <div class="task-manage-list">${rows}</div>
+    <p class="task-pick-hint">${esc(t("task.member.resendHint"))}</p>
     <div class="task-dialog-actions">
       <button class="task-btn" data-mclose>${esc(t("task.action.cancel"))}</button>
       <button class="task-btn primary" data-msave>${esc(t("task.action.confirm"))}</button>
@@ -2299,6 +2366,18 @@ async function openMemberManage(taskId: string): Promise<void> {
       const i = Number(el.dataset.mremove);
       removed.add(i);
       el.closest(".task-manage-row")?.classList.add("marked-remove");
+    });
+  });
+  overlay.querySelectorAll<HTMLElement>("[data-mresend]").forEach((el) => {
+    el.addEventListener("click", async () => {
+      const member = members[Number(el.dataset.mresend)];
+      if (!member) return;
+      try {
+        await invoke("v1_task_resend_to", { taskId, fingerprint: member.fingerprint });
+        taskNotify(t("task.member.resent"));
+      } catch (error) {
+        taskNotify(trError(error, t("task.member.resend")));
+      }
     });
   });
   overlay.querySelector<HTMLElement>("[data-msave]")?.addEventListener("click", async () => {
@@ -2356,13 +2435,35 @@ async function openTask(id: string): Promise<void> {
 
 async function exportTasks(): Promise<void> {
   if (!isTauri()) return;
-  const { save } = await import("@tauri-apps/plugin-dialog");
-  const path = await save({
-    defaultPath: "qbird-tasks.json",
-    filters: [{ name: "JSON", extensions: ["json"] }],
-  });
-  if (!path) return;
-  await invoke("v1_tasks_export_to", { path });
+  try {
+    const password = await showPrompt({
+      message: t("dataArchive.setPasswordTasks"),
+      password: true,
+    });
+    if (password === null) return;
+    if (password.length < 8) {
+      taskNotify(t("dataArchive.passwordShort"));
+      return;
+    }
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const path = await save({
+      defaultPath: "qbird-tasks.qtask",
+      filters: [{ name: t("dataArchive.taskBackup"), extensions: ["qtask"] }],
+    });
+    if (!path) return;
+    const payload = await invoke<string>("v1_tasks_export");
+    const fingerprint = myFingerprint || (await invoke<string>("identity_fingerprint"));
+    await invoke("v1_data_archive_export", {
+      password,
+      path,
+      kind: "tasks",
+      exporter: fingerprint,
+      payload,
+    });
+    taskNotify(t("task.export.done"));
+  } catch (error) {
+    taskNotify(trError(error, t("task.export.failed")));
+  }
 }
 
 async function transferOwnership(): Promise<void> {
@@ -2471,12 +2572,36 @@ async function exportReport(): Promise<void> {
 
 async function importTasks(): Promise<void> {
   if (!isTauri()) return;
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const path = await open({ filters: [{ name: "JSON", extensions: ["json"] }] });
-  if (!path || typeof path !== "string") return;
-  const added = await invoke<number>("v1_tasks_import_from", { path });
-  await refresh();
-  await showAlert(t("task.import.done", { n: added }));
+  try {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const path = await open({
+      filters: [{ name: t("dataArchive.taskBackup"), extensions: ["qtask"] }],
+    });
+    if (!path || typeof path !== "string") return;
+    let payload: string;
+    if (path.toLowerCase().endsWith(".qtask")) {
+      const password = await showPrompt({
+        message: t("dataArchive.enterPassword"),
+        password: true,
+      });
+      if (password === null) return;
+      // The backend verifies the archive's identity fingerprint against the
+      // current identity and refuses a mismatch; the error reaches the user here.
+      const info = await invoke<{ payload: string }>("v1_data_archive_import", {
+        password,
+        path,
+        kind: "tasks",
+      });
+      payload = info.payload;
+    } else {
+      throw new Error(t("dataArchive.legacyRejected"));
+    }
+    const added = await invoke<number>("v1_tasks_import", { json: payload });
+    await refresh();
+    await showAlert(t("task.import.done", { n: added }));
+  } catch (error) {
+    await showAlert(trError(error, t("task.import.failed")));
+  }
 }
 
 /** Activity timestamps in one locale-independent Chinese format. */

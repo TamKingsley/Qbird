@@ -10,24 +10,25 @@ test("more menu hides unfinished identity backup and restore placeholders", () =
   const html = moreMenuHtml(stub);
   assert.equal(html.includes("menu.userBackupTodo"), false);
   assert.equal(html.includes("menu.userRestoreTodo"), false);
-  assert.equal(labels(html).length, 4);
+  assert.equal(labels(html).length, 3);
 });
 
-test("more menu keeps chat backup and chat restore entries visible in order", () => {
+test("more menu keeps a single consolidated backup entry in order", () => {
   assert.deepEqual(labels(moreMenuHtml(stub)), [
     "menu.settings",
-    "menu.chatBackup",
-    "menu.chatRestore",
+    "menu.backupCenter",
     "menu.about",
   ]);
 });
 
-test("chat backup and chat restore entries open the privacy settings tab", () => {
+test("the backup entry opens the backup settings tab and replaces the two old chat entries", () => {
   const html = moreMenuHtml(stub);
-  const backup = html.indexOf('data-settings-tab="privacy" role="menuitem">menu.chatBackup');
-  const restore = html.indexOf('data-settings-tab="privacy" role="menuitem">menu.chatRestore');
-  assert.ok(backup >= 0, "chat backup entry should target the privacy tab");
-  assert.ok(restore > backup, "chat restore should follow chat backup");
+  assert.ok(
+    html.includes('data-settings-tab="backup" role="menuitem">menu.backupCenter'),
+    "backup entry should target the backup tab where all controls live",
+  );
+  assert.equal(html.includes("menu.chatBackup"), false, "old chat backup entry is consolidated");
+  assert.equal(html.includes("menu.chatRestore"), false, "old chat restore entry is consolidated");
 });
 
 test("menu definition carries no unfinished placeholder entries", () => {

@@ -4,13 +4,13 @@ export interface MoreMenuEntry {
   settingsTab?: string;
 }
 
-// Visible More menu entries. Identity-level user backup/restore stay hidden
-// until those flows are implemented, so they must not appear here.
-// Notes live in the sidebar rail, not here.
+// Visible More menu entries. All data/backup/restore flows are consolidated
+// into a single "Backup & Migration" entry that opens the backup settings tab
+// (full backup, per-conversation chat, identity archive). Notes and tasks keep
+// their in-window export buttons because they are standalone windows.
 export const MORE_MENU_ENTRIES: readonly MoreMenuEntry[] = [
   { labelKey: "menu.settings", page: "settings" },
-  { labelKey: "menu.chatBackup", page: "settings", settingsTab: "privacy" },
-  { labelKey: "menu.chatRestore", page: "settings", settingsTab: "privacy" },
+  { labelKey: "menu.backupCenter", page: "settings", settingsTab: "backup" },
   { labelKey: "menu.about", page: "about" },
 ];
 

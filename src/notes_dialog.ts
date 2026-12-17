@@ -3,7 +3,7 @@
 /// window instead of the screen, and they inherit Qbird's theme variables.
 import { t } from "./i18n";
 
-type DialogOptions = { message: string; value?: string; placeholder?: string };
+type DialogOptions = { message: string; value?: string; placeholder?: string; password?: boolean };
 
 function buildDialog(
   options: DialogOptions,
@@ -24,7 +24,8 @@ function buildDialog(
   let input: HTMLInputElement | null = null;
   if (prompt) {
     input = document.createElement("input");
-    input.type = "text";
+    input.type = options.password ? "password" : "text";
+    input.autocomplete = "off";
     input.value = options.value ?? "";
     input.placeholder = options.placeholder ?? "";
     card.append(input);

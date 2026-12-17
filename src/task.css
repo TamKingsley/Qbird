@@ -1044,6 +1044,28 @@
   transform: translateY(0);
 }
 
+/* Identity / device-change nudge: warns that task data belongs to a key this
+   device no longer holds, so task events cannot reach it until restored. */
+.task-reinstall-banner {
+  margin: 0 0 14px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warn, #d97706);
+  border-radius: 8px;
+  background: var(--surface-2, var(--surface));
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.task-reinstall-msg {
+  margin-bottom: 10px;
+}
+.task-reinstall-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* Round 8: member avatars + sub-assignees */
 .task-member-avatars {
   display: flex;

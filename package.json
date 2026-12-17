@@ -1,6 +1,6 @@
 {
   "name": "qbird",
-  "version": "0.2.2",
+  "version": "0.2.2-test35",
   "private": true,
   "type": "module",
   "scripts": {
