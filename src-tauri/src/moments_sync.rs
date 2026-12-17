@@ -126,7 +126,9 @@ pub enum Reaction {
     Unlike,
     Comment {
         body: String,
-        #[serde(default)]
+        // Frontend sends camelCase `replyTo`; accept both so a reply link can
+        // never be silently dropped by a casing mismatch.
+        #[serde(default, alias = "replyTo")]
         reply_to: String,
     },
 }
@@ -592,6 +594,26 @@ mod tests {
                 assert!(data_url.starts_with("data:image/jpeg"));
             }
             other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn comment_reply_accepts_frontend_camel_case() {
+        // This is the exact JSON the frontend sends via v1_moments_react.
+        let json = r#"{"type":"comment","body":"ok","replyTo":"c1"}"#;
+        let action: Reaction = serde_json::from_str(json).unwrap();
+        match action {
+            Reaction::Comment { body, reply_to } => {
+                assert_eq!(body, "ok");
+                assert_eq!(reply_to, "c1");
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+        // snake_case remains accepted for older callers/archives.
+        let legacy = r#"{"type":"comment","body":"ok","reply_to":"c2"}"#;
+        match serde_json::from_str::<Reaction>(legacy).unwrap() {
+            Reaction::Comment { reply_to, .. } => assert_eq!(reply_to, "c2"),
+            other => panic!("unexpected action: {other:?}"),
         }
     }
 

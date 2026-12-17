@@ -445,10 +445,14 @@ function postCard(post: Post): string {
           ? `<div class="moments-comments">${post.comments
               .map((c) => {
                 const target = c.replyTo ? post.comments.find((x) => x.id === c.replyTo) : null;
-                const prefix = target
-                  ? `${escapeText(contactName(c.actor))} ${t("回复")} <b>${escapeText(contactName(target.actor))}</b>`
-                  : `<b>${escapeText(contactName(c.actor))}</b>`;
-                return `<div class="moments-comment"><span>${prefix}：${escapeText(c.body)}</span><button class="moments-reply-btn" data-action="reply" data-post="${escapeText(post.id)}" data-comment="${escapeText(c.id)}" data-name="${escapeText(contactName(c.actor))}">${t("回复")}</button></div>`;
+                return `<div class="moments-comment">
+                  <span class="moments-comment-text">${
+                    target
+                      ? `<b class="moments-comment-name">${escapeText(contactName(c.actor))}</b><em class="moments-comment-replyto">${t("回复")}</em><b class="moments-comment-name">${escapeText(contactName(target.actor))}</b>`
+                      : `<b class="moments-comment-name">${escapeText(contactName(c.actor))}</b>`
+                  }：${escapeText(c.body)}</span>
+                  <button class="moments-reply-btn" data-action="reply" data-post="${escapeText(post.id)}" data-comment="${escapeText(c.id)}" data-name="${escapeText(contactName(c.actor))}">${t("回复")}</button>
+                </div>`;
               })
               .join("")}</div>`
           : ""
@@ -460,11 +464,13 @@ function postCard(post: Post): string {
       <div class="moments-comment-input" id="comment-box-${escapeText(post.id)}" ${openCommentBoxes.has(post.id) ? "" : "hidden"}>
         ${
           replyTarget?.postId === post.id
-            ? `<span class="moments-reply-hint">${t("回复")} ${escapeText(replyTarget.name)} <button class="moments-reply-cancel" data-action="cancel-reply">×</button></span>`
+            ? `<div class="moments-reply-hint">${t("回复")} <b>${escapeText(replyTarget.name)}</b><button class="moments-reply-cancel" data-action="cancel-reply">${t("取消回复")}</button></div>`
             : ""
         }
-        <input type="text" maxlength="500" data-comment-input="${escapeText(post.id)}" placeholder="${t("说点什么…")}">
-        <button class="moments-btn" data-action="send-comment" data-post="${escapeText(post.id)}">${t("发送")}</button>
+        <div class="moments-comment-input-row">
+          <input type="text" maxlength="500" data-comment-input="${escapeText(post.id)}" placeholder="${replyTarget?.postId === post.id ? t("回复") + " " + replyTarget.name + "…" : t("说点什么…")}">
+          <button class="moments-btn" data-action="send-comment" data-post="${escapeText(post.id)}">${t("发送")}</button>
+        </div>
       </div>
       </div>
     </article>`;

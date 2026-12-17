@@ -643,6 +643,7 @@ const dict: Record<string, Entry> = {
   '快捷': { zh: '快捷', tw: '快捷', en: 'Quick actions' },
   '速览': { zh: '速览', tw: '速覽', en: 'Overview' },
   '回复': { zh: '回复', tw: '回覆', en: 'Reply' },
+  '取消回复': { zh: '取消回复', tw: '取消回覆', en: 'Cancel reply' },
   '有 {n} 条新动态，点击查看': { zh: '有 {n} 条新动态，点击查看', tw: '有 {n} 則新動態，點擊查看', en: '{n} new moments, tap to view' },
   '好友圈操作': { zh: '好友圈操作', tw: '好友圈操作', en: 'Circle actions' },
   '返回全部': { zh: '返回全部', tw: '返回全部', en: 'Back to all' },
