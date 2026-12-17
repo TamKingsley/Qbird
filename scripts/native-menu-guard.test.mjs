@@ -51,7 +51,7 @@ test("the app installs the guard at startup", () => {
 });
 
 test("every standalone window installs the guard in its own document", () => {
-  for (const entry of ["boot_tasks.ts", "boot_notes.ts", "boot_records.ts", "boot_sticky.ts"]) {
+  for (const entry of ["boot_tasks.ts", "boot_notes.ts", "boot_records.ts"]) {
     const src = readFileSync(new URL(`../src/${entry}`, import.meta.url), "utf8");
     assert.match(
       src,

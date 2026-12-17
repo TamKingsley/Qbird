@@ -48,8 +48,8 @@ pub fn spawn(app: tauri::AppHandle, store: Arc<Mutex<NoteStore>>) {
                 let payload = json!({
                     "kind": "note",
                     "id": item.id,
-                    "name": if missed { "错过提醒" } else { "便签提醒" },
-                    "preview": if title.is_empty() { "便签提醒".to_owned() } else { title },
+                    "name": if missed { "错过提醒" } else { "笔记提醒" },
+                    "preview": if title.is_empty() { "笔记提醒".to_owned() } else { title },
                     "ts": now,
                 });
                 if let Err(error) = crate::notice::v1_show_notice(app.clone(), payload) {
