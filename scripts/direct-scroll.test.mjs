@@ -36,6 +36,44 @@ test("a lazily loaded image re-sticks only while the user is at the bottom", () 
   assert.match(uiTest, /not at bottom \(open \$\{before\}px, send \$\{after\}px away\)/);
 });
 
+test("a locally deleted bubble disappears on refresh, not only after reopening", () => {
+  const load = direct.slice(
+    direct.indexOf("private async loadNow("),
+    direct.indexOf("\n  /// Jump to a message"),
+  );
+  assert.match(load, /const fetched = \[\.\.\.batch, \.\.\.historical\]/);
+  assert.match(load, /const stale = \(message: DirectMessage\)/);
+  assert.match(load, /!fetchedIds\.has\(message\.id\) && !stale\(message\)/);
+  const del = direct.slice(
+    direct.indexOf("async deleteLocal("),
+    direct.indexOf("\n  /// File bubbles"),
+  );
+  assert.match(del, /await this\.load\(\)/);
+  assert.doesNotMatch(del, /this\.load\(true\)/);
+  const groupLoad = group.slice(
+    group.indexOf("private async loadNow("),
+    group.indexOf("\n  async loadMembers"),
+  );
+  assert.match(groupLoad, /const stale = \(message: GroupMessage\)/);
+});
+
+test("deleting the last bubble evicts it immediately, not via the load-time sweep", () => {
+  // The stale sweep is bounded by the refreshed window's newest row, so a
+  // deleted *last* bubble (a merged-forward card is usually last) falls outside
+  // that window and would otherwise linger until the chat is reopened. Both
+  // delete paths must drop the id from the in-memory cache synchronously.
+  for (const [source, marker] of [
+    [direct, "async deleteLocal("],
+    [direct, "private async deleteLocalMany("],
+    [group, "async deleteLocal("],
+    [group, "private async deleteLocalMany("],
+  ]) {
+    const body = source.slice(source.indexOf(marker), source.indexOf("\n  }", source.indexOf(marker)));
+    assert.match(body, /this\.messages = this\.messages\.filter\(/, `${marker} must evict synchronously`);
+    assert.match(body, /this\.paint\((?:'auto'|"auto")\)/, `${marker} must repaint immediately`);
+  }
+});
+
 test("group thumbnails keep a bottom-following reader pinned as well", () => {
   const load = group.slice(
     group.indexOf("private async loadThumbnail"),

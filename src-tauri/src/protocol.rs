@@ -174,6 +174,12 @@ pub enum Payload {
     /// is either the snapshot requester or a peer receiving an interaction.
     /// Header/metadata only (thumbnails are small data URLs), never chat history.
     MomentsEvent { id: String, to: String, event: String },
+    /// The sender removed the receiver from its contact list. `at` is the
+    /// sender's removal time; the receiver uses it to mark the sender as a
+    /// removed peer and surface a "removed you" banner. Control only: it never
+    /// enters chat history or unread counts. The sender is learned from the
+    /// authenticated TLS certificate, so the frame carries no claimed identity.
+    ContactRemoved { id: String, at: i64 },
 }
 
 /// Decoded avatar budget shared by the wire, storage and UI (96 KiB).
@@ -466,6 +472,8 @@ fn validate(payload: &Payload) -> io::Result<()> {
         Payload::MomentsEvent { id, to, event }
             if valid_id(id) && crate::storage::valid_fingerprint_public(to)
                 && !event.is_empty() && event.len() <= MAX_MOMENTS_BODY => Ok(()),
+        Payload::ContactRemoved { id, at }
+            if valid_id(id) && *at > 0 && *at < i64::MAX => Ok(()),
         _ => Err(invalid("invalid message payload")),
     }
 }
@@ -953,5 +961,17 @@ mod tests {
             event: "x".repeat(MAX_MOMENTS_BODY + 1) }).is_err());
         assert!(write_frame(Vec::new(), &Payload::MomentsEvent {
             id: "e".into(), to: String::new(), event: "{}".into() }).is_err());
+    }
+
+    #[test]
+    fn contact_removed_roundtrip_and_limits() {
+        let frame = Payload::ContactRemoved { id: "rm-1".into(), at: 1_700_000_000 };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &frame).unwrap();
+        assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), frame);
+        // Non-positive or overflowing timestamps and empty ids are rejected.
+        assert!(write_frame(Vec::new(), &Payload::ContactRemoved { id: "e".into(), at: 0 }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::ContactRemoved { id: "e".into(), at: i64::MAX }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::ContactRemoved { id: String::new(), at: 1 }).is_err());
     }
 }

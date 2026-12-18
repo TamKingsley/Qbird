@@ -1113,10 +1113,53 @@ fn sanitize_file_name(name: &str) -> String {
 }
 
 /// Deletes a confirmed contact locally; chat history stays on this device.
+/// Best-effort: also tells the peer over the authenticated channel so its side
+/// marks us as removed and stops sending. A peer that is offline is skipped;
+/// the local deletion always succeeds and is never rolled back on send failure.
 #[tauri::command]
-pub fn v1_remove_contact(state: tauri::State<'_, AppState>, fingerprint: String) -> Result<bool, String> {
+pub async fn v1_remove_contact(state: tauri::State<'_, AppState>, fingerprint: String) -> Result<bool, String> {
+    if !crate::storage::valid_fingerprint_public(&fingerprint) { return Err("联系人标识无效".into()); }
+    let (address, removed) = {
+        let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+        // Read the saved address before tombstoning; verified_contact_addresses
+        // and contact_address lookups do not need the row to stay verified.
+        let address = store.contact_address(&fingerprint).ok().flatten();
+        let removed = store.remove_contact(&fingerprint).map_err(|_| "无法删除联系人".to_owned())?;
+        (address, removed)
+    };
+    if removed {
+        if let Some(address) = address {
+            if let Ok(parsed) = crate::address::parse_manual_address(&address) {
+                notify_removed_async(Arc::clone(&state.identity), fingerprint.clone(), parsed);
+            }
+        }
+    }
+    Ok(removed)
+}
+
+/// Send a ContactRemoved notice off the UI thread. No queue: an offline peer
+/// learns on its next contact with us (its verified guard already blocks us on
+/// our side, and re-adding re-establishes trust explicitly).
+fn notify_removed_async(identity: Arc<Identity>, peer: String, address: std::net::SocketAddr) {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bytes = [0u8; 16];
+    if SystemRandom::new().fill(&mut bytes).is_err() { return; }
+    let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64).unwrap_or(0);
+    if at <= 0 { return; }
+    std::thread::spawn(move || {
+        if let Err(error) = crate::chat_transport::send_contact_removed(&identity, &peer, address, &id, at) {
+            crate::log_warn!("contact removal notice to {} failed: {}", &peer[..peer.len().min(16)], error);
+        }
+    });
+}
+
+/// Returns the timestamp at which this peer removed us, if it did.
+#[tauri::command]
+pub fn v1_peer_removed_at(state: tauri::State<'_, AppState>, peer: String) -> Result<Option<i64>, String> {
     state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
-        .remove_contact(&fingerprint).map_err(|_| "无法删除联系人".to_owned())
+        .peer_removed_at(&peer).map_err(|_| "无法读取联系人状态".to_owned())
 }
 
 /// Recent application log text for the debug panel (at most 256 KiB).
@@ -1448,6 +1491,10 @@ pub struct LanPerson {
     pub username: Option<String>,
     pub known: bool,
     pub verified: bool,
+    /// True when this fingerprint was once a contact but was removed (by either
+    /// side). Discovery still shows the online node, but labels it "removed"
+    /// rather than a stranger or a friend.
+    pub removed: bool,
 }
 
 #[tauri::command]
@@ -1477,6 +1524,10 @@ pub async fn v1_lan_people(state: tauri::State<'_, AppState>) -> Result<Vec<LanP
     let contacts = store.list_contacts().map_err(|_| "无法读取联系人".to_owned())?;
     Ok(probed.into_iter().map(|(candidate, address, fingerprint)| {
         let existing = contacts.iter().find(|contact| contact.fingerprint == fingerprint);
+        // `list_contacts` hides removed tombstones, so ask the full table for
+        // this fingerprint to tell "removed" apart from "never a contact".
+        let trust = store.contact_trust_state(&fingerprint).ok().flatten();
+        let removed = trust.as_deref() == Some("removed");
         LanPerson {
             service_name: candidate.service_name,
             address,
@@ -1485,6 +1536,7 @@ pub async fn v1_lan_people(state: tauri::State<'_, AppState>) -> Result<Vec<LanP
             username: existing.and_then(|contact| contact.username.clone()).or(candidate.username),
             known: existing.is_some_and(|contact| contact.trust_state == "verified"),
             verified: existing.is_some_and(|contact| contact.trust_state == "verified"),
+            removed,
             fingerprint,
         }
     }).collect())
@@ -4441,6 +4493,33 @@ mod tests {
         assert_eq!(bob.store.lock().unwrap().list_direct(&alice_id, 10, None).unwrap()[0].body, "app listener");
         bob.stop_listener().unwrap();
         assert!(TcpStream::connect_timeout(&address, std::time::Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn contact_removed_frame_tombstones_sender_and_blocks_outbound() {
+        let alice = AppState::initialize(&test_dir("removed-signal-alice")).unwrap();
+        let bob = AppState::initialize(&test_dir("removed-signal-bob")).unwrap();
+        let alice_id = alice.identity.fingerprint();
+        let bob_id = bob.identity.fingerprint();
+        for (state, peer) in [(&alice, &bob_id), (&bob, &alice_id)] {
+            let store = state.store.lock().unwrap();
+            store.add_candidate(peer, "contact").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        bob.start_listener(0, true).unwrap();
+        let port = bob.probe_service.lock().unwrap().as_ref().unwrap().port();
+        let address: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        alice.store.lock().unwrap().set_contact_address(&bob_id, &address.to_string()).unwrap();
+        assert!(alice.store.lock().unwrap().remove_contact(&bob_id).unwrap());
+        crate::chat_transport::send_contact_removed(
+            &alice.identity, &bob_id, address, "rm-e2e", 1_700_000_000,
+        ).unwrap();
+        let bob_store = bob.store.lock().unwrap();
+        assert_eq!(bob_store.peer_removed_at(&alice_id).unwrap(), Some(1_700_000_000));
+        assert!(!bob_store.is_verified(&alice_id).unwrap());
+        assert!(bob_store.queue_direct(&bob_id, &alice_id, "must be blocked", 2).is_err());
+        drop(bob_store);
+        bob.stop_listener().unwrap();
     }
 
     #[test]

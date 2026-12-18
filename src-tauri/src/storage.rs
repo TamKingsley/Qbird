@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 37;
+const SCHEMA_VERSION: i64 = 38;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -1418,6 +1418,22 @@ impl Store {
             connection.execute_batch("PRAGMA foreign_keys = ON;")?;
             result?;
         }
+        if version < 38 {
+            // A ContactRemoved frame tells us a verified peer deleted us. Their
+            // contact row becomes a 'removed' tombstone (rejecting all traffic via
+            // the verified guards), while this table keeps the *direction* — who
+            // removed us and when — so the chat page can show "removed you".
+            // Kept separate from contacts so no CHECK rebuild is needed and the
+            // tombstone row itself stays available for re-adding later.
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS peer_removed (
+                    peer TEXT PRIMARY KEY NOT NULL CHECK(length(peer) = 64),
+                    at INTEGER NOT NULL
+                 );
+                 PRAGMA user_version = 38;")?;
+            transaction.commit()?;
+        }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
     }
 
@@ -1434,7 +1450,10 @@ impl Store {
         let username = username.map(str::trim).filter(|value| valid_username(value));
         // A previously removed contact is a tombstone, not an active trust decision:
         // re-adding must revive it as pending so the user can confirm it again.
-        Ok(self.connection.execute(
+        // Re-adding also withdraws any "peer removed us" marker: starting a new
+        // add means the user chose to reconnect, so the stale banner must go.
+        let tx = self.connection.unchecked_transaction()?;
+        let inserted = tx.execute(
             "INSERT INTO contacts (fingerprint, display_name, trust_state, username)
              VALUES (?1, ?2, 'pending', ?3)
              ON CONFLICT(fingerprint) DO UPDATE SET
@@ -1443,7 +1462,10 @@ impl Store {
                 username = excluded.username
              WHERE contacts.trust_state = 'removed'",
             params![fingerprint, display_name, username],
-        )? == 1)
+        )? == 1;
+        if inserted { tx.execute("DELETE FROM peer_removed WHERE peer = ?1", [fingerprint])?; }
+        tx.commit()?;
+        Ok(inserted)
     }
 
     /// Only acknowledge Inserted or Duplicate after an authenticated peer and full payload match.
@@ -1553,9 +1575,12 @@ impl Store {
 
     pub fn open_direct(&self, peer: &str) -> Result<bool> {
         if !valid_fingerprint(peer) { return Err(rusqlite::Error::InvalidQuery); }
+        // A removed peer may still have local history that the user can open and
+        // search. Allow it to materialise the conversation for viewing; message
+        // sending stays blocked by the verified guards in queue_direct.
         Ok(self.connection.execute(
             "INSERT INTO direct_conversations(peer, hidden)
-             SELECT fingerprint, 0 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified'
+             SELECT fingerprint, 0 FROM contacts WHERE fingerprint = ?1 AND trust_state IN ('verified', 'removed')
              ON CONFLICT(peer) DO UPDATE SET hidden = 0, unread = 0", [peer],
         )? == 1)
     }
@@ -1634,10 +1659,14 @@ impl Store {
 
     /// Call only after the user verifies the full fingerprint out of band.
     pub fn confirm_candidate(&self, fingerprint: &str) -> Result<bool> {
-        Ok(self.connection.execute(
+        let tx = self.connection.unchecked_transaction()?;
+        let confirmed = tx.execute(
             "UPDATE contacts SET trust_state = 'verified' WHERE fingerprint = ?1 AND trust_state = 'pending'",
             params![fingerprint],
-        )? == 1)
+        )? == 1;
+        if confirmed { tx.execute("DELETE FROM peer_removed WHERE peer = ?1", [fingerprint])?; }
+        tx.commit()?;
+        Ok(confirmed)
     }
 
     /// Removes a confirmed contact from the address book while keeping its local
@@ -1652,6 +1681,48 @@ impl Store {
             "UPDATE contacts SET trust_state = 'removed' WHERE fingerprint = ?1 AND trust_state != 'removed'",
             [fingerprint],
         )? == 1)
+    }
+
+    /// Apply an authenticated ContactRemoved frame: the sender deleted us.
+    /// Tombstone the sender's contact row (so every `verified` guard rejects it)
+    /// and record the direction with the sender's timestamp. Idempotent: repeat
+    /// frames update the timestamp but never duplicate the row. Local chat
+    /// history is untouched, matching the delete promise on both sides.
+    pub fn receive_contact_removed(&self, peer: &str, at: i64) -> Result<bool> {
+        if !valid_fingerprint(peer) || at <= 0 { return Err(rusqlite::Error::InvalidQuery); }
+        let tx = self.connection.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE contacts SET trust_state = 'removed' WHERE fingerprint = ?1 AND trust_state = 'verified'",
+            [peer],
+        )?;
+        tx.execute(
+            "INSERT INTO peer_removed(peer, at) VALUES (?1, ?2)
+             ON CONFLICT(peer) DO UPDATE SET at = MAX(at, excluded.at)",
+            params![peer, at],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// When the peer removed us, returns its recorded timestamp.
+    pub fn peer_removed_at(&self, peer: &str) -> Result<Option<i64>> {
+        if !valid_fingerprint(peer) { return Err(rusqlite::Error::InvalidQuery); }
+        self.connection.query_row("SELECT at FROM peer_removed WHERE peer = ?1", [peer], |row| row.get(0)).optional()
+    }
+
+    /// Trust state for any known fingerprint, including removed tombstones.
+    /// Discovery uses this to label a seen IP as "friend / removed / stranger"
+    /// without treating an online peer as a contact.
+    pub fn contact_trust_state(&self, peer: &str) -> Result<Option<String>> {
+        if !valid_fingerprint(peer) { return Err(rusqlite::Error::InvalidQuery); }
+        self.connection.query_row("SELECT trust_state FROM contacts WHERE fingerprint = ?1", [peer], |row| row.get(0)).optional()
+    }
+
+    /// Forget the "peer removed us" marker, e.g. when we re-add that fingerprint.
+    pub fn clear_peer_removed(&self, peer: &str) -> Result<()> {
+        if !valid_fingerprint(peer) { return Err(rusqlite::Error::InvalidQuery); }
+        self.connection.execute("DELETE FROM peer_removed WHERE peer = ?1", [peer])?;
+        Ok(())
     }
 
     pub fn decline_candidate(&self, fingerprint: &str) -> Result<bool> {
@@ -3798,7 +3869,10 @@ impl Store {
                     params![request.peer, address])?;
             }
             tx.execute("INSERT INTO direct_conversations(peer, hidden) VALUES (?1, 0) ON CONFLICT(peer) DO UPDATE SET hidden = 0",
-                [request.peer])?;
+                [&request.peer])?;
+            // Accepting a request re-establishes friendship, so withdraw any
+            // stale "peer removed us" marker left from an earlier removal.
+            tx.execute("DELETE FROM peer_removed WHERE peer = ?1", [&request.peer])?;
         }
         tx.commit()?;
         self.contact_request(id)
@@ -6908,6 +6982,45 @@ mod tests {
         store.add_candidate(&peer, "Bob").unwrap();
         store.confirm_candidate(&peer).unwrap();
         assert!(store.is_verified(&peer).unwrap());
+    }
+
+    #[test]
+    fn contact_removed_frame_marks_direction_and_blocks_both_directions() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "b".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        store.open_direct(&peer).unwrap();
+        let history = store.queue_direct(&me, &peer, "history stays", 1).unwrap();
+
+        // The peer removed us: its notice tombstones the row and records when.
+        assert!(store.receive_contact_removed(&peer, 500).unwrap());
+        assert_eq!(store.peer_removed_at(&peer).unwrap(), Some(500));
+        assert!(!store.is_verified(&peer).unwrap());
+        assert!(!store.list_contacts().unwrap().iter().any(|c| c.fingerprint == peer));
+        // Repeat / older frames are idempotent and never downgrade the time.
+        assert!(store.receive_contact_removed(&peer, 400).unwrap());
+        assert_eq!(store.peer_removed_at(&peer).unwrap(), Some(500));
+        // History remains viewable and searchable; sending stays blocked.
+        assert!(store.open_direct(&peer).unwrap());
+        assert!(store.list_direct(&peer, 20, None).unwrap().iter().any(|m| m.id == history.id));
+        assert!(store.queue_direct(&me, &peer, "reply", 2).is_err());
+
+        // Re-adding revives the contact and withdraws the removed marker.
+        assert!(store.add_candidate(&peer, "Bob").unwrap());
+        assert_eq!(store.peer_removed_at(&peer).unwrap(), None);
+        store.confirm_candidate(&peer).unwrap();
+        assert!(store.is_verified(&peer).unwrap());
+        assert!(store.queue_direct(&me, &peer, "reply", 2).is_ok());
+    }
+
+    #[test]
+    fn peer_removed_rejects_invalid_input() {
+        let store = memory_store();
+        assert!(store.receive_contact_removed("short", 1).is_err());
+        assert!(store.receive_contact_removed(&"b".repeat(64), 0).is_err());
+        assert!(store.peer_removed_at("short").is_err());
     }
 
     #[test]

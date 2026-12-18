@@ -157,7 +157,10 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
             Err(error) => return Err(error.into()),
         };
         gate.inbound(&incoming)?;
-        if !matches!(incoming, Payload::ProfileAvatarRequest { .. })
+        // A peer's removal notice must be accepted even though the sender is
+        // (about to be) a removed contact on our side; it is the frame that
+        // *makes* it removed. Identity still comes from the TLS certificate.
+        if !matches!(incoming, Payload::ProfileAvatarRequest { .. } | Payload::ContactRemoved { .. })
             && !store.lock().map_err(|_| invalid("store unavailable"))?.is_verified(&peer)? {
             return Err(invalid("unverified chat peer").into());
         }
@@ -434,6 +437,19 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                     );
                 }
                 acknowledge(&mut stream, &mut gate, &id)?;
+            }
+            Payload::ContactRemoved { id, at } => {
+                // The authenticated sender removed us. Tombstone it and record
+                // the direction so the chat page can show "removed you". Local
+                // history is untouched and no notice/unread row is created.
+                store.lock().map_err(|_| invalid("store unavailable"))?
+                    .receive_contact_removed(&peer, at)?;
+                acknowledge(&mut stream, &mut gate, &id)?;
+                // The DB is sealed, but an already-open page still holds the
+                // old state in memory. Push the change so its banner appears
+                // and its composer closes without a manual reopen.
+                crate::notice::contact_removed(&peer, at);
+                crate::log_info!("contact removal accepted from {}", &peer[..peer.len().min(16)]);
             }
             _ => return Err(invalid("unexpected payload").into()),
         }
@@ -1267,6 +1283,32 @@ pub fn send_moments_event(
     gate.inbound(&ack)?;
     if ack != (Payload::Ack { id: event_id.to_owned() }) {
         return Err(invalid("moments event not acknowledged").into());
+    }
+    Ok(())
+}
+
+/// Tell a peer that we removed it from our contact list. Mirrors
+/// `send_task_event`: best-effort control frame over the authenticated channel,
+/// with an Ack so a dropped notice can be retried. The receiver is learned from
+/// our client certificate, so the frame carries no self-claimed identity.
+pub fn send_contact_removed(
+    identity: &Identity,
+    peer: &str,
+    address: SocketAddr,
+    id: &str,
+    at: i64,
+) -> ChatResult<()> {
+    if address.port() == 0 || !crate::address::is_unicast(address.ip()) {
+        return Err(invalid("invalid address").into());
+    }
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
+    let payload = Payload::ContactRemoved { id: id.to_owned(), at };
+    gate.outbound(&payload)?;
+    protocol::write_frame(&mut stream, &payload)?;
+    let ack = protocol::read_frame(&mut stream)?;
+    gate.inbound(&ack)?;
+    if ack != (Payload::Ack { id: id.to_owned() }) {
+        return Err(invalid("contact removal not acknowledged").into());
     }
     Ok(())
 }

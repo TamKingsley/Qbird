@@ -1155,6 +1155,16 @@ const dict: Record<string, Entry> = {
   '跳转到对话': { zh: '跳转到对话', tw: '跳轉到對話', en: 'Jump to chat' },
   '直接输入文字，粘贴或拖入图片…': { zh: '直接输入文字，粘贴或拖入图片…', tw: '直接輸入文字，貼上或拖入圖片…', en: 'Type text, paste or drop images…' },
   '便签不存在': { zh: '笔记不存在', tw: '筆記不存在', en: 'Note not found' },
+
+  // Contact removal signal / "peer removed you" chat state
+  '非好友': { zh: '非好友', tw: '非好友', en: 'Not a contact' },
+  '重新添加': { zh: '重新添加', tw: '重新新增', en: 'Add back' },
+  '对方已删除你': { zh: '对方已删除你', tw: '對方已刪除你', en: 'This contact removed you' },
+  '对方已删除你 · 消息无法送达': { zh: '对方已删除你 · 消息无法送达', tw: '對方已刪除你 · 訊息無法送達', en: 'Removed by this contact · messages will not be delivered' },
+  '对方已删除你，无法发送消息': { zh: '对方已删除你，无法发送消息', tw: '對方已刪除你，無法傳送訊息', en: 'This contact removed you; you cannot send messages' },
+  '你发送的消息对方不会收到。重新添加对方后可继续聊天，本机聊天记录会保留。': { zh: '你发送的消息对方不会收到。重新添加对方后可继续聊天，本机聊天记录会保留。', tw: '你傳送的訊息對方不會收到。重新新增對方後可繼續聊天，本機聊天記錄會保留。', en: 'Messages you send will not reach them. Add them back to continue chatting; local history is kept.' },
+  '无法重新添加：请先到「发现」页找到对方并添加。': { zh: '无法重新添加：请先到「发现」页找到对方并添加。', tw: '無法重新新增：請先到「探索」頁找到對方並新增。', en: 'Cannot add back: find them on the Discovery page first.' },
+  '已重新添加「{name}」，聊天记录已续存。': { zh: '已重新添加「{name}」，聊天记录已续存。', tw: '已重新新增「{name}」，聊天記錄已續存。', en: 'Added {name} back; chat history is preserved.' },
 };
 
 

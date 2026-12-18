@@ -442,6 +442,11 @@ export class GroupChat {
       }
     }
     await invoke('v1_delete_messages', { kind: 'group', id: this.groupId, ids: [...expanded] });
+    // Evict synchronously so the selected bubbles vanish on this tick; the
+    // load-time stale sweep misses rows beyond the refreshed window's newest.
+    const removed = new Set(expanded);
+    this.messages = this.messages.filter((message) => !removed.has(message.id));
+    this.paint('auto');
     await this.load();
   }
 
@@ -633,8 +638,22 @@ export class GroupChat {
         const tail = (historical.length ? historical : batch).at(-1);
         this.refreshBefore = first && tail && compare(first, tail) < 0 ? cursorOf(tail) : null;
       }
-      const merged = new Map(this.messages.map((message) => [message.id, message]));
-      for (const message of [...batch, ...historical]) merged.set(message.id, message);
+      const fetched = [...batch, ...historical];
+      // Same stale-bubble rule as direct chat: a delete changes the DB, but a
+      // pure merge would keep the cached bubble until the conversation reopens.
+      const fetchedIds = new Set(fetched.map((message) => message.id));
+      const sortedFetched = [...fetched].sort(compare);
+      const oldest = sortedFetched[0];
+      const newest = sortedFetched.at(-1);
+      const stale = (message: GroupMessage): boolean =>
+        !!oldest && !!newest &&
+        compare(message, oldest) >= 0 && compare(message, newest) <= 0 &&
+        !fetchedIds.has(message.id);
+      const kept = fetched.length === 0 && !older
+        ? []
+        : this.messages.filter((message) => !fetchedIds.has(message.id) && !stale(message));
+      const merged = new Map(kept.map((message) => [message.id, message]));
+      for (const message of fetched) merged.set(message.id, message);
       const next = [...merged.values()].sort(compare);
       const changed =
         next.length !== this.messages.length ||
@@ -2393,6 +2412,10 @@ export class GroupChat {
   async deleteLocal(messageId: string): Promise<void> {
     try {
       await invoke("v1_delete_messages", { kind: "group", id: this.groupId, ids: [messageId] });
+      // Evict the row synchronously: the load-time stale sweep only covers the
+      // refreshed window, and a deleted last bubble sits beyond its newest.
+      this.messages = this.messages.filter((message) => message.id !== messageId);
+      this.paint('auto');
       await this.load(false, true);
     } catch (error) {
       workspace.notify(trError(error, t("删除失败")));

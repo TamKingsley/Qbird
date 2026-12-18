@@ -807,6 +807,53 @@ button:focus-visible {
   font-size: 12px;
 }
 
+/* The peer removed us: history stays readable but sending is sealed. */
+.removed-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 12px 26px;
+  background: var(--danger-wash);
+  border-bottom: 1px solid var(--danger);
+  color: var(--danger);
+}
+.removed-banner[hidden] {
+  display: none;
+}
+.removed-banner-icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--danger);
+  color: var(--on-danger);
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.removed-banner-body {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.removed-banner-body strong {
+  display: block;
+  font-size: 13px;
+}
+.removed-banner .outline {
+  flex: none;
+  margin: 0;
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.self-chat.is-removed-by-peer .chat-compose {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
 .chat-history {
   min-height: 0;
   overflow: auto;
@@ -3518,6 +3565,12 @@ body.ws-dragging {
 }
 .p-meta .sep {
   color: var(--text-3);
+}
+.p-relation.p-relation-friend {
+  color: var(--ok);
+}
+.p-relation.p-relation-removed {
+  color: var(--danger);
 }
 .av {
   display: grid;
