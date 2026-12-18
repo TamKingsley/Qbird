@@ -65,6 +65,7 @@ type LanPerson = {
   username: string | null;
   known: boolean;
   verified: boolean;
+  removed?: boolean;
 };
 let lanPeople: LanPerson[] = [];
 let lanQuery = "";
@@ -3496,16 +3497,26 @@ function lanPersonRow(person: LanPerson, allowOpen = true): string {
   const handle = person.username
     ? `<span class="p-user">@${escapeText(person.username)}</span>`
     : `<span class="p-user">${person.qbird_id}</span>`;
-  const meta = `<span>${escapeText(person.address)}</span><span class="sep">·</span><span>${person.known ? t("已添加") : t("身份未核对")}</span>`;
-  return `<li data-fingerprint="${person.fingerprint}" class="${person.known ? "is-added" : ""}">
+  // IP discovery and friendship are independent: a seen node is labelled by its
+  // fingerprint. A removed fingerprint stays visible as a node but is marked as
+  // removed and offers re-add, never shown as a stranger or an active friend.
+  const relation = person.verified
+    ? t("好友")
+    : person.removed
+      ? t("已删除")
+      : t("非好友");
+  const relationClass = person.removed ? " p-relation-removed" : person.verified ? " p-relation-friend" : "";
+  const meta = `<span>${escapeText(person.address)}</span><span class="sep">·</span><span class="p-relation${relationClass}">${relation}</span>`;
+  const addButton = `<button class="btn-add" data-action="lan-add" data-address="${person.address}" data-fingerprint="${person.fingerprint}" data-name="${escapeText(name)}" data-username="${person.username ? escapeText(person.username) : ""}" ${lanAddBusy === person.fingerprint ? "disabled" : ""}>${lanAddBusy === person.fingerprint ? t("添加中…") : person.removed ? t("重新添加") : t("添加")}</button>`;
+  return `<li data-fingerprint="${person.fingerprint}" class="${person.verified ? "is-added" : person.removed ? "is-removed" : ""}">
     <span class="av av-40">${initial}</span>
     <div class="p-body"><div class="p-name"><strong>${escapeText(name)}</strong>${handle}</div><div class="p-meta">${meta}</div></div>
     ${
-      person.known
+      person.verified
         ? allowOpen
           ? `<button class="btn-add is-added" data-action="open-direct" data-peer="${person.fingerprint}" data-name="${escapeText(person.nickname || name)}">${t("发消息")}</button>`
           : `<span class="btn-add is-added" role="status">${t("已添加")}</span>`
-        : `<button class="btn-add" data-action="lan-add" data-address="${person.address}" data-fingerprint="${person.fingerprint}" data-name="${escapeText(name)}" data-username="${person.username ? escapeText(person.username) : ""}" ${lanAddBusy === person.fingerprint ? "disabled" : ""}>${lanAddBusy === person.fingerprint ? t("添加中…") : t("添加")}</button>`
+        : addButton
     }
   </li>`;
 }
@@ -3706,6 +3717,43 @@ async function addLanPerson(button: HTMLButtonElement): Promise<void> {
   } finally {
     lanAddBusy = "";
     paintLan();
+    void refreshContacts();
+  }
+}
+
+/// Re-add a peer that removed us, launched from the chat-page banner. Uses the
+/// same verified handshake as discovery; on success the removed marker clears
+/// (backend revive path) and the existing local history continues from there.
+async function readdFromChat(button: HTMLButtonElement): Promise<void> {
+  if (!isTauri()) return;
+  const { address, fingerprint, name } = button.dataset;
+  if (!fingerprint) return;
+  if (!address) {
+    workspace.notify(t("无法重新添加：请先到「发现」页找到对方并添加。"));
+    return;
+  }
+  button.setAttribute("disabled", "");
+  try {
+    const result = await addContactWithVerification({
+      address,
+      fingerprint,
+      displayName: name || `Qbird ${fingerprint.slice(0, 8)}`,
+      username: null,
+      senderNickname: null,
+      senderUsername: null,
+    });
+    if (result === "accepted") {
+      workspace.notify(t("已重新添加「{name}」，聊天记录已续存。", { name: name || t("对方") }));
+      // Re-open the conversation so the banner and composer reflect the new trust.
+      void direct.open(fingerprint, name || t("对方"));
+    } else if (result === "pending") {
+      workspace.notify(t("好友申请已发送，等待对方确认。"));
+      void direct.open(fingerprint, name || t("对方"));
+    }
+  } catch (error) {
+    workspace.notify(displayError(error));
+  } finally {
+    button.removeAttribute("disabled");
     void refreshContacts();
   }
 }
@@ -6614,6 +6662,10 @@ app.addEventListener("click", (event) => {
     void addLanPerson(action as HTMLButtonElement);
     return;
   }
+  if (action?.dataset.action === "direct-readd") {
+    void readdFromChat(action as HTMLButtonElement);
+    return;
+  }
   if (action?.dataset.action === "lan-manual-add") {
     void addManualLan();
     return;
@@ -7139,6 +7191,14 @@ if (isTauri()) {
       void refreshForwardCards().finally(() => void handleIncomingNotice(event.payload));
     },
   ).catch(() => undefined);
+  // A peer deleted us while our chat page was already open: seal that composer
+  // at once instead of waiting for the user to reopen the conversation.
+  void listen<{ peer: string; at: number }>("qbird://contact-removed", (event) => {
+    const { peer, at } = event.payload;
+    if (direct.peer === peer) direct.applyRemovedByPeer(at);
+    void refreshContacts();
+    if (page === "discover") void refreshLanPeople();
+  }).catch(() => undefined);
   void listen<{ kind: "direct" | "group" | "invite" | "note"; id: string }>("qbird://open-chat", (event) => {
     void openFromNotice(event.payload);
   }).catch(() => undefined);

@@ -65,6 +65,17 @@ pub fn incoming(kind: &str, id: &str, preview: String) {
     }));
 }
 
+/// An authenticated peer sent `ContactRemoved`: tell the open UI at once, so
+/// an already-open conversation seals its composer instead of waiting for a
+/// page reopen. No popup/tray flash — this is a trust-state change, not a chat.
+pub fn contact_removed(peer: &str, at: i64) {
+    let Some(app) = APP.get() else { return };
+    let _ = app.emit_to("main", "qbird://contact-removed", serde_json::json!({
+        "peer": peer,
+        "at": at,
+    }));
+}
+
 /// Flashes the tray icon with the alert badge for a few seconds.
 #[tauri::command]
 pub fn v1_flash_tray(label: String) {

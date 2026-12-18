@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { composerTools } from "./ui_icons";
 import { showImage } from "./image_viewer";
@@ -120,6 +121,9 @@ export class DirectChat {
   private attaching = false;
   private generation = 0;
   private address = "";
+  /// Set when the peer removed us from its contacts; the chat stays readable
+  /// (history is local) but sending is disabled until the contact is re-added.
+  private removedByPeer: number | null = null;
   private drafts = new Map<string, string>();
   private addressDrafts = new Map<string, string>();
   private refreshBefore: Cursor | null = null;
@@ -239,7 +243,8 @@ export class DirectChat {
 
   view(): string {
     return `<section class="self-chat has-info" aria-label="${t("单聊")}">
-      <header class="chat-header"><div><strong id="direct-name"></strong><small>${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
+      <header class="chat-header"><div><strong id="direct-name"></strong><small id="direct-subtitle">${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
+      <div id="direct-removed-banner" class="removed-banner" hidden></div>
       <div class="chat-columns">
       <div class="chat-main">
       <div class="chat-history" id="direct-history" aria-label="${t("单聊记录")}"><button class="load-older" data-action="direct-older" hidden>${t("加载更早消息")}</button><div id="direct-messages"></div><div id="direct-offers" class="direct-offers" hidden></div></div>
@@ -275,6 +280,37 @@ export class DirectChat {
   /// main.ts's poll reads it to detect peer-side renames.
   displayName(): string {
     return this.name || this.peer.slice(0, 8);
+  }
+
+  /// Apply the removal marker delivered by a live ContactRemoved event.
+  /// Also used at open time, so a cold start and a live signal share one path.
+  applyRemovedByPeer(at: number | null): void {
+    this.removedByPeer = at;
+    this.paintRemovedBanner();
+  }
+
+  /// Show the "peer removed you" state: a banner with a re-add action, a
+  /// sealed composer, and a header subtitle that no longer claims we are friends.
+  private paintRemovedBanner(): void {
+    const banner = this.root.querySelector<HTMLElement>("#direct-removed-banner");
+    const subtitle = this.root.querySelector<HTMLElement>("#direct-subtitle");
+    const editor = this.root.querySelector<HTMLElement>("#direct-input");
+    const removed = this.removedByPeer !== null;
+    if (subtitle)
+      subtitle.textContent = removed ? t("对方已删除你 · 消息无法送达") : t("端到端加密 · 已添加联系人");
+    if (editor) {
+      editor.contentEditable = removed ? "false" : "true";
+      editor.setAttribute("data-placeholder", removed ? t("对方已删除你，无法发送消息") : t("写点什么，或把文件/图片拖进窗口…"));
+    }
+    if (banner) {
+      banner.hidden = !removed;
+      if (removed) {
+        banner.innerHTML = `<span class="removed-banner-icon" aria-hidden="true">!</span><div class="removed-banner-body"><strong>${t("对方已删除你")}</strong><span>${t("你发送的消息对方不会收到。重新添加对方后可继续聊天，本机聊天记录会保留。")}</span></div><button class="outline" data-action="direct-readd" data-peer="${escapeHtml(this.peer)}" data-address="${escapeHtml(this.address)}" data-name="${escapeHtml(this.name)}">${t("重新添加")}</button>`;
+      } else {
+        banner.innerHTML = "";
+      }
+    }
+    this.root.classList.toggle("is-removed-by-peer", removed);
   }
 
   private applyInfo(): void {
@@ -729,6 +765,22 @@ export class DirectChat {
     const input = this.root.querySelector<HTMLElement>("#direct-input");
     const button = this.root.querySelector<HTMLButtonElement>('button[data-action="direct-send"]');
     if (!this.peer || !input || this.sending) return;
+    // The live event may have been missed (window focused later, event dropped).
+    // Re-read the durable marker so a stale page can never send to a peer that
+    // removed us — the backend also refuses, but the UI must agree immediately.
+    if (this.removedByPeer === null) {
+      const currentPeer = this.peer;
+      try {
+        const at = await invoke<number | null>("v1_peer_removed_at", { peer: currentPeer });
+        if (at !== null && currentPeer === this.peer) this.applyRemovedByPeer(at);
+      } catch {
+        /* older backend without the signal: keep the cached state */
+      }
+    }
+    if (this.removedByPeer !== null) {
+      this.status("#direct-error", t("对方已删除你，无法发送消息"));
+      return;
+    }
     const peer = this.peer,
       generation = this.generation,
       parts = editorParts(input),
@@ -1260,6 +1312,11 @@ export class DirectChat {
       }
     }
     await invoke("v1_delete_messages", { kind: "direct", id: this.peer, ids: [...expanded] });
+    // Evict synchronously so the selected bubbles vanish on this tick; the
+    // load-time stale sweep misses rows beyond the refreshed window's newest.
+    const removed = new Set(expanded);
+    this.messages = this.messages.filter((message) => !removed.has(message.id));
+    this.paint("auto");
     await this.load();
   }
 
@@ -1295,7 +1352,16 @@ export class DirectChat {
     if (!isTauri()) return;
     try {
       await invoke("v1_delete_messages", { kind: "direct", id: this.peer, ids: [messageId] });
-      this.load(true);
+      // Drop the bubble from the in-memory cache immediately. The stale sweep
+      // in loadNow only evicts rows inside the *refreshed* [oldest, newest]
+      // window; when the deleted row was the newest one (a merged-forward
+      // card usually is), the new upper bound moves back and the stale row
+      // falls outside the window — it stayed painted until reopening the chat.
+      this.messages = this.messages.filter((message) => message.id !== messageId);
+      this.paint("auto");
+      // Refresh the current window, not the older page: `load(true)` paged
+      // backwards and never re-read the deleted bubble from the backend.
+      await this.load();
     } catch (error) {
       workspace.notify(trError(error, t("删除失败")));
     }
@@ -1566,6 +1632,15 @@ export class DirectChat {
     } catch {
       this.status("#direct-info-address-status", t("无法读取联系人地址"));
     }
+    // Detect the "peer removed us" tombstone and paint the banner. History stays
+    // readable, but the composer is sealed until the contact is re-added.
+    let removedAt: number | null = null;
+    try {
+      removedAt = await invoke<number | null>("v1_peer_removed_at", { peer });
+    } catch {
+      /* older backend: no removal signal support */
+    }
+    if (generation === this.generation) this.applyRemovedByPeer(removedAt);
     await this.load(false, true);
     // The first page can come back empty when the open call and the history query
     // race the backend's session setup. One delayed retry fills the pane without
@@ -1639,8 +1714,25 @@ export class DirectChat {
         const tail = (historical.length ? historical : batch).at(-1);
         this.refreshBefore = first && tail && compare(first, tail) < 0 ? cursorOf(tail) : null;
       }
-      const merged = new Map(this.messages.map((message) => [message.id, message]));
-      for (const message of [...batch, ...historical]) merged.set(message.id, message);
+      const fetched = [...batch, ...historical];
+      // A local delete removes the row from the DB, but the old merge kept every
+      // cached bubble forever — the pane only refreshed after switching away and
+      // back. Drop cached rows that the backend no longer returns *inside the
+      // range we just fetched*, while preserving manually paged older history
+      // and optimistic local sends newer than the fetched window.
+      const fetchedIds = new Set(fetched.map((message) => message.id));
+      const sortedFetched = [...fetched].sort(compare);
+      const oldest = sortedFetched[0];
+      const newest = sortedFetched.at(-1);
+      const stale = (message: DirectMessage): boolean =>
+        !!oldest && !!newest &&
+        compare(message, oldest) >= 0 && compare(message, newest) <= 0 &&
+        !fetchedIds.has(message.id);
+      const kept = fetched.length === 0 && !older
+        ? []
+        : this.messages.filter((message) => !fetchedIds.has(message.id) && !stale(message));
+      const merged = new Map(kept.map((message) => [message.id, message]));
+      for (const message of fetched) merged.set(message.id, message);
       const next = [...merged.values()].sort(compare);
       const changed = !sameMessages(next, this.messages);
       this.messages = next;
