@@ -9,6 +9,13 @@
 ; - Interactive uninstall asks whether to back the data up to 「文档\Qbird 数据」.
 ; - Then it asks between a complete uninstall (delete every local data file) and
 ;   keeping user data next to the removed program so a reinstall can resume.
+;
+; Skin: the header/sidebar bitmaps and icons come from tauri.conf.json. These
+; MUI defines are placed here (the hook file is included before the template
+; sets up its own images) so the details page uses the same warm palette.
+
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_INSTFILESPAGE_COLORS "3F352F FFFDFA"
 
 Var QbirdRemoveData
 
