@@ -8,6 +8,31 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-18
+
+A release with an opt-in experimental Moments (friend circle), peer notification when a contact removes you, and a Qbird-themed, OS-language-aware installer.
+
+本次更新带来可手动开启的实验性朋友圈、联系人移除时对端通知，以及跟随系统语言并统一 Qbird 视觉风格的安装器。
+
+### Added / 新增
+
+- An opt-in experimental Moments (friend circle) space, enabled from Settings -> Experimental Features, with fingerprint-gated visibility, up to nine images per post, comments and replies, and a collapsible overview rail. Data lives in a dedicated `moments.db` and is pulled from the author over the authenticated P2P channel.
+- 可手动开启的实验性朋友圈，在「设置 → 实验功能」中启用；支持基于指纹的可见性、单条最多九张图片、评论与回复，以及可折叠的概览侧栏。数据独立存放于 `moments.db`，通过已验证的 P2P 通道从作者端拉取。
+
+### Changed / 变更
+
+- Removing a contact now notifies the online peer: the peer tombstones its side, hides the contact from the roster while keeping local history, and can re-add to restore the friendship. The discover page labels people by fingerprint instead of IP.
+- 删除联系人现在会通知在线对端：对端将联系人标记为已移除、从列表中隐藏但保留本地聊天记录，可重新添加恢复好友关系。发现页按指纹而非 IP 标注好友状态。
+- The Windows installer uses Qbird-themed header and sidebar artwork and selects Simplified Chinese, Traditional Chinese or English from the OS UI language without a prompt.
+- Windows 安装器换成 Qbird 主题页眉与侧栏，并按系统界面语言自动选择简体中文、繁体中文或英文，无需手动选择。
+
+### Fixed / 修复
+
+- Deleting a contact with local history or a merged-forward card no longer fails with a foreign-key constraint error; direct forward cards gained the same right-click delete action.
+- 删除有本地聊天记录的联系人或合并转发卡片时不再触发外键约束错误；单聊转发卡片也支持右键删除。
+- Locally deleted message bubbles (including merged-forward cards) disappear immediately instead of waiting for a conversation switch.
+- 本地删除的消息气泡（含合并转发卡片）立即消失，无需切换会话后才刷新。
+
 ## [0.2.3] - 2026-12-17
 
 A small follow-up release: notes replace the old sticky-note wording, the pin-to-desktop window is removed, backups are bound to your identity, and deleted tasks and comments can be restored.
