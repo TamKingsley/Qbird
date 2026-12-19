@@ -7265,6 +7265,12 @@ if (isTauri()) {
     const frame = app.querySelector<HTMLIFrameElement>("#inlineMomentsFrame");
     void frame?.contentWindow?.postMessage({ type: "qbird:moments-changed" }, "*");
   }).catch(() => undefined);
+  // QRoost embedded in the main window: forward backend change events to the
+  // iframe so an open share listing refreshes when the owner closes it.
+  void listen("qbird://qroost-changed", () => {
+    const frame = app.querySelector<HTMLIFrameElement>("#inlineQroostFrame");
+    void frame?.contentWindow?.postMessage({ type: "qbird:qroost-changed" }, "*");
+  }).catch(() => undefined);
   void listen<{ id: string }>("qbird://tasks-select", (event) => {
     forwardToTaskFrame({ type: "qbird:tasks-select", id: event.payload.id });
   }).catch(() => undefined);

@@ -16,13 +16,20 @@ void initTheme();
 installNativeMenuGuard();
 
 /// Push from the backend: the owner's grants changed (or a remote peer sent
-/// `QroostChanged`). Refresh the visible tab without a manual click.
+/// `QroostChanged`). Refresh the visible tab without a manual click. When the
+/// page is embedded in the main window as an iframe, the event arrives from
+/// the parent via `postMessage` (same type used by moments/tasks).
+const onChanged = (): void => {
+  if (tab === "received") void refreshReceived();
+  else void refreshMine();
+};
 if (isTauri()) {
-  void listen("qbird://qroost-changed", () => {
-    if (tab === "received") void refreshReceived();
-    else void refreshMine();
-  });
+  void listen("qbird://qroost-changed", onChanged);
 }
+window.addEventListener("message", (event) => {
+  const data = event.data as { type?: string } | null;
+  if (data?.type === "qbird:qroost-changed") onChanged();
+});
 
 type QroostShare = {
   id: string;
