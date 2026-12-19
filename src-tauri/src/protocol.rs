@@ -174,6 +174,32 @@ pub enum Payload {
     /// is either the snapshot requester or a peer receiving an interaction.
     /// Header/metadata only (thumbnails are small data URLs), never chat history.
     MomentsEvent { id: String, to: String, event: String },
+    /// QRoost: ask a peer which of its shares are granted to this requester.
+    QroostShares { id: String },
+    /// Reply to `QroostShares`; lists grants that apply to the requester.
+    QroostSharesResult { id: String, shares: Vec<QroostShareInfo> },
+    /// QRoost: list one relative directory inside a granted share.
+    QroostBrowse { id: String, share_id: String, path: String },
+    /// Reply to `QroostBrowse`; entry metadata only, no file bytes.
+    QroostListing { id: String, share_id: String, path: String, entries: Vec<QroostEntry> },
+    /// QRoost: request file bytes from a granted share starting at `offset`.
+    QroostRead { id: String, share_id: String, path: String, offset: u64 },
+    /// Reply to `QroostRead`: declared size and hash; raw chunks follow the frame.
+    QroostFile { id: String, size: u64, sha256: String },
+    /// QRoost: offer to write one file into a `readwrite` share. `base_sha256`
+    /// is the hash the requester last read; the owner rejects on mismatch.
+    QroostWrite {
+        id: String, share_id: String, path: String, size: u64, sha256: String,
+        base_sha256: Option<String>,
+    },
+    /// Owner accepted the write offer; raw chunks follow the frame.
+    QroostWriteAccept { id: String },
+    /// Owner refused the write offer.
+    QroostWriteReject { id: String, reason: String },
+    /// Terminal result of a write after the chunk stream was consumed.
+    QroostWriteResult { id: String, ok: bool, reason: Option<String> },
+    /// Owner -> granted peers: my share/grants changed; re-query `QroostShares`.
+    QroostChanged { id: String },
     /// The sender removed the receiver from its contact list. `at` is the
     /// sender's removal time; the receiver uses it to mark the sender as a
     /// removed peer and surface a "removed you" banner. Control only: it never
@@ -194,6 +220,47 @@ pub struct GroupDigest {
     pub name: String,
     pub owner: String,
     pub member_count: u32,
+}
+
+/// One share visible to the requester, as reported by the owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QroostShareInfo {
+    pub share_id: String,
+    pub name: String,
+    pub permission: String,
+    pub quota_bytes: i64,
+    pub used_bytes: i64,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub group_name: Option<String>,
+}
+
+/// One directory entry inside a granted share. Paths are share-relative and
+/// use `/` separators; the owner's real disk path is never exposed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QroostEntry {
+    pub name: String,
+    pub path: String,
+    pub dir: bool,
+    pub size: u64,
+    pub mtime: i64,
+    /// Current file hash (files only); lets the UI offer conflict-safe overwrite.
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// A QRoost virtual path: empty for the share root, otherwise `/`-separated
+/// segments with no `.`/`..`, no control characters and bounded length.
+pub fn valid_qroost_path(path: &str) -> bool {
+    if path.is_empty() { return true; }
+    if path.len() > 512 || path.starts_with('/') || path.ends_with('/') { return false; }
+    if path.chars().any(|c| c.is_control() || c == '\\' || c == ':') { return false; }
+    path.split('/').all(|segment| {
+        !segment.is_empty() && segment != "." && segment != ".." && segment.len() <= 200
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -474,6 +541,39 @@ fn validate(payload: &Payload) -> io::Result<()> {
                 && !event.is_empty() && event.len() <= MAX_MOMENTS_BODY => Ok(()),
         Payload::ContactRemoved { id, at }
             if valid_id(id) && *at > 0 && *at < i64::MAX => Ok(()),
+        Payload::QroostShares { id } if valid_id(id) => Ok(()),
+        Payload::QroostSharesResult { id, shares }
+            if valid_id(id) && shares.len() <= 256 && shares.iter().all(|share| {
+                valid_group_id(&share.share_id) && valid_group_name(&share.name)
+                    && matches!(share.permission.as_str(), "read" | "readwrite")
+                    && share.quota_bytes >= 0 && share.used_bytes >= 0
+                    && share.group_id.as_deref().is_none_or(valid_group_id)
+                    && share.group_name.as_deref().is_none_or(valid_group_name)
+            }) => Ok(()),
+        Payload::QroostBrowse { id, share_id, path }
+            if valid_id(id) && valid_group_id(share_id) && valid_qroost_path(path) => Ok(()),
+        Payload::QroostListing { id, share_id, path, entries }
+            if valid_id(id) && valid_group_id(share_id) && valid_qroost_path(path)
+                && entries.len() <= 4096 && entries.iter().all(|entry| {
+                    valid_file_name(&entry.name) && valid_qroost_path(&entry.path)
+                        && !entry.path.is_empty() && entry.mtime >= 0
+                        && entry.sha256.as_deref().is_none_or(valid_sha256)
+                }) => Ok(()),
+        Payload::QroostRead { id, share_id, path, offset }
+            if valid_id(id) && valid_group_id(share_id) && valid_qroost_path(path)
+                && !path.is_empty() && *offset <= MAX_FILE_BYTES => Ok(()),
+        Payload::QroostFile { id, size, sha256 }
+            if valid_id(id) && *size > 0 && *size <= MAX_FILE_BYTES && valid_sha256(sha256) => Ok(()),
+        Payload::QroostWrite { id, share_id, path, size, sha256, base_sha256 }
+            if valid_id(id) && valid_group_id(share_id) && valid_qroost_path(path)
+                && !path.is_empty() && *size > 0 && *size <= MAX_FILE_BYTES
+                && valid_sha256(sha256)
+                && base_sha256.as_deref().is_none_or(valid_sha256) => Ok(()),
+        Payload::QroostWriteAccept { id } if valid_id(id) => Ok(()),
+        Payload::QroostWriteReject { id, reason } if valid_id(id) && valid_reject_reason(reason) => Ok(()),
+        Payload::QroostWriteResult { id, reason, .. }
+            if valid_id(id) && reason.as_deref().is_none_or(valid_reject_reason) => Ok(()),
+        Payload::QroostChanged { id } if valid_id(id) => Ok(()),
         _ => Err(invalid("invalid message payload")),
     }
 }
@@ -973,5 +1073,57 @@ mod tests {
         assert!(write_frame(Vec::new(), &Payload::ContactRemoved { id: "e".into(), at: 0 }).is_err());
         assert!(write_frame(Vec::new(), &Payload::ContactRemoved { id: "e".into(), at: i64::MAX }).is_err());
         assert!(write_frame(Vec::new(), &Payload::ContactRemoved { id: String::new(), at: 1 }).is_err());
+    }
+
+    #[test]
+    fn qroost_frames_roundtrip_and_reject_unsafe_paths() {
+        let share_id = "a".repeat(32);
+        let hash = "b".repeat(64);
+        let listing = Payload::QroostListing {
+            id: "qr-1".into(), share_id: share_id.clone(), path: "docs".into(),
+            entries: vec![
+                QroostEntry { name: "笔记.txt".into(), path: "docs/笔记.txt".into(), dir: false, size: 12, mtime: 100, sha256: Some(hash.clone()) },
+                QroostEntry { name: "子目录".into(), path: "docs/子目录".into(), dir: true, size: 0, mtime: 100, sha256: None },
+            ],
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &listing).unwrap();
+        assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), listing);
+
+        let write = Payload::QroostWrite {
+            id: "qr-w1".into(), share_id: share_id.clone(), path: "docs/new.txt".into(),
+            size: 12, sha256: hash.clone(), base_sha256: None,
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &write).unwrap();
+        assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), write);
+
+        // Traversal, absolute and control-character paths never reach the wire.
+        for path in ["../secret", "/etc/passwd", "a//b", "a/./b", "a\\b", "c:secret", "a/\u{7}b"] {
+            assert!(!valid_qroost_path(path), "path {path:?} should be rejected");
+            assert!(write_frame(Vec::new(), &Payload::QroostBrowse {
+                id: "qr-2".into(), share_id: share_id.clone(), path: path.into() }).is_err());
+        }
+        assert!(valid_qroost_path(""), "root path is allowed");
+        assert!(valid_qroost_path("docs/子目录/a.txt"));
+
+        // Oversized entries / bad hashes / bad permissions are rejected.
+        assert!(write_frame(Vec::new(), &Payload::QroostFile { id: "qr-3".into(), size: 0, sha256: hash.clone() }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::QroostFile { id: "qr-3".into(), size: MAX_FILE_BYTES + 1, sha256: hash.clone() }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::QroostWriteReject { id: "qr-4".into(), reason: "nope".into() }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::QroostSharesResult {
+            id: "qr-5".into(),
+            shares: vec![QroostShareInfo {
+                share_id: "short".into(), name: "x".into(), permission: "read".into(),
+                quota_bytes: 0, used_bytes: 0, group_id: None, group_name: None,
+            }],
+        }).is_err());
+
+        // Change notifications round-trip and still require a valid id.
+        let changed = Payload::QroostChanged { id: "qr-changed-1".into() };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &changed).unwrap();
+        assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), changed);
+        assert!(write_frame(Vec::new(), &Payload::QroostChanged { id: String::new() }).is_err());
     }
 }

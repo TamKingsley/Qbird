@@ -33,6 +33,7 @@ import { loadUntilFound } from './search_navigation';
 import { moreMenuHtml } from './more_menu';
 import { openNotesWindow, setNotesExperimentEnabled } from './notes_bridge';
 import { openMomentsWindow, setMomentsExperimentEnabled, markMomentsSeen } from './moments_bridge';
+import { openQroostWindow, setQroostExperimentEnabled } from './qroost_bridge';
 import { openTaskWindow } from './task_bridge';
 import { isComposerInput } from './emoji_panel';
 import { PendingBanner } from './pending_banner';
@@ -42,7 +43,7 @@ import { installNativeMenuGuard } from './native_menu_guard';
 void initTheme();
 installNativeMenuGuard();
 
-type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes" | "moments";
+type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes" | "moments" | "qroost";
 const root = document.querySelector<HTMLDivElement>("#app");
 if (!root) throw new Error("Application root is missing");
 const app = root;
@@ -126,8 +127,8 @@ let avatarUrl: string | null = null;
 let avatarNotice = "";
 let avatarBusy = false;
 type ComposerSettings = { send_shortcut: string; rows: number };
-type ExperimentSettings = { group_file_quote: boolean; notes: boolean; tasks: boolean; moments: boolean };
-let experiments: ExperimentSettings = { group_file_quote: false, notes: true, tasks: false, moments: false };
+type ExperimentSettings = { group_file_quote: boolean; notes: boolean; tasks: boolean; moments: boolean; qroost: boolean };
+let experiments: ExperimentSettings = { group_file_quote: false, notes: true, tasks: false, moments: false, qroost: false };
 let experimentNotice = "";
 /// Soft red-dot on the moments rail entry (no popup, no sound, no tray).
 let momentsBadge = false;
@@ -548,6 +549,8 @@ const icons = {
   todo: '<rect x="4.4" y="4.4" width="15.2" height="15.2" rx="2.4"/><path d="m7.6 11.4 2.1 2.1 3.9-4.1"/><path d="M7.8 16.6h8.4"/>',
   moments:
     '<rect x="3.6" y="3.6" width="16.8" height="16.8" rx="3"/><circle cx="8.6" cy="9.2" r="1.5"/><path d="m4.6 16.8 4.4-4.4 3.2 3.2 2.4-2.3 4.8 4.4"/>',
+  qroost:
+    '<path d="M3.8 7.2A2.2 2.2 0 0 1 6 5h3.4l1.9 2H18a2.2 2.2 0 0 1 2.2 2.2v6.6A2.2 2.2 0 0 1 18 18H6a2.2 2.2 0 0 1-2.2-2.2z"/><path d="M9.4 13.6c1.3-2.4 3.9-2.4 5.2 0M10.6 12.3a1 1 0 1 0 0-.1M13.4 12.3a1 1 0 1 0 0-.1"/>',
   momentsBell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
   momentsRefresh: '<path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/>',
   momentsArchive: '<path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/>',
@@ -1058,7 +1061,7 @@ function selfChatView(): string {
   </section>`;
 }
 
-type PlaceholderPage = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes" | "moments";
+type PlaceholderPage = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes" | "moments" | "qroost";
 const pages: Record<
   PlaceholderPage,
   { title: () => string; eyebrow: string; heading: () => string; copy: () => string }
@@ -1116,6 +1119,12 @@ const pages: Record<
     eyebrow: "MOMENTS",
     heading: () => t("nav.moments"),
     copy: () => t("nav.moments"),
+  },
+  qroost: {
+    title: () => t("nav.qroost"),
+    eyebrow: "QROOST",
+    heading: () => t("nav.qroost"),
+    copy: () => t("nav.qroost"),
   },
 };
 
@@ -2480,6 +2489,8 @@ function experimentalSettingsHtml(): string {
       <p>${t("exp.tasksDesc")}</p>
       <p><label><input id="experiment-moments" type="checkbox" ${experiments.moments ? "checked" : ""}> ${t("exp.momentsRail")}</label></p>
       <p>${t("exp.momentsDesc")}</p>
+      <p><label><input id="experiment-qroost" type="checkbox" ${experiments.qroost ? "checked" : ""}> ${t("exp.qroostRail")}</label></p>
+      <p>${t("exp.qroostDesc")}</p>
       <p><label for="experiment-panel-mode">${t("exp.panelMode")}</label></p>
       <p><select id="experiment-panel-mode">
         <option value="inline" ${panelMode === "inline" ? "selected" : ""}>${t("exp.panelMode.inline")}</option>
@@ -2490,6 +2501,7 @@ function experimentalSettingsHtml(): string {
         <button class="outline" data-action="open-notes-exp">${t("exp.notesOpen")}</button>
         <button class="outline" data-action="open-tasks-exp">${t("exp.tasksOpen")}</button>
         <button class="outline" data-action="open-moments-exp">${t("exp.momentsOpen")}</button>
+        <button class="outline" data-action="open-qroost-exp">${t("exp.qroostOpen")}</button>
         <button class="outline" data-action="save-experiment">${t("exp.save")}</button>
       </div>
       <p id="experiment-notice" role="status">${experimentNotice}</p>
@@ -2926,6 +2938,7 @@ async function refreshExperiments(): Promise<void> {
     experiments = await invoke<ExperimentSettings>("v1_experiment_settings");
     setNotesExperimentEnabled(experiments.notes);
     setMomentsExperimentEnabled(experiments.moments);
+    setQroostExperimentEnabled(experiments.qroost);
     const mode = await invoke<string | null>("v1_ui_pref", { key: "ui_panel_mode" });
     panelMode = mode === "inline" ? "inline" : "window";
   } catch {
@@ -2943,6 +2956,8 @@ async function saveExperiments(): Promise<void> {
     app.querySelector<HTMLInputElement>("#experiment-tasks")?.checked ?? experiments.tasks;
   const momentsEnabled =
     app.querySelector<HTMLInputElement>("#experiment-moments")?.checked ?? experiments.moments;
+  const qroostEnabled =
+    app.querySelector<HTMLInputElement>("#experiment-qroost")?.checked ?? experiments.qroost;
   const modeSel = app.querySelector<HTMLSelectElement>("#experiment-panel-mode")?.value;
   try {
     experiments = await invoke<ExperimentSettings>("v1_set_experiment_settings", {
@@ -2950,9 +2965,11 @@ async function saveExperiments(): Promise<void> {
       notes: notesEnabled,
       tasks: tasksEnabled,
       moments: momentsEnabled,
+      qroost: qroostEnabled,
     });
     setNotesExperimentEnabled(experiments.notes);
     setMomentsExperimentEnabled(experiments.moments);
+    setQroostExperimentEnabled(experiments.qroost);
     panelMode = modeSel === "inline" ? "inline" : "window";
     await invoke("v1_set_ui_pref", { key: "ui_panel_mode", value: panelMode });
     experimentNotice = t("status.expSaved");
@@ -5571,6 +5588,7 @@ function render(): void {
           ${experiments.notes ? `<button data-action="open-notes" class="${page === "notes" ? "active" : ""}" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>` : ""}
           ${experiments.tasks ? `<button data-action="open-tasks" class="${page === "tasks" ? "active" : ""}" aria-label="${t("nav.tasks")}" title="${t("nav.tasks")}">${icon("todo")}</button>` : ""}
           ${experiments.moments ? `<button data-action="open-moments" class="${page === "moments" ? "active" : ""}" aria-label="${t("nav.moments")}" title="${t("nav.moments")}">${icon("moments")}${momentsBadge ? `<span class="moments-dot" aria-hidden="true"></span>` : ""}</button>` : ""}
+          ${experiments.qroost ? `<button data-action="open-qroost" class="${page === "qroost" ? "active" : ""}" aria-label="${t("nav.qroost")}" title="${t("nav.qroost")}">${icon("qroost")}</button>` : ""}
         </nav>
         <span class="rail-brand">Qbird</span>
         <button class="rail-bottom" data-action="lock-now" aria-label="${t("nav.lock")}" title="${t("nav.lock")}">${icon("lock")}</button>
@@ -5587,6 +5605,7 @@ function render(): void {
         ${page === "tasks" ? `<iframe class="inline-panel-frame" id="inlineTasksFrame" src="tasks.html" title="${escapeText(t("nav.tasks"))}"></iframe>`
           : page === "notes" ? `<iframe class="inline-panel-frame" id="inlineNotesFrame" src="notes.html" title="${escapeText(t("nav.notes"))}"></iframe>`
           : page === "moments" ? `<iframe class="inline-panel-frame" id="inlineMomentsFrame" src="moments.html" title="${escapeText(t("nav.moments"))}"></iframe>`
+          : page === "qroost" ? `<iframe class="inline-panel-frame" id="inlineQroostFrame" src="qroost.html" title="${escapeText(t("nav.qroost"))}"></iframe>`
           : page === "messages" && groupChat.groupId ? groupChat.view() : page === "messages" && direct.peer ? direct.view() : page === "messages" && selfOpen ? selfChatView() : page === "discover" ? discoveryView() : page === "settings" ? settingsView() : page === "profile" ? profileView() : page === "contacts" ? contactsPageView() : page === "about" ? aboutView() : `<section class="empty"><div class="empty-mark">${icon("spark")}</div><h2>${current.heading()}</h2><p>${current.copy()}</p></section>`}
       </main>
     </div>`);
@@ -6764,6 +6783,17 @@ app.addEventListener("click", (event) => {
     void openMomentsWindow().catch((error) => workspace.notify(displayError(error)));
     return;
   }
+  if (action?.dataset.action === 'open-qroost-exp' || action?.dataset.action === 'open-qroost') {
+    menuOpen = false;
+    if (panelMode === 'inline') {
+      page = 'qroost';
+      render();
+    } else {
+      render();
+      void openQroostWindow().catch((error) => workspace.notify(displayError(error)));
+    }
+    return;
+  }
   if (action?.dataset.action === 'open-moments') {
     menuOpen = false;
     momentsBadge = false; // opening moments clears the soft dot
@@ -7234,6 +7264,12 @@ if (isTauri()) {
   void listen("qbird://moments-changed", () => {
     const frame = app.querySelector<HTMLIFrameElement>("#inlineMomentsFrame");
     void frame?.contentWindow?.postMessage({ type: "qbird:moments-changed" }, "*");
+  }).catch(() => undefined);
+  // QRoost embedded in the main window: forward backend change events to the
+  // iframe so an open share listing refreshes when the owner closes it.
+  void listen("qbird://qroost-changed", () => {
+    const frame = app.querySelector<HTMLIFrameElement>("#inlineQroostFrame");
+    void frame?.contentWindow?.postMessage({ type: "qbird:qroost-changed" }, "*");
   }).catch(() => undefined);
   void listen<{ id: string }>("qbird://tasks-select", (event) => {
     forwardToTaskFrame({ type: "qbird:tasks-select", id: event.payload.id });

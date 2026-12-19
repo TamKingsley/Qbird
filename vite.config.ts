@@ -19,6 +19,8 @@ export default defineConfig({
         tasks: resolve(__dirname, "tasks.html"),
         // Experimental friend circle (author-owned, P2P snapshot).
         moments: resolve(__dirname, "moments.html"),
+        // Experimental QRoost shared directories.
+        qroost: resolve(__dirname, "qroost.html"),
       },
     },
   },

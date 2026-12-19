@@ -533,7 +533,7 @@ pub fn v1_reveal_attachment(state: tauri::State<'_, AppState>, message_id: Strin
 /// comes from the local database, never from UI input, but it still derives from a
 /// peer-supplied file name, so it must never pass through the command interpreter:
 /// `cmd /C start` would treat `&`, `%` or `^` inside the name as shell syntax.
-fn open_path(path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn open_path(path: &std::path::Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -2332,6 +2332,7 @@ pub struct ExperimentSettings {
     pub notes: bool,
     pub tasks: bool,
     pub moments: bool,
+    pub qroost: bool,
 }
 
 fn read_experiments(store: &crate::storage::Store) -> Result<ExperimentSettings, String> {
@@ -2348,6 +2349,8 @@ fn read_experiments(store: &crate::storage::Store) -> Result<ExperimentSettings,
         tasks: flag("experiment_tasks", false)?,
         // Friend circle is opt-in: hidden from the rail until enabled.
         moments: flag("experiment_moments", false)?,
+        // QRoost shared directories are opt-in and local-only so far.
+        qroost: flag("experiment_qroost", false)?,
     })
 }
 
@@ -2358,7 +2361,7 @@ pub fn v1_experiment_settings(state: tauri::State<'_, AppState>) -> Result<Exper
 }
 
 #[tauri::command]
-pub fn v1_set_experiment_settings(state: tauri::State<'_, AppState>, group_file_quote: bool, notes: Option<bool>, tasks: Option<bool>, moments: Option<bool>)
+pub fn v1_set_experiment_settings(state: tauri::State<'_, AppState>, group_file_quote: bool, notes: Option<bool>, tasks: Option<bool>, moments: Option<bool>, qroost: Option<bool>)
     -> Result<ExperimentSettings, String> {
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
     store.set_setting("experiment_group_file_quote", Some(if group_file_quote { "1" } else { "0" }))
@@ -2375,6 +2378,10 @@ pub fn v1_set_experiment_settings(state: tauri::State<'_, AppState>, group_file_
     }
     if let Some(moments) = moments {
         store.set_setting("experiment_moments", Some(if moments { "1" } else { "0" }))
+            .map_err(|_| "无法保存实验设置".to_owned())?;
+    }
+    if let Some(qroost) = qroost {
+        store.set_setting("experiment_qroost", Some(if qroost { "1" } else { "0" }))
             .map_err(|_| "无法保存实验设置".to_owned())?;
     }
     read_experiments(&store)
