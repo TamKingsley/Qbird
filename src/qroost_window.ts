@@ -150,6 +150,23 @@ async function refreshReceived(): Promise<void> {
   } catch (error) {
     notice = displayError(error);
   }
+  // The owner may have paused/closed the share or revoked this grant: drop the
+  // open listing immediately instead of showing a stale file list.
+  const current = selectedShare;
+  if (current) {
+    const stillGranted = received.find(
+      (item) => item.owner === current.owner && item.share_id === current.share_id,
+    );
+    if (!stillGranted) {
+      selectedShare = null;
+      entries = [];
+      browsePath = "";
+      browseNotice = "";
+    } else {
+      // Permission/quota may have changed; refresh the header and write actions.
+      selectedShare = stillGranted;
+    }
+  }
   busy = false;
   render();
 }
