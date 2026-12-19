@@ -43,7 +43,7 @@ import { installNativeMenuGuard } from './native_menu_guard';
 void initTheme();
 installNativeMenuGuard();
 
-type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes" | "moments";
+type Page = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes" | "moments" | "qroost";
 const root = document.querySelector<HTMLDivElement>("#app");
 if (!root) throw new Error("Application root is missing");
 const app = root;
@@ -1061,7 +1061,7 @@ function selfChatView(): string {
   </section>`;
 }
 
-type PlaceholderPage = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes" | "moments";
+type PlaceholderPage = "messages" | "contacts" | "discover" | "settings" | "about" | "profile" | "tasks" | "notes" | "moments" | "qroost";
 const pages: Record<
   PlaceholderPage,
   { title: () => string; eyebrow: string; heading: () => string; copy: () => string }
@@ -1119,6 +1119,12 @@ const pages: Record<
     eyebrow: "MOMENTS",
     heading: () => t("nav.moments"),
     copy: () => t("nav.moments"),
+  },
+  qroost: {
+    title: () => t("nav.qroost"),
+    eyebrow: "QROOST",
+    heading: () => t("nav.qroost"),
+    copy: () => t("nav.qroost"),
   },
 };
 
@@ -5582,7 +5588,7 @@ function render(): void {
           ${experiments.notes ? `<button data-action="open-notes" class="${page === "notes" ? "active" : ""}" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>` : ""}
           ${experiments.tasks ? `<button data-action="open-tasks" class="${page === "tasks" ? "active" : ""}" aria-label="${t("nav.tasks")}" title="${t("nav.tasks")}">${icon("todo")}</button>` : ""}
           ${experiments.moments ? `<button data-action="open-moments" class="${page === "moments" ? "active" : ""}" aria-label="${t("nav.moments")}" title="${t("nav.moments")}">${icon("moments")}${momentsBadge ? `<span class="moments-dot" aria-hidden="true"></span>` : ""}</button>` : ""}
-          ${experiments.qroost ? `<button data-action="open-qroost" aria-label="${t("nav.qroost")}" title="${t("nav.qroost")}">${icon("qroost")}</button>` : ""}
+          ${experiments.qroost ? `<button data-action="open-qroost" class="${page === "qroost" ? "active" : ""}" aria-label="${t("nav.qroost")}" title="${t("nav.qroost")}">${icon("qroost")}</button>` : ""}
         </nav>
         <span class="rail-brand">Qbird</span>
         <button class="rail-bottom" data-action="lock-now" aria-label="${t("nav.lock")}" title="${t("nav.lock")}">${icon("lock")}</button>
@@ -5599,6 +5605,7 @@ function render(): void {
         ${page === "tasks" ? `<iframe class="inline-panel-frame" id="inlineTasksFrame" src="tasks.html" title="${escapeText(t("nav.tasks"))}"></iframe>`
           : page === "notes" ? `<iframe class="inline-panel-frame" id="inlineNotesFrame" src="notes.html" title="${escapeText(t("nav.notes"))}"></iframe>`
           : page === "moments" ? `<iframe class="inline-panel-frame" id="inlineMomentsFrame" src="moments.html" title="${escapeText(t("nav.moments"))}"></iframe>`
+          : page === "qroost" ? `<iframe class="inline-panel-frame" id="inlineQroostFrame" src="qroost.html" title="${escapeText(t("nav.qroost"))}"></iframe>`
           : page === "messages" && groupChat.groupId ? groupChat.view() : page === "messages" && direct.peer ? direct.view() : page === "messages" && selfOpen ? selfChatView() : page === "discover" ? discoveryView() : page === "settings" ? settingsView() : page === "profile" ? profileView() : page === "contacts" ? contactsPageView() : page === "about" ? aboutView() : `<section class="empty"><div class="empty-mark">${icon("spark")}</div><h2>${current.heading()}</h2><p>${current.copy()}</p></section>`}
       </main>
     </div>`);
@@ -6778,8 +6785,13 @@ app.addEventListener("click", (event) => {
   }
   if (action?.dataset.action === 'open-qroost-exp' || action?.dataset.action === 'open-qroost') {
     menuOpen = false;
-    render();
-    void openQroostWindow().catch((error) => workspace.notify(displayError(error)));
+    if (panelMode === 'inline') {
+      page = 'qroost';
+      render();
+    } else {
+      render();
+      void openQroostWindow().catch((error) => workspace.notify(displayError(error)));
+    }
     return;
   }
   if (action?.dataset.action === 'open-moments') {

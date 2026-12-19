@@ -674,7 +674,7 @@ const dict: Record<string, Entry> = {
   '单列': { zh: '单列', tw: '單欄', en: 'Single' },
   '多列': { zh: '多列', tw: '多欄', en: 'Columns' },
   '刚刚': { zh: '刚刚', tw: '剛剛', en: 'just now' },
-  'exp.panelMode': { zh: '任务 / 笔记显示方式', tw: '任務 / 筆記顯示方式', en: 'Tasks / notes display mode' },
+  'exp.panelMode': { zh: '任务 / 笔记 / 共享目录显示方式', tw: '任務 / 筆記 / 共享目錄顯示方式', en: 'Tasks / notes / shared folders display mode' },
   'exp.panelModeDesc': { zh: '选择在主程序内容区显示，还是使用独立窗口。主程序内显示便于多任务切换，独立窗口便于分屏。', tw: '選擇在主程式內容區顯示，或使用獨立視窗。主程式內顯示便於多任務切換，獨立視窗便於分屏。', en: 'Show tasks and notes inside the main window or in separate windows. In-app is easier to switch; separate windows are easier to arrange side by side.' },
   'exp.panelMode.inline': { zh: '主程序内显示', tw: '主程式內顯示', en: 'Inside main window' },
   'exp.panelMode.window': { zh: '独立窗口', tw: '獨立視窗', en: 'Separate window' },

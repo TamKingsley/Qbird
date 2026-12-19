@@ -6,12 +6,23 @@
 import "./style.css";
 import "./qroost.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { initTheme } from "./theme";
 import { installNativeMenuGuard } from "./native_menu_guard";
+import { showConfirm } from "./notes_dialog";
 
 void initTheme();
 installNativeMenuGuard();
+
+/// Push from the backend: the owner's grants changed (or a remote peer sent
+/// `QroostChanged`). Refresh the visible tab without a manual click.
+if (isTauri()) {
+  void listen("qbird://qroost-changed", () => {
+    if (tab === "received") void refreshReceived();
+    else void refreshMine();
+  });
+}
 
 type QroostShare = {
   id: string;
@@ -191,6 +202,56 @@ async function browseSelect(share: QroostReceived, path: string): Promise<void> 
     entries = [];
     browseNotice = displayError(error);
   }
+  render();
+}
+
+/// Opens a share file in its default program (downloading first when needed).
+/// With `readwrite` the user can edit the local copy and send it back.
+async function openEntry(entry: QroostEntry): Promise<void> {
+  if (!isTauri() || !selectedShare) return;
+  busy = true;
+  browseNotice = `正在打开 ${entry.name}…`;
+  render();
+  try {
+    const opened = await invoke<{ local_path: string; sha256: string; size: number }>(
+      "v1_qroost_open_file",
+      {
+        owner: selectedShare.owner,
+        shareId: selectedShare.share_id,
+        path: entry.path,
+        shareName: selectedShare.name,
+        remoteSha256: entry.sha256 ?? null,
+      },
+    );
+    browseNotice = `已用默认程序打开：${opened.local_path}`;
+  } catch (error) {
+    browseNotice = displayError(error);
+  }
+  busy = false;
+  render();
+}
+
+/// Sends the edited local copy back to the owner (readwrite only).
+async function uploadEdited(entry: QroostEntry): Promise<void> {
+  if (!isTauri() || !selectedShare) return;
+  busy = true;
+  browseNotice = `正在回写 ${entry.name}…`;
+  render();
+  try {
+    await invoke("v1_qroost_upload_local", {
+      owner: selectedShare.owner,
+      shareId: selectedShare.share_id,
+      path: entry.path,
+      shareName: selectedShare.name,
+    });
+    browseNotice = `已回写：${entry.name}`;
+    busy = false;
+    await browseSelect(selectedShare, browsePath);
+    return;
+  } catch (error) {
+    browseNotice = displayError(error);
+  }
+  busy = false;
   render();
 }
 
@@ -381,7 +442,8 @@ function renderReceived(): string {
           .join("");
 
   let browse = "";
-  if (selectedShare) {
+  const share = selectedShare;
+  if (share) {
     const crumbs = browsePath.split("/").filter(Boolean);
     const crumbHtml = crumbs
       .map((segment, index) => {
@@ -389,22 +451,24 @@ function renderReceived(): string {
         return `<button data-dir="${esc(path)}">${esc(segment)}</button><span class="qr-muted">/</span>`;
       })
       .join("");
-    const canWrite = selectedShare.permission === "readwrite";
+    const canWrite = share.permission === "readwrite";
     const rows =
       entries.length === 0
         ? `<tr><td colspan="4" class="qr-empty">${browseNotice ? esc(browseNotice) : "目录为空"}</td></tr>`
         : entries
             .map(
               (entry) => `
-          <tr>
+          <tr data-row-path="${esc(entry.path)}">
             <td><span class="qr-file">${entry.dir ? "📁" : "📄"} ${esc(entry.name)}</span></td>
             <td class="qr-muted">${entry.dir ? "目录" : fmtBytes(entry.size)}</td>
             <td class="qr-muted">${new Date(entry.mtime * 1000).toLocaleString()}</td>
-            <td style="text-align:right">
+            <td style="text-align:right;white-space:nowrap">
               ${
                 entry.dir
                   ? `<button class="qr-btn" data-dir="${esc(entry.path)}">进入</button>`
-                  : `<button class="qr-btn" data-download="${esc(entry.path)}">下载</button>`
+                  : `<button class="qr-btn" data-open-file="${esc(entry.path)}" title="点击打开">打开</button>
+                     <button class="qr-btn" data-download="${esc(entry.path)}">下载</button>
+                     ${share.permission === "readwrite" ? `<button class="qr-btn primary" data-upload-local="${esc(entry.path)}" title="把本地编辑后的副本写回共享">回写</button>` : ""}`
               }
             </td>
           </tr>`,
@@ -413,7 +477,7 @@ function renderReceived(): string {
     browse = `
       <div style="margin-top:16px">
         <div class="qr-crumb">
-          <span>📄 ${esc(selectedShare.name)} · 来自 ${esc(selectedShare.owner_name)}</span>
+          <span>📄 ${esc(share.name)} · 来自 ${esc(share.owner_name)}</span>
           <button data-dir="">根目录</button>
           ${crumbs.length ? `<span class="qr-muted">/</span>${crumbHtml}` : ""}
           <span class="qr-spacer" style="flex:1"></span>
@@ -424,6 +488,7 @@ function renderReceived(): string {
           <tr><th>名称</th><th>大小</th><th>修改时间</th><th style="text-align:right">操作</th></tr>
           ${rows}
         </table>
+        <div class="qr-muted" style="margin-top:8px">提示：双击文件也可直接打开；「读写」权限下打开并编辑后点「回写」即可保存回共享。</div>
       </div>`;
   }
 
@@ -462,14 +527,14 @@ async function setGrant(
 
 app.addEventListener("click", (event) => {
   const target = (event.target as HTMLElement).closest<HTMLElement>(
-    "[data-tab],[data-action],[data-share-toggle],[data-share-delete],[data-grant-remove],[data-add-grant],[data-open-share],[data-dir],[data-download]",
+    "[data-tab],[data-action],[data-share-toggle],[data-share-delete],[data-grant-remove],[data-add-grant],[data-open-share],[data-dir],[data-download],[data-open-file],[data-upload-local]",
   );
   if (!target) return;
   if (target.dataset.tab === "mine" || target.dataset.tab === "received") {
     tab = target.dataset.tab;
     notice = "";
     render();
-    if (tab === "received" && received.length === 0) void refreshReceived();
+    if (tab === "received") void refreshReceived();
     return;
   }
   const action = target.dataset.action;
@@ -502,13 +567,16 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (target.dataset.shareDelete) {
-    if (!confirm("删除这个共享？仅删除配置，不会删除本地目录里的文件。")) return;
-    void invoke("v1_qroost_delete_share", { id: target.dataset.shareDelete })
-      .then(() => refreshMine())
-      .catch((error) => {
-        notice = displayError(error);
-        render();
-      });
+    const shareId = target.dataset.shareDelete;
+    void showConfirm("删除这个共享？仅删除配置，不会删除本地目录里的文件。").then((ok) => {
+      if (!ok) return;
+      return invoke("v1_qroost_delete_share", { id: shareId })
+        .then(() => refreshMine())
+        .catch((error) => {
+          notice = displayError(error);
+          render();
+        });
+    });
     return;
   }
   if (target.dataset.grantRemove) {
@@ -561,6 +629,16 @@ app.addEventListener("click", (event) => {
   if (target.dataset.download) {
     const entry = entries.find((item) => item.path === target.dataset.download);
     if (entry) void downloadEntry(entry);
+    return;
+  }
+  if (target.dataset.openFile) {
+    const entry = entries.find((item) => item.path === target.dataset.openFile);
+    if (entry) void openEntry(entry);
+    return;
+  }
+  if (target.dataset.uploadLocal) {
+    const entry = entries.find((item) => item.path === target.dataset.uploadLocal);
+    if (entry) void uploadEdited(entry);
   }
 });
 
@@ -609,6 +687,16 @@ app.addEventListener("change", (event) => {
   if (target.matches("input[data-field='new-path']")) {
     newPath = (target as HTMLInputElement).value;
   }
+});
+
+app.addEventListener("dblclick", (event) => {
+  const row = (event.target as HTMLElement).closest<HTMLElement>("tr[data-row-path]");
+  if (!row || !selectedShare) return;
+  const path = row.dataset.rowPath ?? "";
+  const entry = entries.find((item) => item.path === path);
+  if (!entry) return;
+  if (entry.dir) void browseSelect(selectedShare, entry.path);
+  else void openEntry(entry);
 });
 
 void refreshMine();

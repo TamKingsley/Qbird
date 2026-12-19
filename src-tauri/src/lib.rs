@@ -382,6 +382,7 @@ pub fn run() {
             app_state::watch_listener(app.handle().clone());
             setup_tray(app.handle())?;
             notice::attach(app.handle().clone());
+            qroost::install(app.handle().clone());
             shake::attach(app.handle().clone());
             install_close_behavior(app.handle());
             Ok(())
@@ -504,6 +505,8 @@ pub fn run() {
             qroost::v1_qroost_refresh_received,
             qroost::v1_qroost_browse,
             qroost::v1_qroost_download,
+            qroost::v1_qroost_open_file,
+            qroost::v1_qroost_upload_local,
             qroost::v1_qroost_upload,
             app_state::v1_scan_blacklist,
             app_state::v1_set_scan_blacklist,

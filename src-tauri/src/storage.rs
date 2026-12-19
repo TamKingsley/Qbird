@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 40;
+const SCHEMA_VERSION: i64 = 41;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -1537,6 +1537,25 @@ impl Store {
                     PRIMARY KEY(owner, share_id)
                  );
                  PRAGMA user_version = 40;")?;
+            transaction.commit()?;
+        }
+        if version < 41 {
+            // Local copies of files downloaded from a shared directory, keyed by
+            // owner/share/relative path. Used to open files in place and to send
+            // the last-read hash back as `base_sha256` for conflict detection.
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS qroost_downloads (
+                    owner TEXT NOT NULL CHECK(length(owner) = 64),
+                    share_id TEXT NOT NULL CHECK(length(share_id) = 32),
+                    rel_path TEXT NOT NULL CHECK(length(rel_path) BETWEEN 1 AND 512),
+                    local_path TEXT NOT NULL CHECK(length(local_path) <= 1024),
+                    sha256 TEXT NOT NULL CHECK(length(sha256) = 64),
+                    size INTEGER NOT NULL CHECK(size >= 0),
+                    downloaded_at INTEGER NOT NULL,
+                    PRIMARY KEY(owner, share_id, rel_path)
+                 );
+                 PRAGMA user_version = 41;")?;
             transaction.commit()?;
         }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
@@ -6442,6 +6461,39 @@ impl Store {
             },
         )))?;
         rows.collect()
+    }
+
+    /// Records one downloaded share file so it can be opened and edited locally.
+    pub fn qroost_record_download(&self, owner: &str, share_id: &str, rel_path: &str,
+        local_path: &str, sha256: &str, size: i64, now: i64) -> Result<()> {
+        if !valid_fingerprint(owner) || !valid_group_id(share_id)
+            || rel_path.is_empty() || rel_path.len() > 512
+            || local_path.is_empty() || local_path.len() > 1024
+            || !valid_sha256(sha256) || size < 0 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.connection.execute(
+            "INSERT INTO qroost_downloads(owner, share_id, rel_path, local_path, sha256, size, downloaded_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(owner, share_id, rel_path) DO UPDATE SET
+                local_path = excluded.local_path, sha256 = excluded.sha256,
+                size = excluded.size, downloaded_at = excluded.downloaded_at",
+            params![owner, share_id, rel_path, local_path, sha256, size, now])?;
+        Ok(())
+    }
+
+    pub fn qroost_download(&self, owner: &str, share_id: &str, rel_path: &str)
+        -> Result<Option<(String, String, i64)>> {
+        if !valid_fingerprint(owner) || !valid_group_id(share_id)
+            || rel_path.is_empty() || rel_path.len() > 512 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.connection.query_row(
+            "SELECT local_path, sha256, size FROM qroost_downloads
+             WHERE owner = ?1 AND share_id = ?2 AND rel_path = ?3",
+            params![owner, share_id, rel_path],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()
     }
 }
 

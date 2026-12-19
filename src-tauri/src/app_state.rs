@@ -533,7 +533,7 @@ pub fn v1_reveal_attachment(state: tauri::State<'_, AppState>, message_id: Strin
 /// comes from the local database, never from UI input, but it still derives from a
 /// peer-supplied file name, so it must never pass through the command interpreter:
 /// `cmd /C start` would treat `&`, `%` or `^` inside the name as shell syntax.
-fn open_path(path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn open_path(path: &std::path::Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::ffi::OsStrExt;

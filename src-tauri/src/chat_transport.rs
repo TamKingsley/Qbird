@@ -505,6 +505,9 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 return Ok(());
             }
             Payload::QroostWrite { id, share_id, path, size, sha256, base_sha256 } => {
+                // Authorization is keyed by the TLS-authenticated peer fingerprint
+                // (`peer` comes from the pinned client certificate), never by the
+                // source IP address or a payload-claimed identity.
                 let grant = qroost_authorized_grant(store, &self_id, &share_id, &peer)?;
                 let Some((grant, root)) = grant else {
                     let reply = Payload::QroostWriteReject { id, reason: "untrusted".into() };
@@ -602,6 +605,12 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 };
                 gate.outbound(&done)?;
                 protocol::write_frame(&mut stream, &done)?;
+            }
+            Payload::QroostChanged { id } => {
+                // The owner's grants for us changed. Acknowledge and let the open
+                // window refresh promptly instead of waiting for a manual refresh.
+                acknowledge(&mut stream, &mut gate, &id)?;
+                crate::qroost::notify_changed();
             }
             _ => return Err(invalid("unexpected payload").into()),
         }
@@ -1808,6 +1817,21 @@ pub fn qroost_download(identity: &Identity, peer: &str, address: SocketAddr, sha
     let actual = files::sha256_file(partial).map_err(|_| invalid("share download unreadable"))?;
     if actual != sha256 { return Err(invalid("share download checksum mismatch").into()); }
     Ok((size, sha256))
+}
+
+/// Owner -> granted peer: the shares visible to `peer` changed; the receiver
+/// emits a UI event and refreshes its cached list without a manual click.
+pub fn qroost_notify_changed(identity: &Identity, peer: &str, address: SocketAddr) -> ChatResult<()> {
+    if address.port() == 0 || !crate::address::is_unicast(address.ip()) { return Err(invalid("invalid address").into()); }
+    let id = format!("qroost-changed-{}", unix_now());
+    let payload = Payload::QroostChanged { id: id.clone() };
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
+    gate.outbound(&payload)?;
+    protocol::write_frame(&mut stream, &payload)?;
+    let ack = protocol::read_frame(&mut stream)?;
+    gate.inbound(&ack)?;
+    if ack != (Payload::Ack { id }) { return Err(invalid("qroost change not acknowledged").into()); }
+    Ok(())
 }
 
 /// Uploads one local file into a `readwrite` share on the peer. `base_sha256`

@@ -198,6 +198,8 @@ pub enum Payload {
     QroostWriteReject { id: String, reason: String },
     /// Terminal result of a write after the chunk stream was consumed.
     QroostWriteResult { id: String, ok: bool, reason: Option<String> },
+    /// Owner -> granted peers: my share/grants changed; re-query `QroostShares`.
+    QroostChanged { id: String },
     /// The sender removed the receiver from its contact list. `at` is the
     /// sender's removal time; the receiver uses it to mark the sender as a
     /// removed peer and surface a "removed you" banner. Control only: it never
@@ -571,6 +573,7 @@ fn validate(payload: &Payload) -> io::Result<()> {
         Payload::QroostWriteReject { id, reason } if valid_id(id) && valid_reject_reason(reason) => Ok(()),
         Payload::QroostWriteResult { id, reason, .. }
             if valid_id(id) && reason.as_deref().is_none_or(valid_reject_reason) => Ok(()),
+        Payload::QroostChanged { id } if valid_id(id) => Ok(()),
         _ => Err(invalid("invalid message payload")),
     }
 }
@@ -1115,5 +1118,12 @@ mod tests {
                 quota_bytes: 0, used_bytes: 0, group_id: None, group_name: None,
             }],
         }).is_err());
+
+        // Change notifications round-trip and still require a valid id.
+        let changed = Payload::QroostChanged { id: "qr-changed-1".into() };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &changed).unwrap();
+        assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), changed);
+        assert!(write_frame(Vec::new(), &Payload::QroostChanged { id: String::new() }).is_err());
     }
 }
