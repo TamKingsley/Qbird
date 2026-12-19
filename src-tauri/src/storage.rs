@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 38;
+const SCHEMA_VERSION: i64 = 39;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -541,6 +541,34 @@ pub struct Message {
     pub created_at: i64,
     pub status: String,
 }
+
+/// One QRoost shared directory. `root_path` is local-only and never sent on the wire.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct QroostShare {
+    pub id: String,
+    pub name: String,
+    pub root_path: String,
+    pub active: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// One recipient authorization on a QRoost share: a verified peer or a group
+/// owned by this identity, with a read/readwrite permission and a write quota.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct QroostGrant {
+    pub share_id: String,
+    pub principal_kind: String,
+    pub principal: String,
+    pub permission: String,
+    pub quota_bytes: i64,
+    pub used_bytes: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Upper bound for one grant's storage quota (1 TiB). 0 means "no limit".
+pub const MAX_QROOST_QUOTA: i64 = 1 << 40;
 
 /// Local SQLite storage. Database contents are not encrypted by this module.
 pub struct Store {
@@ -1432,6 +1460,37 @@ impl Store {
                     at INTEGER NOT NULL
                  );
                  PRAGMA user_version = 38;")?;
+            transaction.commit()?;
+        }
+        if version < 39 {
+            // QRoost (experimental shared directories): a share is one local
+            // directory plus per-recipient grants. `root_path` never leaves this
+            // machine; grants reference a verified peer fingerprint or a group id
+            // owned by this identity.
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS qroost_shares (
+                    id TEXT PRIMARY KEY NOT NULL CHECK(length(id) = 32),
+                    name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 128),
+                    root_path TEXT NOT NULL UNIQUE CHECK(length(root_path) BETWEEN 1 AND 240),
+                    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS qroost_grants (
+                    share_id TEXT NOT NULL REFERENCES qroost_shares(id) ON DELETE CASCADE,
+                    principal_kind TEXT NOT NULL CHECK(principal_kind IN ('peer', 'group')),
+                    principal TEXT NOT NULL,
+                    permission TEXT NOT NULL CHECK(permission IN ('read', 'readwrite')),
+                    quota_bytes INTEGER NOT NULL CHECK(quota_bytes >= 0),
+                    used_bytes INTEGER NOT NULL DEFAULT 0 CHECK(used_bytes >= 0),
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY(share_id, principal_kind, principal),
+                    CHECK( (principal_kind = 'peer' AND length(principal) = 64)
+                        OR (principal_kind = 'group' AND length(principal) = 32) )
+                 );
+                 PRAGMA user_version = 39;")?;
             transaction.commit()?;
         }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
@@ -6044,6 +6103,160 @@ impl Store {
             params![id, peer, body, created_at],
         )? == 1)
     }
+
+    // ----- QRoost (experimental shared directories) -----
+
+    fn map_qroost_share(row: &rusqlite::Row<'_>) -> Result<QroostShare> {
+        Ok(QroostShare {
+            id: row.get(0)?, name: row.get(1)?, root_path: row.get(2)?,
+            active: row.get::<_, i64>(3)? == 1, created_at: row.get(4)?, updated_at: row.get(5)?,
+        })
+    }
+
+    fn map_qroost_grant(row: &rusqlite::Row<'_>) -> Result<QroostGrant> {
+        Ok(QroostGrant {
+            share_id: row.get(0)?, principal_kind: row.get(1)?, principal: row.get(2)?,
+            permission: row.get(3)?, quota_bytes: row.get(4)?, used_bytes: row.get(5)?,
+            created_at: row.get(6)?, updated_at: row.get(7)?,
+        })
+    }
+
+    pub fn qroost_list_shares(&self) -> Result<Vec<QroostShare>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, root_path, active, created_at, updated_at FROM qroost_shares
+             ORDER BY updated_at DESC, id")?;
+        let rows = statement.query_map([], Self::map_qroost_share)?;
+        rows.collect()
+    }
+
+    pub fn qroost_share(&self, id: &str) -> Result<Option<QroostShare>> {
+        if !valid_group_id(id) { return Err(rusqlite::Error::InvalidQuery); }
+        self.connection.query_row(
+            "SELECT id, name, root_path, active, created_at, updated_at FROM qroost_shares WHERE id = ?1",
+            [id], Self::map_qroost_share,
+        ).optional()
+    }
+
+    /// Creates one shared directory. `root_path` is the local path (never sent
+    /// on the wire); the same directory cannot be shared twice.
+    pub fn qroost_create_share(&self, name: &str, root_path: &str, now: i64) -> Result<QroostShare> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 128
+            || root_path.is_empty() || root_path.len() > 240 || root_path.contains('\0') {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM qroost_shares WHERE root_path = ?1)", [root_path], |row| row.get(0))?;
+        if taken { return Err(rusqlite::Error::InvalidQuery); }
+        let id: String = tx.query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))?;
+        tx.execute(
+            "INSERT INTO qroost_shares(id, name, root_path, active, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+            params![id, name, root_path, now])?;
+        tx.commit()?;
+        Ok(QroostShare { id, name: name.to_owned(), root_path: root_path.to_owned(), active: true, created_at: now, updated_at: now })
+    }
+
+    /// Renames a share or flips its active/paused state.
+    pub fn qroost_update_share(&self, id: &str, name: &str, active: bool, now: i64) -> Result<bool> {
+        let name = name.trim();
+        if !valid_group_id(id) || name.is_empty() || name.chars().count() > 128 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(self.connection.execute(
+            "UPDATE qroost_shares SET name = ?2, active = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, name, if active { 1 } else { 0 }, now])? == 1)
+    }
+
+    /// Removes one share and its grants. Local files are never touched.
+    pub fn qroost_delete_share(&self, id: &str) -> Result<bool> {
+        if !valid_group_id(id) { return Err(rusqlite::Error::InvalidQuery); }
+        Ok(self.connection.execute("DELETE FROM qroost_shares WHERE id = ?1", [id])? == 1)
+    }
+
+    pub fn qroost_grants(&self, share_id: &str) -> Result<Vec<QroostGrant>> {
+        if !valid_group_id(share_id) { return Err(rusqlite::Error::InvalidQuery); }
+        let mut statement = self.connection.prepare(
+            "SELECT share_id, principal_kind, principal, permission, quota_bytes, used_bytes,
+                    created_at, updated_at
+             FROM qroost_grants WHERE share_id = ?1 ORDER BY created_at, principal")?;
+        let rows = statement.query_map([share_id], Self::map_qroost_grant)?;
+        rows.collect()
+    }
+
+    pub fn qroost_grant(&self, share_id: &str, kind: &str, principal: &str) -> Result<Option<QroostGrant>> {
+        if !valid_group_id(share_id) || !valid_qroost_principal(kind, principal) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.connection.query_row(
+            "SELECT share_id, principal_kind, principal, permission, quota_bytes, used_bytes,
+                    created_at, updated_at
+             FROM qroost_grants WHERE share_id = ?1 AND principal_kind = ?2 AND principal = ?3",
+            params![share_id, kind, principal], Self::map_qroost_grant,
+        ).optional()
+    }
+
+    /// Creates or updates one grant. Peers must be verified contacts; a group
+    /// grant is only allowed when `self_id` is that group's owner (the quota
+    /// pool and the directory source of truth live on the owner's machine).
+    pub fn qroost_set_grant(
+        &self, self_id: &str, share_id: &str, kind: &str, principal: &str,
+        permission: &str, quota_bytes: i64, now: i64,
+    ) -> Result<QroostGrant> {
+        if !valid_fingerprint(self_id) || !valid_group_id(share_id)
+            || !valid_qroost_principal(kind, principal)
+            || !matches!(permission, "read" | "readwrite")
+            || !(0..=MAX_QROOST_QUOTA).contains(&quota_bytes) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM qroost_shares WHERE id = ?1)", [share_id], |row| row.get(0))?;
+        if !exists { return Err(rusqlite::Error::InvalidQuery); }
+        if kind == "peer" {
+            let verified: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM contacts WHERE fingerprint = ?1 AND trust_state = 'verified')",
+                [principal], |row| row.get(0))?;
+            if !verified { return Err(rusqlite::Error::InvalidQuery); }
+        } else {
+            let role: Option<String> = tx.query_row(
+                "SELECT role FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1",
+                params![principal, self_id], |row| row.get(0)).optional()?;
+            if role.as_deref() != Some("owner") { return Err(rusqlite::Error::InvalidQuery); }
+        }
+        tx.execute(
+            "INSERT INTO qroost_grants(share_id, principal_kind, principal, permission, quota_bytes, used_bytes, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)
+             ON CONFLICT(share_id, principal_kind, principal) DO UPDATE SET
+                permission = excluded.permission,
+                quota_bytes = excluded.quota_bytes,
+                updated_at = excluded.updated_at",
+            params![share_id, kind, principal, permission, quota_bytes, now])?;
+        tx.execute("UPDATE qroost_shares SET updated_at = ?2 WHERE id = ?1", params![share_id, now])?;
+        let grant = tx.query_row(
+            "SELECT share_id, principal_kind, principal, permission, quota_bytes, used_bytes,
+                    created_at, updated_at
+             FROM qroost_grants WHERE share_id = ?1 AND principal_kind = ?2 AND principal = ?3",
+            params![share_id, kind, principal], Self::map_qroost_grant)?;
+        tx.commit()?;
+        Ok(grant)
+    }
+
+    pub fn qroost_remove_grant(&self, share_id: &str, kind: &str, principal: &str, now: i64) -> Result<bool> {
+        if !valid_group_id(share_id) || !valid_qroost_principal(kind, principal) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let removed = tx.execute(
+            "DELETE FROM qroost_grants WHERE share_id = ?1 AND principal_kind = ?2 AND principal = ?3",
+            params![share_id, kind, principal])? == 1;
+        if removed {
+            tx.execute("UPDATE qroost_shares SET updated_at = ?2 WHERE id = ?1", params![share_id, now])?;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
 }
 
 /// Sum of regular file sizes below `dir`; unreadable entries are ignored and the
@@ -6258,6 +6471,15 @@ fn valid_username(value: &str) -> bool {
 /// Group ids are random 128-bit values, never derived from a fingerprint.
 fn valid_group_id(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A QRoost grant principal is a verified peer fingerprint or a group id.
+fn valid_qroost_principal(kind: &str, principal: &str) -> bool {
+    match kind {
+        "peer" => valid_fingerprint(principal),
+        "group" => valid_group_id(principal),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -9116,5 +9338,57 @@ mod tests {
         assert_eq!(store.get_setting("lock_hash").unwrap(), None);
         assert!(store.set_setting("", Some("x")).is_err());
         assert!(store.get_setting(&"k".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn qroost_shares_and_grants_roundtrip_with_ownership_rules() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let bob = "b".repeat(64);
+        let carol = "c".repeat(64);
+        store.add_candidate(&bob, "Bob").unwrap();
+        store.confirm_candidate(&bob).unwrap();
+        store.add_candidate(&carol, "Carol").unwrap();
+        store.confirm_candidate(&carol).unwrap();
+
+        let share = store.qroost_create_share("项目文档", "/work/docs", 10).unwrap();
+        assert_eq!(share.id.len(), 32);
+        assert!(share.active);
+        assert_eq!(store.qroost_list_shares().unwrap().len(), 1);
+        // The same local directory cannot be shared twice.
+        assert!(store.qroost_create_share("dup", "/work/docs", 11).is_err());
+        assert!(store.qroost_create_share("", "/other", 11).is_err());
+
+        // Peer grant: verified contact only.
+        let grant = store.qroost_set_grant(&me, &share.id, "peer", &bob, "readwrite", 4096, 12).unwrap();
+        assert_eq!((grant.permission.as_str(), grant.quota_bytes), ("readwrite", 4096));
+        let unverified = "d".repeat(64);
+        assert!(store.qroost_set_grant(&me, &share.id, "peer", &unverified, "read", 1, 13).is_err());
+        // Updating keeps one row and replaces permission/quota.
+        let updated = store.qroost_set_grant(&me, &share.id, "peer", &bob, "read", 1024, 14).unwrap();
+        assert_eq!((updated.permission.as_str(), updated.quota_bytes), ("read", 1024));
+        assert_eq!(store.qroost_grants(&share.id).unwrap().len(), 1);
+        assert!(store.qroost_set_grant(&me, &share.id, "peer", &bob, "admin", 1, 15).is_err());
+        assert!(store.qroost_set_grant(&me, &share.id, "peer", &bob, "read", -1, 15).is_err());
+
+        // Group grant: only the group's owner may create one.
+        let group = store.create_group(&me, "team", &[bob.clone()], 16).unwrap();
+        assert_eq!(store.qroost_set_grant(&me, &share.id, "group", &group.id, "read", 0, 17).unwrap().permission, "read");
+        // Bob is only a member of that group, so he cannot grant it on his own share.
+        let his_share = store.qroost_create_share("bob-docs", "/bob/docs", 18).unwrap();
+        assert!(store.qroost_set_grant(&bob, &his_share.id, "group", &group.id, "read", 0, 19).is_err());
+        // A group id that is not a group is rejected.
+        assert!(store.qroost_set_grant(&me, &share.id, "group", &"1".repeat(32), "read", 0, 19).is_err());
+
+        // Removing a grant leaves the share; deleting a share removes grants only.
+        assert!(store.qroost_remove_grant(&share.id, "peer", &bob, 20).unwrap());
+        assert!(!store.qroost_remove_grant(&share.id, "peer", &bob, 21).unwrap());
+        assert!(store.qroost_update_share(&share.id, "改名", false, 22).unwrap());
+        let paused = store.qroost_share(&share.id).unwrap().unwrap();
+        assert_eq!((paused.name.as_str(), paused.active), ("改名", false));
+        assert!(store.qroost_delete_share(&share.id).unwrap());
+        assert!(store.qroost_share(&share.id).unwrap().is_none());
+        assert!(store.qroost_grants(&share.id).unwrap().is_empty());
+        assert_eq!(store.qroost_list_shares().unwrap().len(), 1);
     }
 }

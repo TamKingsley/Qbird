@@ -13,6 +13,7 @@ mod notes;
 mod tasks;
 mod moments;
 mod notes_reminder;
+pub mod qroost;
 pub mod notice;
 mod titlebar;
 mod tray_lang;
@@ -492,6 +493,13 @@ pub fn run() {
             moments::v1_moments_inspect_archive,
             moments::v1_moments_import_archive,
             moments::v1_moments_open_window,
+            qroost::v1_qroost_list_shares,
+            qroost::v1_qroost_create_share,
+            qroost::v1_qroost_update_share,
+            qroost::v1_qroost_delete_share,
+            qroost::v1_qroost_grants,
+            qroost::v1_qroost_set_grant,
+            qroost::v1_qroost_remove_grant,
             app_state::v1_scan_blacklist,
             app_state::v1_set_scan_blacklist,
             app_state::v1_scan_range,

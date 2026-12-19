@@ -126,8 +126,8 @@ let avatarUrl: string | null = null;
 let avatarNotice = "";
 let avatarBusy = false;
 type ComposerSettings = { send_shortcut: string; rows: number };
-type ExperimentSettings = { group_file_quote: boolean; notes: boolean; tasks: boolean; moments: boolean };
-let experiments: ExperimentSettings = { group_file_quote: false, notes: true, tasks: false, moments: false };
+type ExperimentSettings = { group_file_quote: boolean; notes: boolean; tasks: boolean; moments: boolean; qroost: boolean };
+let experiments: ExperimentSettings = { group_file_quote: false, notes: true, tasks: false, moments: false, qroost: false };
 let experimentNotice = "";
 /// Soft red-dot on the moments rail entry (no popup, no sound, no tray).
 let momentsBadge = false;
@@ -2480,6 +2480,8 @@ function experimentalSettingsHtml(): string {
       <p>${t("exp.tasksDesc")}</p>
       <p><label><input id="experiment-moments" type="checkbox" ${experiments.moments ? "checked" : ""}> ${t("exp.momentsRail")}</label></p>
       <p>${t("exp.momentsDesc")}</p>
+      <p><label><input id="experiment-qroost" type="checkbox" ${experiments.qroost ? "checked" : ""}> ${t("exp.qroostRail")}</label></p>
+      <p>${t("exp.qroostDesc")}</p>
       <p><label for="experiment-panel-mode">${t("exp.panelMode")}</label></p>
       <p><select id="experiment-panel-mode">
         <option value="inline" ${panelMode === "inline" ? "selected" : ""}>${t("exp.panelMode.inline")}</option>
@@ -2943,6 +2945,8 @@ async function saveExperiments(): Promise<void> {
     app.querySelector<HTMLInputElement>("#experiment-tasks")?.checked ?? experiments.tasks;
   const momentsEnabled =
     app.querySelector<HTMLInputElement>("#experiment-moments")?.checked ?? experiments.moments;
+  const qroostEnabled =
+    app.querySelector<HTMLInputElement>("#experiment-qroost")?.checked ?? experiments.qroost;
   const modeSel = app.querySelector<HTMLSelectElement>("#experiment-panel-mode")?.value;
   try {
     experiments = await invoke<ExperimentSettings>("v1_set_experiment_settings", {
@@ -2950,6 +2954,7 @@ async function saveExperiments(): Promise<void> {
       notes: notesEnabled,
       tasks: tasksEnabled,
       moments: momentsEnabled,
+      qroost: qroostEnabled,
     });
     setNotesExperimentEnabled(experiments.notes);
     setMomentsExperimentEnabled(experiments.moments);
