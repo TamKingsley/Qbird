@@ -1,5 +1,5 @@
 //! Direct-message and file transport primitives. Content is never sent outside TLS.
-use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write}, net::{SocketAddr, TcpStream}, path::PathBuf, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write}, net::{SocketAddr, TcpStream}, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use rustls::{ClientConnection, ServerConnection, StreamOwned, pki_types::ServerName};
 use crate::{certificate, files, identity::Identity, protocol::{self, Payload, ReadyGate}, shake, storage::{DirectMessage, FileOfferDecision, GroupFileDecision, GroupDispatch, IncomingResult, Store}, tls};
 
@@ -450,6 +450,158 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 // and its composer closes without a manual reopen.
                 crate::notice::contact_removed(&peer, at);
                 crate::log_info!("contact removal accepted from {}", &peer[..peer.len().min(16)]);
+            }
+            Payload::QroostShares { id } => {
+                let shares = store.lock().map_err(|_| invalid("store unavailable"))?
+                    .qroost_visible_infos(&self_id, &peer)
+                    .map_err(|_| invalid("qroost shares unavailable"))?;
+                let reply = Payload::QroostSharesResult { id, shares };
+                gate.outbound(&reply)?;
+                protocol::write_frame(&mut stream, &reply)?;
+            }
+            Payload::QroostBrowse { id, share_id, path } => {
+                let entries = match qroost_authorized_grant(store, &self_id, &share_id, &peer)? {
+                    Some((_, root)) => qroost_resolve(&root, &path)
+                        .and_then(|dir| qroost_list_dir(&root, &dir, &path).ok())
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                let reply = Payload::QroostListing { id, share_id, path, entries };
+                gate.outbound(&reply)?;
+                protocol::write_frame(&mut stream, &reply)?;
+            }
+            Payload::QroostRead { id, share_id, path, offset } => {
+                let grant = qroost_authorized_grant(store, &self_id, &share_id, &peer)?;
+                let Some((_, root)) = grant else {
+                    // Denied: answer with a zero-size `QroostFile` and end.
+                    let reply = Payload::QroostFile { id, size: 0, sha256: "0".repeat(64) };
+                    gate.outbound(&reply)?;
+                    protocol::write_frame(&mut stream, &reply)?;
+                    return Ok(());
+                };
+                let Some(target) = qroost_resolve(&root, &path) else { return Err(invalid("invalid share path").into()); };
+                let metadata = fs::metadata(&target).map_err(|_| invalid("share file missing"))?;
+                if !metadata.is_file() || metadata.len() == 0 || metadata.len() > protocol::MAX_FILE_BYTES {
+                    return Err(invalid("share file unsupported").into());
+                }
+                let size = metadata.len();
+                let sha256 = files::sha256_file(&target).map_err(|_| invalid("share hash failed"))?;
+                let reply = Payload::QroostFile { id: id.clone(), size, sha256 };
+                gate.outbound(&reply)?;
+                protocol::write_frame(&mut stream, &reply)?;
+                let mut file = File::open(&target)?;
+                if offset > 0 { file.seek(SeekFrom::Start(offset))?; }
+                let mut buffer = vec![0u8; CHUNK_SIZE];
+                let mut sent = offset;
+                while sent < size {
+                    let wanted = std::cmp::min(CHUNK_SIZE as u64, size - sent) as usize;
+                    let read = file.read(&mut buffer[..wanted])?;
+                    if read == 0 { break; }
+                    stream.sock.touch_chunk();
+                    write_chunk(&mut stream, &buffer[..read])?;
+                    sent += read as u64;
+                }
+                write_chunk(&mut stream, &[])?;
+                return Ok(());
+            }
+            Payload::QroostWrite { id, share_id, path, size, sha256, base_sha256 } => {
+                let grant = qroost_authorized_grant(store, &self_id, &share_id, &peer)?;
+                let Some((grant, root)) = grant else {
+                    let reply = Payload::QroostWriteReject { id, reason: "untrusted".into() };
+                    gate.outbound(&reply)?;
+                    protocol::write_frame(&mut stream, &reply)?;
+                    continue;
+                };
+                if grant.permission != "readwrite" {
+                    let reply = Payload::QroostWriteReject { id, reason: "declined".into() };
+                    gate.outbound(&reply)?;
+                    protocol::write_frame(&mut stream, &reply)?;
+                    continue;
+                }
+                let Some(target) = qroost_resolve(&root, &path) else {
+                    let reply = Payload::QroostWriteReject { id, reason: "invalid".into() };
+                    gate.outbound(&reply)?;
+                    protocol::write_frame(&mut stream, &reply)?;
+                    continue;
+                };
+                if target.is_dir() {
+                    let reply = Payload::QroostWriteReject { id, reason: "invalid".into() };
+                    gate.outbound(&reply)?;
+                    protocol::write_frame(&mut stream, &reply)?;
+                    continue;
+                }
+                // Conflict check: an existing file must match what the writer
+                // last read; a missing file must not claim a base hash.
+                let existing_sha = if target.is_file() { files::sha256_file(&target).ok() } else { None };
+                let conflict = match (&existing_sha, &base_sha256) {
+                    (Some(current), Some(base)) => current != base,
+                    (None, None) => false,
+                    _ => true,
+                };
+                if conflict {
+                    let reply = Payload::QroostWriteReject { id, reason: "conflict".into() };
+                    gate.outbound(&reply)?;
+                    protocol::write_frame(&mut stream, &reply)?;
+                    continue;
+                }
+                // Quota: replacing the same path only charges the growth.
+                let previous = store.lock().map_err(|_| invalid("store unavailable"))?
+                    .qroost_file_size(&share_id, &grant.principal_kind, &grant.principal, &path)
+                    .unwrap_or(0);
+                let used = store.lock().map_err(|_| invalid("store unavailable"))?
+                    .qroost_used_bytes(&share_id, &grant.principal_kind, &grant.principal)
+                    .unwrap_or(0);
+                let after = used.saturating_sub(previous).saturating_add(size as i64);
+                if grant.quota_bytes > 0 && after > grant.quota_bytes {
+                    let reply = Payload::QroostWriteReject { id, reason: "no_space".into() };
+                    gate.outbound(&reply)?;
+                    protocol::write_frame(&mut stream, &reply)?;
+                    continue;
+                }
+                let accept = Payload::QroostWriteAccept { id: id.clone() };
+                gate.outbound(&accept)?;
+                protocol::write_frame(&mut stream, &accept)?;
+                let partial = target.with_file_name(format!(".{}.qroost-part", id));
+                let result: io::Result<()> = (|| {
+                    let mut file = File::create(&partial)?;
+                    let mut buffer = vec![0u8; CHUNK_SIZE];
+                    let mut received = 0u64;
+                    loop {
+                        stream.sock.touch_chunk();
+                        let count = read_chunk(&mut stream, &mut buffer)?;
+                        if count == 0 { break; }
+                        received += count as u64;
+                        if received > size { return Err(invalid("qroost upload exceeds declared size")); }
+                        file.write_all(&buffer[..count])?;
+                    }
+                    if received != size { return Err(invalid("qroost upload incomplete")); }
+                    file.sync_all()?;
+                    drop(file);
+                    let actual = files::sha256_file(&partial)?;
+                    if actual != sha256 { return Err(invalid("qroost upload checksum mismatch")); }
+                    if target.exists() { files::remove_quietly(&target); }
+                    fs::rename(&partial, &target)?;
+                    Ok(())
+                })();
+                let done = match result {
+                    Ok(()) => {
+                        let recorded = store.lock().map_err(|_| invalid("store unavailable"))?
+                            .qroost_record_file(&share_id, &grant.principal_kind, &grant.principal,
+                                &path, size as i64, &sha256, unix_now());
+                        if recorded.is_err() {
+                            files::remove_quietly(&partial);
+                            Payload::QroostWriteResult { id, ok: false, reason: Some("invalid".into()) }
+                        } else {
+                            Payload::QroostWriteResult { id, ok: true, reason: None }
+                        }
+                    }
+                    Err(_) => {
+                        files::remove_quietly(&partial);
+                        Payload::QroostWriteResult { id, ok: false, reason: Some("invalid".into()) }
+                    }
+                };
+                gate.outbound(&done)?;
+                protocol::write_frame(&mut stream, &done)?;
             }
             _ => return Err(invalid("unexpected payload").into()),
         }
@@ -1113,8 +1265,7 @@ pub fn fetch_group_avatar(identity: &Identity, owner: &str, address: SocketAddr,
 }
 
 /// Unsupported peers or interrupted transfers leave the existing cache untouched.
-pub fn fetch_profile_avatar(identity: &Identity, store: &Mutex<Store>, peer: &str, address: SocketAddr) -> ChatResult<()> {
-    if address.port() == 0 || !crate::address::is_unicast(address.ip()) { return Err(invalid("invalid address").into()); }
+pub fn fetch_profile_avatar(identity: &Identity, store: &Mutex<Store>, peer: &str, address: SocketAddr) -> ChatResult<()> {    if address.port() == 0 || !crate::address::is_unicast(address.ip()) { return Err(invalid("invalid address").into()); }
     let self_id = identity.fingerprint();
     if !store.lock().map_err(|_| invalid("store unavailable"))?.avatar_authorized(&self_id, peer)? {
         return Err(invalid("avatar access denied").into());
@@ -1492,5 +1643,217 @@ fn send_file(identity: &Identity, store: &Mutex<Store>, peer: &str, address: Soc
             }
             Err(error)
         }
+    }
+}
+
+// ----- QRoost (experimental shared directories) -----
+
+use crate::protocol::{QroostEntry, QroostShareInfo};
+use crate::storage::QroostGrant;
+
+/// Resolves the grant and canonical share root for a requester. `None` when
+/// the share is paused/missing or this peer has no grant.
+fn qroost_authorized_grant(store: &Mutex<Store>, self_id: &str, share_id: &str, peer: &str)
+    -> ChatResult<Option<(QroostGrant, PathBuf)>> {
+    let db = store.lock().map_err(|_| invalid("store unavailable"))?;
+    let grant = db.qroost_grant_for(self_id, share_id, peer).map_err(|_| invalid("store unavailable"))?;
+    let Some(grant) = grant else { return Ok(None); };
+    let share = db.qroost_share(share_id).map_err(|_| invalid("store unavailable"))?
+        .ok_or_else(|| invalid("share missing"))?;
+    drop(db);
+    let root = fs::canonicalize(&share.root_path).map_err(|_| invalid("share root unavailable"))?;
+    if !root.is_dir() { return Err(invalid("share root not a directory").into()); }
+    Ok(Some((grant, root)))
+}
+
+/// Maps a validated share-relative path to a real path guaranteed to stay
+/// under `root`. Non-existing targets are checked through their nearest
+/// existing ancestor so write offers cannot escape through `..` or symlinks.
+fn qroost_resolve(root: &Path, rel: &str) -> Option<PathBuf> {
+    if !protocol::valid_qroost_path(rel) { return None; }
+    if rel.is_empty() { return Some(root.to_path_buf()); }
+    let mut path = root.to_path_buf();
+    for segment in rel.split('/') { path.push(segment); }
+    if path.exists() {
+        let canonical = fs::canonicalize(&path).ok()?;
+        return canonical.starts_with(root).then_some(canonical);
+    }
+    let mut ancestor = path.parent()?.to_path_buf();
+    loop {
+        if ancestor.exists() {
+            let canonical = fs::canonicalize(&ancestor).ok()?;
+            if !canonical.starts_with(root) { return None; }
+            return Some(path);
+        }
+        ancestor = ancestor.parent()?.to_path_buf();
+    }
+}
+
+fn qroost_mtime(metadata: &fs::Metadata) -> i64 {
+    metadata.modified().ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|elapsed| elapsed.as_secs() as i64).unwrap_or(0)
+}
+
+/// Lists one directory of a share; entries never expose absolute paths and
+/// internal `.qroost-part` upload scratch files are hidden.
+fn qroost_list_dir(root: &Path, dir: &Path, rel: &str) -> io::Result<Vec<QroostEntry>> {
+    if !dir.is_dir() { return Err(io::Error::new(io::ErrorKind::NotFound, "not a directory")); }
+    let canonical_dir = fs::canonicalize(dir)?;
+    if !canonical_dir.starts_with(root) { return Err(io::Error::new(io::ErrorKind::PermissionDenied, "escapes root")); }
+    let mut entries = Vec::new();
+    for item in fs::read_dir(&canonical_dir)?.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && name.ends_with(".qroost-part") { continue; }
+        let Some(safe_name) = files::sanitize_name(&name) else { continue; };
+        if safe_name != name { continue; }
+        let Ok(metadata) = item.metadata() else { continue; };
+        let child_rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        if child_rel.len() > 512 { continue; }
+        let is_dir = metadata.is_dir();
+        let size = if is_dir { 0 } else { metadata.len() };
+        if !is_dir && size > protocol::MAX_FILE_BYTES { continue; }
+        let sha256 = if is_dir { None } else { files::sha256_file(&item.path()).ok() };
+        entries.push(QroostEntry { name, path: child_rel, dir: is_dir, size, mtime: qroost_mtime(&metadata), sha256 });
+        if entries.len() >= 4096 { break; }
+    }
+    entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok(entries)
+}
+
+fn qroost_reason_text(reason: &str) -> &'static str {
+    match reason {
+        "untrusted" | "declined" => "对方未授予写入权限",
+        "conflict" => "该文件已被改动，写入被拒绝；请重新拉取后再试",
+        "no_space" => "对方存储配额不足",
+        "invalid" => "写入内容无效",
+        _ => "写入未被接受",
+    }
+}
+
+/// Fetches the list of shares the peer has granted to this identity.
+pub fn qroost_fetch_shares(identity: &Identity, peer: &str, address: SocketAddr)
+    -> ChatResult<Vec<QroostShareInfo>> {
+    if address.port() == 0 || !crate::address::is_unicast(address.ip()) { return Err(invalid("invalid address").into()); }
+    let id = format!("qroost-list-{}", std::process::id());
+    let request = Payload::QroostShares { id: id.clone() };
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
+    gate.outbound(&request)?;
+    protocol::write_frame(&mut stream, &request)?;
+    let reply = protocol::read_frame(&mut stream)?;
+    gate.inbound(&reply)?;
+    let shares = match reply {
+        Payload::QroostSharesResult { id: echoed, shares } if echoed == id => shares,
+        _ => return Err(invalid("invalid qroost reply").into()),
+    };
+    let ack = Payload::Ack { id };
+    gate.outbound(&ack)?;
+    protocol::write_frame(&mut stream, &ack)?;
+    Ok(shares)
+}
+
+/// Lists one relative directory inside a granted share on the peer.
+pub fn qroost_browse(identity: &Identity, peer: &str, address: SocketAddr, share_id: &str, path: &str)
+    -> ChatResult<Vec<QroostEntry>> {
+    if address.port() == 0 || !crate::address::is_unicast(address.ip()) { return Err(invalid("invalid address").into()); }
+    let id = format!("qroost-browse-{}", std::process::id());
+    let request = Payload::QroostBrowse { id: id.clone(), share_id: share_id.to_owned(), path: path.to_owned() };
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
+    gate.outbound(&request)?;
+    protocol::write_frame(&mut stream, &request)?;
+    let reply = protocol::read_frame(&mut stream)?;
+    gate.inbound(&reply)?;
+    let entries = match reply {
+        Payload::QroostListing { id: echoed, share_id: echoed_share, path: echoed_path, entries }
+            if echoed == id && echoed_share == share_id && echoed_path == path => entries,
+        _ => return Err(invalid("invalid qroost listing").into()),
+    };
+    let ack = Payload::Ack { id };
+    gate.outbound(&ack)?;
+    protocol::write_frame(&mut stream, &ack)?;
+    Ok(entries)
+}
+
+/// Downloads one file from a granted share into `partial` and returns its
+/// declared size and sha256 after verification (the caller renames it).
+pub fn qroost_download(identity: &Identity, peer: &str, address: SocketAddr, share_id: &str,
+    path: &str, partial: &Path) -> ChatResult<(u64, String)> {
+    if address.port() == 0 || !crate::address::is_unicast(address.ip()) { return Err(invalid("invalid address").into()); }
+    let id = format!("qroost-read-{}", std::process::id());
+    let request = Payload::QroostRead { id: id.clone(), share_id: share_id.to_owned(), path: path.to_owned(), offset: 0 };
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
+    gate.outbound(&request)?;
+    protocol::write_frame(&mut stream, &request)?;
+    let reply = protocol::read_frame(&mut stream)?;
+    gate.inbound(&reply)?;
+    let (size, sha256) = match reply {
+        Payload::QroostFile { id: echoed, size, sha256 } if echoed == id => (size, sha256),
+        _ => return Err(invalid("invalid qroost file reply").into()),
+    };
+    if size == 0 || size > protocol::MAX_FILE_BYTES { return Err(invalid("file unavailable or denied").into()); }
+    let mut file = File::create(partial)?;
+    let mut buffer = vec![0u8; CHUNK_SIZE];
+    let mut received = 0u64;
+    loop {
+        stream.sock.touch_chunk();
+        let count = read_chunk(&mut stream, &mut buffer)?;
+        if count == 0 { break; }
+        received += count as u64;
+        if received > size { return Err(invalid("share download exceeds declared size").into()); }
+        file.write_all(&buffer[..count])?;
+    }
+    file.sync_all()?;
+    drop(file);
+    if received != size { return Err(invalid("share download incomplete").into()); }
+    let actual = files::sha256_file(partial).map_err(|_| invalid("share download unreadable"))?;
+    if actual != sha256 { return Err(invalid("share download checksum mismatch").into()); }
+    Ok((size, sha256))
+}
+
+/// Uploads one local file into a `readwrite` share on the peer. `base_sha256`
+/// is the hash of the file the caller last read; the owner rejects on mismatch.
+pub fn qroost_upload(identity: &Identity, peer: &str, address: SocketAddr, share_id: &str,
+    path: &str, source: &Path, base_sha256: Option<&str>) -> ChatResult<()> {
+    if address.port() == 0 || !crate::address::is_unicast(address.ip()) { return Err(invalid("invalid address").into()); }
+    let size = files::file_size(source)?;
+    if size == 0 || size > protocol::MAX_FILE_BYTES { return Err(invalid("unsupported file size").into()); }
+    let sha256 = files::sha256_file(source)?;
+    let id = format!("qroost-write-{}", std::process::id());
+    let offer = Payload::QroostWrite {
+        id: id.clone(), share_id: share_id.to_owned(), path: path.to_owned(), size,
+        sha256, base_sha256: base_sha256.map(str::to_owned),
+    };
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
+    gate.outbound(&offer)?;
+    protocol::write_frame(&mut stream, &offer)?;
+    let reply = protocol::read_frame(&mut stream)?;
+    gate.inbound(&reply)?;
+    match reply {
+        Payload::QroostWriteAccept { id: echoed } if echoed == id => {}
+        Payload::QroostWriteReject { id: echoed, reason } if echoed == id => {
+            return Err(invalid(qroost_reason_text(&reason)).into());
+        }
+        _ => return Err(invalid("invalid qroost write reply").into()),
+    }
+    let mut file = File::open(source)?;
+    let mut buffer = vec![0u8; CHUNK_SIZE];
+    let mut sent = 0u64;
+    while sent < size {
+        let wanted = std::cmp::min(CHUNK_SIZE as u64, size - sent) as usize;
+        let read = file.read(&mut buffer[..wanted])?;
+        if read == 0 { return Err(invalid("source file ended early").into()); }
+        stream.sock.touch_chunk();
+        write_chunk(&mut stream, &buffer[..read])?;
+        sent += read as u64;
+    }
+    write_chunk(&mut stream, &[])?;
+    let result = protocol::read_frame(&mut stream)?;
+    gate.inbound(&result)?;
+    match result {
+        Payload::QroostWriteResult { id: echoed, ok: true, .. } if echoed == id => Ok(()),
+        Payload::QroostWriteResult { id: echoed, ok: false, reason } if echoed == id => {
+            Err(invalid(qroost_reason_text(reason.as_deref().unwrap_or("invalid"))).into())
+        }
+        _ => Err(invalid("invalid qroost write result").into()),
     }
 }
