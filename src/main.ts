@@ -33,6 +33,7 @@ import { loadUntilFound } from './search_navigation';
 import { moreMenuHtml } from './more_menu';
 import { openNotesWindow, setNotesExperimentEnabled } from './notes_bridge';
 import { openMomentsWindow, setMomentsExperimentEnabled, markMomentsSeen } from './moments_bridge';
+import { openQroostWindow, setQroostExperimentEnabled } from './qroost_bridge';
 import { openTaskWindow } from './task_bridge';
 import { isComposerInput } from './emoji_panel';
 import { PendingBanner } from './pending_banner';
@@ -548,6 +549,8 @@ const icons = {
   todo: '<rect x="4.4" y="4.4" width="15.2" height="15.2" rx="2.4"/><path d="m7.6 11.4 2.1 2.1 3.9-4.1"/><path d="M7.8 16.6h8.4"/>',
   moments:
     '<rect x="3.6" y="3.6" width="16.8" height="16.8" rx="3"/><circle cx="8.6" cy="9.2" r="1.5"/><path d="m4.6 16.8 4.4-4.4 3.2 3.2 2.4-2.3 4.8 4.4"/>',
+  qroost:
+    '<path d="M3.8 7.2A2.2 2.2 0 0 1 6 5h3.4l1.9 2H18a2.2 2.2 0 0 1 2.2 2.2v6.6A2.2 2.2 0 0 1 18 18H6a2.2 2.2 0 0 1-2.2-2.2z"/><path d="M9.4 13.6c1.3-2.4 3.9-2.4 5.2 0M10.6 12.3a1 1 0 1 0 0-.1M13.4 12.3a1 1 0 1 0 0-.1"/>',
   momentsBell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
   momentsRefresh: '<path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/>',
   momentsArchive: '<path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/>',
@@ -2492,6 +2495,7 @@ function experimentalSettingsHtml(): string {
         <button class="outline" data-action="open-notes-exp">${t("exp.notesOpen")}</button>
         <button class="outline" data-action="open-tasks-exp">${t("exp.tasksOpen")}</button>
         <button class="outline" data-action="open-moments-exp">${t("exp.momentsOpen")}</button>
+        <button class="outline" data-action="open-qroost-exp">${t("exp.qroostOpen")}</button>
         <button class="outline" data-action="save-experiment">${t("exp.save")}</button>
       </div>
       <p id="experiment-notice" role="status">${experimentNotice}</p>
@@ -2928,6 +2932,7 @@ async function refreshExperiments(): Promise<void> {
     experiments = await invoke<ExperimentSettings>("v1_experiment_settings");
     setNotesExperimentEnabled(experiments.notes);
     setMomentsExperimentEnabled(experiments.moments);
+    setQroostExperimentEnabled(experiments.qroost);
     const mode = await invoke<string | null>("v1_ui_pref", { key: "ui_panel_mode" });
     panelMode = mode === "inline" ? "inline" : "window";
   } catch {
@@ -2958,6 +2963,7 @@ async function saveExperiments(): Promise<void> {
     });
     setNotesExperimentEnabled(experiments.notes);
     setMomentsExperimentEnabled(experiments.moments);
+    setQroostExperimentEnabled(experiments.qroost);
     panelMode = modeSel === "inline" ? "inline" : "window";
     await invoke("v1_set_ui_pref", { key: "ui_panel_mode", value: panelMode });
     experimentNotice = t("status.expSaved");
@@ -5576,6 +5582,7 @@ function render(): void {
           ${experiments.notes ? `<button data-action="open-notes" class="${page === "notes" ? "active" : ""}" aria-label="${t("nav.notes")}" title="${t("nav.notes")}">${icon("note")}</button>` : ""}
           ${experiments.tasks ? `<button data-action="open-tasks" class="${page === "tasks" ? "active" : ""}" aria-label="${t("nav.tasks")}" title="${t("nav.tasks")}">${icon("todo")}</button>` : ""}
           ${experiments.moments ? `<button data-action="open-moments" class="${page === "moments" ? "active" : ""}" aria-label="${t("nav.moments")}" title="${t("nav.moments")}">${icon("moments")}${momentsBadge ? `<span class="moments-dot" aria-hidden="true"></span>` : ""}</button>` : ""}
+          ${experiments.qroost ? `<button data-action="open-qroost" aria-label="${t("nav.qroost")}" title="${t("nav.qroost")}">${icon("qroost")}</button>` : ""}
         </nav>
         <span class="rail-brand">Qbird</span>
         <button class="rail-bottom" data-action="lock-now" aria-label="${t("nav.lock")}" title="${t("nav.lock")}">${icon("lock")}</button>
@@ -6767,6 +6774,12 @@ app.addEventListener("click", (event) => {
   }
   if (action?.dataset.action === 'open-moments-exp') {
     void openMomentsWindow().catch((error) => workspace.notify(displayError(error)));
+    return;
+  }
+  if (action?.dataset.action === 'open-qroost-exp' || action?.dataset.action === 'open-qroost') {
+    menuOpen = false;
+    render();
+    void openQroostWindow().catch((error) => workspace.notify(displayError(error)));
     return;
   }
   if (action?.dataset.action === 'open-moments') {
