@@ -168,4 +168,5 @@ jobs:
           CNB_REPO: ${{ secrets.CNB_REPO }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           ASSET_DIR: release-assets
+          RELEASE_NOTES_FILE: release-notes.md
         run: node scripts/mirror-cnb-release.mjs

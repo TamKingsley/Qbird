@@ -15,6 +15,7 @@ const repo = process.env.CNB_REPO;
 const tag = process.env.RELEASE_TAG;
 const assetDir = process.env.ASSET_DIR ?? "release-assets";
 const checksumsFile = process.env.CHECKSUMS_FILE ?? "SHA256SUMS";
+const releaseNotesFile = process.env.RELEASE_NOTES_FILE ?? "release-notes.md";
 
 function fail(message) {
   console.error(`[mirror-cnb] ${message}`);
@@ -146,6 +147,21 @@ async function main() {
       }
     }
     if (lastError) throw lastError;
+  }
+
+  // Patch the release description from the changelog section produced by the workflow.
+  // The CNB git:release task creates an empty release, so mirroring assets alone leaves
+  // the release body blank. A missing notes file is not fatal (assets are the core output).
+  try {
+    const notes = (await readFile(resolve(releaseNotesFile), "utf8")).trim();
+    if (notes) {
+      await request("PATCH", `/${repo}/-/releases/${releaseId}`, { body: notes });
+      console.log(`[mirror-cnb] patched release description from ${releaseNotesFile}`);
+    } else {
+      console.log(`[mirror-cnb] ${releaseNotesFile} is empty, skipping description patch`);
+    }
+  } catch (error) {
+    console.log(`[mirror-cnb] could not patch release description: ${error.message}`);
   }
 
   console.log(`[mirror-cnb] done: ${verified.length} asset(s) mirrored to ${tag}`);
