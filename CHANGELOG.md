@@ -10,9 +10,14 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [0.2.5] - 2026-12-20
 
-A maintenance release that resolves the local user's display name from the profile nickname across group views, plus a mirrored CI pipeline on CNB.
+This release adds the experimental QRoost shared-directory feature, resolves the local user's display name from the profile nickname across group views, and runs CI on CNB with a mirrored pipeline.
 
-本次维护版本在群聊相关界面统一按个人资料昵称显示本人名称，并新增 CNB 侧镜像 CI 流水线。
+本次更新新增实验性 QRoost 共享目录功能，在群聊相关界面统一按个人资料昵称显示本人名称，并在 CNB 上运行镜像 CI 流水线。
+
+### Added / 新增
+
+- An opt-in experimental QRoost (青巢) shared-directory feature: share a local directory with selected contacts or groups, with per-object view / read-write permissions and storage quotas (groups use a shared pool). Authorized peers browse, download and write back files over the existing authenticated P2P connection and chunked transfer pipeline; conflicts are rejected rather than merged. Disabled by default, enabled from Settings -> Experimental Features.
+- 可手动开启的实验性 QRoost（青巢）共享目录：把本机目录授权给指定好友或群，按对象设置查看 / 读写权限与存储配额（群使用总池）。被授权方通过已有的已验证 P2P 连接与分片传输通道浏览、下载并写回文件；冲突时拒绝写入而非自动合并。默认关闭，在「设置 → 实验功能」中开启。
 
 ### Fixed / 修复
 
