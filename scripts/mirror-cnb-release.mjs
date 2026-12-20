@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Mirror GitHub release assets to the same tag's CNB release.
 // Used by .github/workflows/release.yml after the Windows build succeeds.
-// Requires CNB_TOKEN (repo-contents read/write) and CNB_REPO (group/repo).
+// Requires CNB_TOKEN (repo-release read/write) and CNB_REPO (group/repo).
 
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
