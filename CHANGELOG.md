@@ -8,6 +8,22 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-20
+
+A maintenance release that resolves the local user's display name from the profile nickname across group views, plus a mirrored CI pipeline on CNB.
+
+本次维护版本在群聊相关界面统一按个人资料昵称显示本人名称，并新增 CNB 侧镜像 CI 流水线。
+
+### Fixed / 修复
+
+- The local user's display name in group member lists, group messages, quoted replies and message search now resolves from the profile nickname instead of falling back to a raw fingerprint prefix.
+- 群成员列表、群消息、引用回复和消息搜索中，本人的显示名现在统一取个人资料昵称，而不再回退到指纹前缀。
+
+### Changed / 变更
+
+- CI now runs on CNB as well, with a one-way mirror to GitHub that keeps the two repositories in sync and mirrors built Windows assets back to CNB releases.
+- CI 现同时运行在 CNB 上，并通过单向镜像与 GitHub 保持同步，构建出的 Windows 安装包也会回传到 CNB Release。
+
 ## [0.2.4] - 2026-12-18
 
 A release with an opt-in experimental Moments (friend circle), peer notification when a contact removes you, and a Qbird-themed, OS-language-aware installer.
