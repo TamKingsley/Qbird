@@ -145,3 +145,27 @@ jobs:
           files: |
             release-assets/*.exe
             release-assets/*.zip
+      - name: Generate SHA256SUMS
+        shell: pwsh
+        env:
+          ASSET_DIR: release-assets
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem $env:ASSET_DIR -File | Where-Object { $_.Extension -in '.exe', '.zip' }
+          $sums = $files | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $sums -join [Environment]::NewLine | Set-Content -Encoding utf8 (Join-Path $env:ASSET_DIR 'SHA256SUMS')
+          Get-Content (Join-Path $env:ASSET_DIR 'SHA256SUMS')
+      - name: Mirror assets to CNB release
+        # A CNB mirror failure must not fail the GitHub release that already published.
+        continue-on-error: true
+        if: ${{ secrets.CNB_TOKEN != '' && secrets.CNB_REPO != '' }}
+        shell: pwsh
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_REPO: ${{ secrets.CNB_REPO }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          ASSET_DIR: release-assets
+        run: node scripts/mirror-cnb-release.mjs

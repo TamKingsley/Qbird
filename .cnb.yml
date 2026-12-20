@@ -1,0 +1,96 @@
+# CNB pipeline: CI checks on official Linux runners plus a one-way mirror to GitHub.
+# GitHub stays the Windows release builder; release.yml uploads build assets back here.
+# The mirror uses a fine-grained GitHub PAT imported from a CNB secret repository.
+# Replace TamKingsley/qbird-secrets with the actual secret repository slug.
+
+.frontend: &frontend
+  runner:
+    tags: cnb:arch:amd64
+    cpus: 8
+  docker:
+    image: node:22-bookworm
+    volumes:
+      - /root/.local/share/pnpm/store:copy-on-write
+  stages:
+    - name: install
+      script: |
+        corepack enable
+        pnpm install --frozen-lockfile
+    - name: typecheck version check and build
+      script: pnpm build
+
+.rust: &rust
+  runner:
+    tags: cnb:arch:amd64
+    cpus: 8
+  docker:
+    image: node:22-bookworm
+    volumes:
+      - /root/.local/share/pnpm/store:copy-on-write
+      - /usr/local/cargo/registry:copy-on-write
+      - ./src-tauri/target:copy-on-write
+  stages:
+    - name: install frontend dependencies
+      script: |
+        corepack enable
+        pnpm install --frozen-lockfile
+    # tauri.conf.json points to ../dist, so the frontend must exist before cargo test.
+    - name: build frontend
+      script: pnpm build
+    - name: install Tauri system dependencies
+      script: |
+        apt-get update
+        apt-get install -y --no-install-recommends \
+          build-essential file libayatana-appindicator3-dev libssl-dev \
+          libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev patchelf pkg-config
+    - name: install Rust toolchain
+      script: |
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+        . "$HOME/.cargo/env"
+        rustc --version
+    - name: cargo test
+      script: |
+        . "$HOME/.cargo/env"
+        cd src-tauri && cargo test --locked
+
+# One-way mirror: CNB is the source of truth, GitHub is a read-only mirror.
+# force keeps the mirror identical when histories diverge; push_tags lets a CNB
+# tag trigger the Windows release build on GitHub.
+.sync: &sync
+  imports:
+    - https://cnb.cool/TamKingsley/qbird-secrets/-/blob/main/github.yml
+  stages:
+    - name: mirror to GitHub
+      image: tencentcom/git-sync
+      settings:
+        target_url: https://github.com/TamKingsley/Qbird.git
+        auth_type: https
+        username: ${GIT_USERNAME}
+        password: ${GIT_ACCESS_TOKEN}
+        force: true
+        push_tags: true
+
+main:
+  push:
+    - <<: *frontend
+    - <<: *rust
+    - <<: *sync
+  pull_request:
+    - <<: *frontend
+    - <<: *rust
+
+$:
+  # Fallback for PRs whose source branch is not main (for example feat/*).
+  pull_request:
+    - <<: *frontend
+    - <<: *rust
+  # Repository-level events must live under $; mirror tags so GitHub can release.
+  tag_push:
+    - <<: *sync
+    - stages:
+        # Create an empty CNB Release so GitHub can upload build assets into it.
+        # Default mode (overlying: false) guarantees the release exists on first tag.
+        - name: create CNB release
+          type: git:release
+          options:
+            preRelease: true
