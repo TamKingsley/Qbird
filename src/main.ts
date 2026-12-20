@@ -1139,7 +1139,7 @@ function formatBytes(bytes: number): string {
 function profileView(): string {
   return `<section class="card settings-card">
     <span class="eyebrow">${t("PROFILE / 我的资料")}</span><h2>${t("个人资料")}</h2>
-    <p>${t("昵称、用户名和邮箱只保存在本机，不改变身份。用户名用于局域网搜索，昵称可以随时修改。")}</p>
+    <p>${t("昵称和用户名会用于局域网发现并向同网段设备广播，邮箱只保存在本机；它们都不会改变身份。用户名用于局域网搜索，昵称可以随时修改。")}</p>
     <p class="hint">Qbird ID <code>${shortId(fingerprint)}</code> · ${t("由身份密钥生成，安装后不变")}</p>
     <div class="avatar-row">
       <div class="avatar-preview">${avatarMarkup()}</div>

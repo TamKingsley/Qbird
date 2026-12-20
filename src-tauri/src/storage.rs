@@ -4095,7 +4095,13 @@ impl Store {
     pub fn list_group_members(&self, group_id: &str) -> Result<Vec<GroupMember>> {
         if !valid_group_id(group_id) { return Err(rusqlite::Error::InvalidQuery); }
         let mut statement = self.connection.prepare(
-            "SELECT gm.group_id, gm.member, COALESCE(c.display_name, substr(gm.member, 1, 8)), gm.role, gm.joined_at, gm.active
+            "SELECT gm.group_id, gm.member,
+                    COALESCE(
+                        CASE WHEN gm.member = (SELECT value FROM settings WHERE key = 'self_fingerprint')
+                             THEN NULLIF((SELECT value FROM settings WHERE key = 'profile_nickname'), '') END,
+                        NULLIF(c.display_name, ''),
+                        substr(gm.member, 1, 8)),
+                    gm.role, gm.joined_at, gm.active
              FROM group_members gm LEFT JOIN contacts c ON c.fingerprint = gm.member
              WHERE gm.group_id = ?1 ORDER BY gm.active DESC, (gm.role = 'owner') DESC, gm.joined_at, gm.member"
         )?;
@@ -4142,15 +4148,10 @@ impl Store {
                     params![id, group_id], |row| Ok((row.get(0)?, row.get(1)?)),
                 ).optional()?;
                 let Some((quoted_sender, quoted_body)) = quoted else { return Err(rusqlite::Error::InvalidQuery); };
-                // A raw fingerprint prefix is not a name: prefer the group member name,
-                // then the local remark/nickname, and only then a neutral label.
-                let quote_name: String = tx.query_row(
-                    "SELECT COALESCE(NULLIF(display_name, ''), '群成员') FROM group_members WHERE group_id = ?1 AND member = ?2",
-                    params![group_id, &quoted_sender], |row| row.get(0),
-                ).or_else(|_| tx.query_row(
-                    "SELECT COALESCE(NULLIF(remark, ''), display_name) FROM contacts WHERE fingerprint = ?1",
-                    [&quoted_sender], |row| row.get(0),
-                )).unwrap_or_else(|_| "群成员".to_owned());
+                // A raw fingerprint prefix is not a name: prefer the local profile
+                // nickname for self, then the local remark/contact name, and only
+                // then a neutral label.
+                let quote_name = quote_display_name(&tx, &quoted_sender);
                 (Some(quote_name), Some(quote_preview(&quoted_body)))
             }
             None => (None, None),
@@ -4180,10 +4181,7 @@ impl Store {
             params![id, group_id, sender],
         )? as i64;
         tx.commit()?;
-        let sender_name: String = self.connection.query_row(
-            "SELECT COALESCE(display_name, substr(?1, 1, 8)) FROM contacts WHERE fingerprint = ?1",
-            [sender], |row| row.get(0),
-        ).unwrap_or_else(|_| sender[..8.min(sender.len())].to_owned());
+        let sender_name = member_display_name(&self.connection, sender);
         Ok(GroupMessage {
             id, group_id: group_id.into(), sender: sender.into(), sender_name,
             body: body.into(), created_at, logical, pending,
@@ -4202,7 +4200,13 @@ impl Store {
             return Err(rusqlite::Error::InvalidQuery);
         }
         let mut statement = self.connection.prepare(
-            "SELECT m.id, m.group_id, m.sender, COALESCE(c.display_name, substr(m.sender, 1, 8)), m.body, m.created_at, m.logical,
+            "SELECT m.id, m.group_id, m.sender,
+                    COALESCE(
+                        CASE WHEN m.sender = (SELECT value FROM settings WHERE key = 'self_fingerprint')
+                             THEN NULLIF((SELECT value FROM settings WHERE key = 'profile_nickname'), '') END,
+                        NULLIF(c.display_name, ''),
+                        substr(m.sender, 1, 8)),
+                    m.body, m.created_at, m.logical,
                 (SELECT count(*) FROM group_outbox o WHERE o.message_id = m.id AND o.status = 'pending'),
                 m.reply_to, m.reply_sender, m.reply_preview, m.mentions,
                 m.kind, m.file_name, m.file_size, m.file_sha256, f.status, f.transferred, f.error, m.recalled_at, m.synced_from
@@ -4396,7 +4400,13 @@ impl Store {
         }
         let pattern = like_pattern(query);
         let mut statement = self.connection.prepare(
-            "SELECT m.id, m.group_id, m.sender, COALESCE(c.display_name, substr(m.sender, 1, 8)), m.body, m.created_at, m.logical,
+            "SELECT m.id, m.group_id, m.sender,
+                    COALESCE(
+                        CASE WHEN m.sender = (SELECT value FROM settings WHERE key = 'self_fingerprint')
+                             THEN NULLIF((SELECT value FROM settings WHERE key = 'profile_nickname'), '') END,
+                        NULLIF(c.display_name, ''),
+                        substr(m.sender, 1, 8)),
+                    m.body, m.created_at, m.logical,
                 0, m.reply_to, m.reply_sender, m.reply_preview, m.mentions,
                 m.kind, m.file_name, m.file_size, m.file_sha256, f.status, f.transferred, f.error, m.recalled_at, m.synced_from
              FROM group_messages m
@@ -6581,6 +6591,46 @@ fn direct_quote(connection: &Connection, self_id: &str, peer: &str, reply_to: Op
     Ok((display_name, Some(preview)))
 }
 
+/// Display name for a member/message sender. The local identity has no row in
+/// `contacts`, so it must resolve to the profile nickname first, then a local
+/// remark/contact name, and only then the fingerprint prefix.
+fn member_display_name(connection: &Connection, fingerprint: &str) -> String {
+    let self_id: Option<String> = connection.query_row(
+        "SELECT value FROM settings WHERE key = 'self_fingerprint'", [], |row| row.get(0),
+    ).optional().unwrap_or(None);
+    if self_id.as_deref() == Some(fingerprint) {
+        if let Some(nickname) = connection.query_row(
+            "SELECT value FROM settings WHERE key = 'profile_nickname'", [], |row| row.get::<_, String>(0),
+        ).optional().unwrap_or(None).map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()) {
+            return nickname;
+        }
+    }
+    connection.query_row(
+        "SELECT COALESCE(NULLIF(display_name, ''), ?2) FROM contacts WHERE fingerprint = ?1",
+        params![fingerprint, fingerprint.chars().take(8).collect::<String>()], |row| row.get(0),
+    ).optional().unwrap_or(None)
+        .unwrap_or_else(|| fingerprint.chars().take(8).collect())
+}
+
+/// Same resolution as `member_display_name`, with a neutral label for a quote
+/// whose sender is neither self nor a known contact.
+fn quote_display_name(connection: &Connection, fingerprint: &str) -> String {
+    let self_id: Option<String> = connection.query_row(
+        "SELECT value FROM settings WHERE key = 'self_fingerprint'", [], |row| row.get(0),
+    ).optional().unwrap_or(None);
+    if self_id.as_deref() == Some(fingerprint) {
+        if let Some(nickname) = connection.query_row(
+            "SELECT value FROM settings WHERE key = 'profile_nickname'", [], |row| row.get::<_, String>(0),
+        ).optional().unwrap_or(None).map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()) {
+            return nickname;
+        }
+    }
+    connection.query_row(
+        "SELECT COALESCE(NULLIF(remark, ''), NULLIF(display_name, '')) FROM contacts WHERE fingerprint = ?1",
+        [fingerprint], |row| row.get(0),
+    ).optional().unwrap_or(None).unwrap_or_else(|| "群成员".to_owned())
+}
+
 fn group_quote(connection: &Connection, group_id: &str, reply_to: Option<&str>)
     -> Result<(Option<String>, Option<String>)> {
     let Some(message_id) = reply_to else { return Ok((None, None)); };
@@ -6592,11 +6642,7 @@ fn group_quote(connection: &Connection, group_id: &str, reply_to: Option<&str>)
     ).optional()?;
     let Some((sender, body, kind, file_name, recalled_at)) = quoted else { return Err(rusqlite::Error::InvalidQuery); };
     if recalled_at.is_some() { return Err(rusqlite::Error::InvalidQuery); }
-    let display_name: String = connection.query_row(
-        "SELECT COALESCE(NULLIF(c.display_name, ''), '群成员') FROM group_members gm
-         LEFT JOIN contacts c ON c.fingerprint = gm.member
-         WHERE gm.group_id = ?1 AND gm.member = ?2",
-        params![group_id, sender], |row| row.get(0))?;
+    let display_name = quote_display_name(connection, &sender);
     let preview = if kind == "file" {
         if !file_name.as_deref().is_some_and(is_image_file) { return Err(rusqlite::Error::InvalidQuery); }
         connection.query_row("SELECT caption FROM image_batches WHERE message_id = ?1", [message_id], |row| row.get::<_, String>(0))
@@ -8670,6 +8716,29 @@ mod tests {
         assert!(store.queue_group(&me, &group_id, "x", Some("missing"), &[], 12).is_err());
         assert!(store.queue_group(&me, &group_id, "x", None, &["d".repeat(64)], 12).is_err());
         assert!(store.queue_group(&me, &group_id, "x", None, &[carol.clone(), carol.clone()], 12).is_err());
+    }
+
+    #[test]
+    fn group_self_name_uses_profile_nickname_everywhere() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        store.record_self_fingerprint_once(&me).unwrap();
+        store.set_profile("青鸟测试", "").unwrap();
+        let (group_id, bob, _) = group_with_two_members(&store, &me);
+
+        let members = store.list_group_members(&group_id).unwrap();
+        assert_eq!(members.iter().find(|member| member.member == me).unwrap().display_name, "青鸟测试");
+        assert_eq!(members.iter().find(|member| member.member == bob).unwrap().display_name, "Bob");
+
+        let sent = store.queue_group(&me, &group_id, "hello", None, &[], 10).unwrap();
+        assert_eq!(sent.sender_name, "青鸟测试");
+        assert_eq!(store.list_group_messages(&group_id, 10, None).unwrap()
+            .iter().find(|message| message.id == sent.id).unwrap().sender_name, "青鸟测试");
+        assert_eq!(store.search_group_messages(&group_id, "hello", "all", None, 10, 0).unwrap()[0]
+            .sender_name, "青鸟测试");
+
+        let reply = store.queue_group(&me, &group_id, "收到", Some(&sent.id), &[], 11).unwrap();
+        assert_eq!(reply.reply_sender.as_deref(), Some("青鸟测试"));
     }
 
     #[test]

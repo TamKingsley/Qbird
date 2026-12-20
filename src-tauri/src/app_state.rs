@@ -1438,7 +1438,7 @@ pub fn v1_identity_id(state: tauri::State<'_, AppState>) -> String {
 pub fn v1_set_username(state: tauri::State<'_, AppState>, username: String) -> Result<crate::storage::Profile, String> {
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
     if !store.set_username(&username).map_err(|_| "无法保存用户名".to_owned())? {
-        return Err("用户名须为 2–20 位小写字母、数字、- 或 _".into());
+        return Err("用户名须为 2–20 位英文字母、数字或下划线，不能以数字开头".into());
     }
     store.get_profile().map_err(|_| "无法读取个人资料".to_owned())
 }
@@ -1468,7 +1468,7 @@ pub fn v1_complete_onboarding(
         return Err("昵称不超过 64 字符；邮箱需包含一个 @ 或留空".into());
     }
     if !store.set_username(&username).map_err(|_| "无法保存用户名".to_owned())? {
-        return Err("用户名须为 2–20 位小写字母、数字、- 或 _".into());
+        return Err("用户名须为 2–20 位英文字母、数字或下划线，不能以数字开头".into());
     }
     if let Some(dir) = recv_dir.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
         let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
