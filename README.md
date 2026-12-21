@@ -10,6 +10,8 @@ Qbird is a Windows desktop app for discovering nearby Qbird users and communicat
 
 > **Windows x64 preview.** Qbird has not received an independent security audit. The local SQLite database is not encrypted, and App Lock only hides the interface. Do not use this preview for sensitive information or production communication. LAN discovery advertises the nickname and username configured in the app.
 
+> **Repository move.** Qbird was first open-sourced on [GitHub](https://github.com/TamKingsley/Qbird) and is currently developed primarily on [CNB](https://cnb.cool/TamKingsley/Qbird), with GitHub kept as a mirror. Both repositories are watched, and issues and PRs are handled on either — but CNB is preferred. Mirroring is best-effort, so check each repository for its current state.
+
 ## Preview
 
 ![Qbird group chat with conversation list, message bubbles, attachments and composer](docs/screenshots/feature-chat-en.png)
@@ -147,7 +149,7 @@ All user data is local. The app stores everything under the per-user data direct
 
 **Supported build platform:** Windows 10/11 x64. Requirements: Visual Studio 2022 C++ Build Tools with a Windows SDK, Rust (`stable-x86_64-pc-windows-msvc`), Node.js 22+, pnpm 11.22.0, and the WebView2 Runtime.
 
-CNB is the primary repository and GitHub is a one-way mirror, so clone from either. CNB is usually faster from mainland China; both receive the same tags and releases.
+CNB is currently the primary repository and GitHub is kept as a mirror, so clone from either. CNB is usually faster from mainland China. See the repository-move note above for the current mirroring status.
 
 ```bash
 # CNB (primary)
@@ -164,7 +166,7 @@ Prebuilt Windows installers and portable ZIPs are published on both [CNB Release
 
 ## Contributing
 
-Focused pull requests and issue reports are welcome on [CNB](https://cnb.cool/TamKingsley/Qbird) (primary) or [GitHub](https://github.com/TamKingsley/Qbird) (mirror). Please discuss identity, cryptography, or protocol changes in an issue first.
+Focused pull requests and issue reports are welcome on [CNB](https://cnb.cool/TamKingsley/Qbird) or [GitHub](https://github.com/TamKingsley/Qbird). Both are watched, but CNB is preferred. Please discuss identity, cryptography, or protocol changes in an issue first.
 
 ## License
 

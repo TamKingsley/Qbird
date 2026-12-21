@@ -10,6 +10,8 @@ Qbird 是一款 Windows 桌面应用，可发现附近的 Qbird 用户并让设�
 
 > **Windows x64 预览版。** Qbird 尚未经过独立安全审计。本地 SQLite 数据库未加密，应用锁仅隐藏界面。请勿将此预览版用于敏感信息或生产通信。局域网发现会广播应用中设置的昵称和用户名。
 
+> **仓库迁移说明。** Qbird 最初在 [GitHub](https://github.com/TamKingsley/Qbird) 开源，目前主要开发已切换到 [CNB](https://cnb.cool/TamKingsley/Qbird)，GitHub 保留为镜像。两个仓库当前都有留意，Issue 与 PR 在两边都会处理，不过更建议提交到 CNB。镜像同步为尽力而为，最新状态请以各仓库实际内容为准。
+
 ## 界面预览
 
 ![Qbird 群聊对话：会话列表、聊天气泡、附件与输入框](docs/screenshots/feature-chat.png)
@@ -147,7 +149,7 @@ Qbird 是 Tauri 应用：Rust 后端负责网络、存储与身份，TypeScript 
 
 **当前支持的构建平台：** Windows 10/11 x64。需要 Visual Studio 2022 C++ Build Tools（含 Windows SDK）、Rust（`stable-x86_64-pc-windows-msvc`）、Node.js 22 及以上、pnpm 11.22.0 和 WebView2 Runtime。
 
-CNB 是主仓库，GitHub 为单向镜像，从任一处克隆均可。国内网络从 CNB 克隆通常更快，两处会同步相同的标签与发布版本。
+CNB 目前是主仓库，GitHub 保留为镜像，从任一处克隆均可。国内网络从 CNB 克隆通常更快。镜像同步状态见上方的仓库迁移说明。
 
 ```bash
 # CNB（主仓库）
@@ -164,7 +166,7 @@ pnpm tauri dev
 
 ## 参与共创
 
-欢迎通过 [CNB](https://cnb.cool/TamKingsley/Qbird)（主仓库）或 [GitHub](https://github.com/TamKingsley/Qbird)（镜像）提交聚焦的 PR 或报告 Issue。涉及身份、密码学或通信协议的改动，请先在 Issue 中讨论。
+欢迎通过 [CNB](https://cnb.cool/TamKingsley/Qbird) 或 [GitHub](https://github.com/TamKingsley/Qbird) 提交聚焦的 PR 或报告 Issue。两边都会留意，不过更建议 CNB。涉及身份、密码学或通信协议的改动，请先在 Issue 中讨论。
 
 ## 许可证
 
