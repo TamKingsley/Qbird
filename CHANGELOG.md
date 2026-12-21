@@ -10,18 +10,27 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [0.2.6] - 2026-12-21
 
-This release adds CNB as an update source with automatic fallback, publishes SHA-256 checksums for downloads, adds in-app third-party notices, and replaces the bundled WebAssembly HEIC decoder with the pure-Rust `heifer` decoder.
+This release adds the conversation file manager and a QRoost open-folder shortcut, adds CNB as an update source with automatic fallback, publishes SHA-256 checksums for downloads, adds in-app third-party notices, and replaces the bundled WebAssembly HEIC decoder with the pure-Rust `heifer` decoder.
 
-本次更新为更新检查加入 CNB 源与自动回退，发布下载文件的 SHA-256 校验值，新增应用内第三方版权信息，并用纯 Rust 的 `heifer` 解码器替换了内嵌的 WebAssembly HEIC 解码器。
+本次更新新增会话文件管理窗口与 QRoost 打开文件夹入口，为更新检查加入 CNB 源与自动回退，发布下载文件的 SHA-256 校验值，新增应用内第三方版权信息，并用纯 Rust 的 `heifer` 解码器替换了内嵌的 WebAssembly HEIC 解码器。
 
 ### Added / 新增
 
+- A conversation file manager window that collects files from one conversation or all conversations, with file-name search, image/document and sent/received filters, preview, open/save-as and local-record deletion.
+- 新增会话文件管理窗口，可按单个会话或全部会话汇总文件，支持文件名搜索、图片/文档与收发方向筛选、预览、打开/另存为及删除本机记录。
+- Owned QRoost share cards now have an "Open folder" action and a clickable share path that opens the shared root directory in the system file manager.
+- QRoost「我的共享」卡片新增「打开文件夹」操作，共享路径可点击，直接打开共享根目录。
 - Update checks now support CNB Releases alongside GitHub Releases. Auto mode prefers CNB for Chinese UI languages and GitHub otherwise, falls back to the other source on failure, and a manual source selector on the About page can pin either source. The version dialog lists both CNB and GitHub source links.
 - 更新检查现同时支持 CNB Releases 与 GitHub Releases。自动模式对中文界面优先 CNB、其他语言优先 GitHub，失败时回退另一源；关于页可手动固定更新源。版本信息弹窗同时列出 CNB 与 GitHub 开源地址。
 - The About page and version dialog now link to in-app third-party notices listing component versions and licenses; a `THIRD_PARTY_NOTICES.md` is included in the portable ZIP.
 - 关于页与版本信息弹窗新增「第三方模块版权信息」入口，可查看组件版本与许可证；便携版 ZIP 同时附带 `THIRD_PARTY_NOTICES.md`。
 - Release assets now include `SHA256SUMS` on both GitHub and CNB, and the update details dialog lists each installer/ZIP with its SHA-256 and a copy button. Updates are still manual; no auto-download or auto-install.
 - 发布附件现同时包含 GitHub 与 CNB 的 `SHA256SUMS`；更新详情弹窗会列出安装包 / 便携 ZIP 的 SHA-256 并提供复制按钮。仍保持手动下载安装，不做自动下载或自动安装。
+
+### Fixed / 修复
+
+- Incoming image and file offers that are auto-accepted in direct and group chats now emit a notification instead of arriving silently.
+- 单聊与群聊中自动接收的图片和文件现在会发出通知，不再静默到达。
 
 ### Changed / 变更
 
