@@ -88,6 +88,9 @@
   gap: 10px;
   padding: 12px 14px;
 }
+.qr-head > div {
+  min-width: 0;
+}
 .qr-head .qr-title {
   font-weight: 700;
   font-size: 14px;
@@ -96,6 +99,26 @@
   font-size: 11px;
   color: var(--text-3);
   font-family: Consolas, monospace;
+}
+.qr-path-btn {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-3);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qr-path-btn:hover {
+  color: var(--accent);
+  text-decoration: underline;
 }
 .qr-head .qr-actions {
   margin-left: auto;

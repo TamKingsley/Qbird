@@ -195,6 +195,19 @@ pub async fn v1_qroost_delete_share(app: tauri::AppHandle, state: tauri::State<'
     Ok(removed)
 }
 
+/// Opens a share's local root directory in the system file manager so the
+/// owner can manage its files directly. The path never leaves this machine.
+#[tauri::command]
+pub fn v1_qroost_open_share_dir(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    let share = lock_store(&state)?.qroost_share(&id).map_err(|_| "无法读取共享信息".to_owned())?
+        .ok_or_else(|| "共享不存在".to_owned())?;
+    let root = Path::new(&share.root_path);
+    if !root.is_dir() {
+        return Err("目录不存在，可能已被移动或删除".into());
+    }
+    crate::reveal::open_directory(root)
+}
+
 #[tauri::command]
 pub fn v1_qroost_grants(state: tauri::State<'_, AppState>, share_id: String) -> Result<Vec<QroostGrant>, String> {
     lock_store(&state)?.qroost_grants(&share_id).map_err(|_| "无法读取授权列表".to_owned())

@@ -399,9 +399,10 @@ function renderMine(): string {
               <span style="font-size:18px">${share.active ? "📂" : "⏸️"}</span>
               <div>
                 <div class="qr-title">${esc(share.name)}</div>
-                <div class="qr-path">${esc(share.root_path)} · ${share.grants.length} 个对象</div>
+                <button class="qr-path qr-path-btn" data-share-open-dir="${share.id}" title="在文件管理器中打开">${esc(share.root_path)} · ${share.grants.length} 个对象</button>
               </div>
               <div class="qr-actions">
+                <button class="qr-btn" data-share-open-dir="${share.id}" title="在文件管理器中打开共享目录">打开文件夹</button>
                 <button class="qr-btn" data-share-toggle="${share.id}" data-active="${share.active ? "1" : "0"}">${share.active ? "暂停" : "恢复"}</button>
                 <button class="qr-btn ghost danger" data-share-delete="${share.id}">删除</button>
               </div>
@@ -551,7 +552,7 @@ async function setGrant(
 
 app.addEventListener("click", (event) => {
   const target = (event.target as HTMLElement).closest<HTMLElement>(
-    "[data-tab],[data-action],[data-share-toggle],[data-share-delete],[data-grant-remove],[data-add-grant],[data-open-share],[data-dir],[data-download],[data-open-file],[data-upload-local]",
+    "[data-tab],[data-action],[data-share-open-dir],[data-share-toggle],[data-share-delete],[data-grant-remove],[data-add-grant],[data-open-share],[data-dir],[data-download],[data-open-file],[data-upload-local]",
   );
   if (!target) return;
   if (target.dataset.tab === "mine" || target.dataset.tab === "received") {
@@ -577,6 +578,14 @@ app.addEventListener("click", (event) => {
   }
   if (action === "upload") {
     void uploadEntry();
+    return;
+  }
+  if (target.dataset.shareOpenDir) {
+    if (!isTauri()) return;
+    void invoke("v1_qroost_open_share_dir", { id: target.dataset.shareOpenDir }).catch((error) => {
+      notice = displayError(error);
+      render();
+    });
     return;
   }
   if (target.dataset.shareToggle) {

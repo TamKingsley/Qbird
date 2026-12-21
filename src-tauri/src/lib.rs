@@ -498,6 +498,7 @@ pub fn run() {
             qroost::v1_qroost_create_share,
             qroost::v1_qroost_update_share,
             qroost::v1_qroost_delete_share,
+            qroost::v1_qroost_open_share_dir,
             qroost::v1_qroost_grants,
             qroost::v1_qroost_set_grant,
             qroost::v1_qroost_remove_grant,
