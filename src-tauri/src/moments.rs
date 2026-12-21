@@ -310,6 +310,8 @@ pub fn v1_moments_image_path(
 
 /// Reads a local image file into a data URL for the composer. The path comes
 /// from the native file dialog on the frontend; a size cap keeps IPC bounded.
+/// HEIC/HEIF is decoded to a bounded JPEG here with the pure-Rust heifer
+/// decoder, so the webview never needs a WebAssembly codec.
 #[tauri::command]
 pub fn v1_moments_read_image(path: String) -> Result<String, String> {
     use std::path::Path;
@@ -322,11 +324,14 @@ pub fn v1_moments_read_image(path: String) -> Result<String, String> {
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
-    // HEIC needs the real MIME so the frontend knows to convert it; for
-    // everything else trust the extension (magic-byte sniffing is done when
-    // the bounded view image is produced).
+    let is_heic = matches!(ext.as_str(), "heic" | "heif") || is_heic_bytes(&bytes);
+    if is_heic {
+        let jpeg = decode_heic_to_jpeg(&bytes)?;
+        return Ok(format!("data:image/jpeg;base64,{}", crate::base64::encode(&jpeg)));
+    }
+    // Trust the extension for ordinary formats; magic-byte sniffing is done
+    // when the bounded view image is produced.
     let mime = match ext.as_str() {
-        "heic" | "heif" => "image/heic",
         "png" => "image/png",
         "gif" => "image/gif",
         "webp" => "image/webp",
@@ -334,6 +339,62 @@ pub fn v1_moments_read_image(path: String) -> Result<String, String> {
         _ => "image/jpeg",
     };
     Ok(format!("data:{mime};base64,{}", crate::base64::encode(&bytes)))
+}
+
+fn is_heic_bytes(bytes: &[u8]) -> bool {
+    bytes.len() > 12
+        && &bytes[4..8] == b"ftyp"
+        && matches!(&bytes[8..12], b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1")
+}
+
+/// Decodes a HEIC/HEIF image with the pure-Rust decoder and re-encodes it as
+/// JPEG. Both dimensions and the encoded size are bounded so a huge phone photo
+/// cannot cross IPC or bloat the post.
+fn decode_heic_to_jpeg(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    const MAX_EDGE: u32 = 2048;
+    const MAX_JPEG_BYTES: usize = 8 * 1024 * 1024;
+    // Fall back to coded colors for HDR/unsupported ICC files instead of
+    // rejecting photos that the old WebAssembly decoder accepted.
+    let options = heifer::Options::new().with_fallback_to_coded_color(true);
+    let decoded = heifer::decode_srgb_with_options(bytes, &options)
+        .map_err(|_| "无法解码 HEIC 图片".to_owned())?;
+    let (width, height) = (decoded.width, decoded.height);
+    if width == 0 || height == 0 {
+        return Err("HEIC 图片尺寸无效".into());
+    }
+    let rgb = decoded.to_rgb8();
+    let mut img = image::RgbImage::from_raw(width, height, rgb)
+        .ok_or_else(|| "HEIC 图片尺寸无效".to_owned())?;
+    let longest = width.max(height);
+    if longest > MAX_EDGE {
+        let scale = MAX_EDGE as f64 / longest as f64;
+        let new_w = ((width as f64 * scale).round() as u32).max(1);
+        let new_h = ((height as f64 * scale).round() as u32).max(1);
+        img = image::imageops::resize(&img, new_w, new_h, image::imageops::FilterType::Lanczos3);
+    }
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+    encoder
+        .encode_image(&img)
+        .map_err(|_| "无法转换 HEIC 图片".to_owned())?;
+    if out.is_empty() || out.len() > MAX_JPEG_BYTES {
+        return Err("HEIC 图片过大".into());
+    }
+    Ok(out)
+}
+
+/// Converts a pasted/dropped HEIC/HEIF blob into a JPEG data URL. Mirrors the
+/// file-dialog path so the composer supports HEIC without any web codec.
+#[tauri::command]
+pub fn v1_moments_convert_heic(bytes: Vec<u8>) -> Result<String, String> {
+    if bytes.is_empty() || bytes.len() > 12 * 1024 * 1024 {
+        return Err("图片过大或为空".into());
+    }
+    if !is_heic_bytes(&bytes) {
+        return Err("仅支持 HEIC/HEIF 图片".into());
+    }
+    let jpeg = decode_heic_to_jpeg(&bytes)?;
+    Ok(format!("data:image/jpeg;base64,{}", crate::base64::encode(&jpeg)))
 }
 
 /// Opens a full image from one of our own posts, bounded to one control frame.
@@ -546,3 +607,28 @@ pub async fn v1_moments_open_window(app: tauri::AppHandle) -> Result<(), String>
 }
 
 use tauri::WebviewWindowBuilder;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heic_detection_requires_an_image_brand() {
+        assert!(is_heic_bytes(b"....ftypheic...."));
+        assert!(is_heic_bytes(b"....ftypmif1...."));
+        assert!(!is_heic_bytes(b"....ftypisom...."));
+        assert!(!is_heic_bytes(b"too short"));
+    }
+
+    #[test]
+    fn corrupt_heic_is_rejected_without_panicking() {
+        let mut bytes = b"....ftypheic".to_vec();
+        bytes.extend_from_slice(&[0; 64]);
+        assert!(decode_heic_to_jpeg(&bytes).is_err());
+    }
+
+    #[test]
+    fn convert_command_rejects_non_heic_bytes() {
+        assert!(v1_moments_convert_heic(b"\x89PNG\r\n\x1a\n".to_vec()).is_err());
+    }
+}

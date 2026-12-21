@@ -84,7 +84,7 @@ QRoost 属于实验功能，默认关闭；在「设置 → 实验功能」中�
 
 - 语音消息走既有附件通道，无需改动协议或数据库，旧客户端也能正常收到。
 - 撤回消息对收发双方都显示同样的居中系统提示，不会出现看起来像正常消息的空气泡。
-- 只有点击「检查更新」时才联网；离线与内网环境不会产生任何自动请求。
+- 只有点击「检查更新」时才联网；离线与内网环境不会产生任何自动请求。更新检查支持 CNB 与 GitHub 两个源，默认按界面语言自动选择并在失败时回退，也可手动固定。
 
 ## 当前功能
 
@@ -162,7 +162,7 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-预编译的 Windows 安装包与便携 ZIP 同时发布在 [CNB Releases](https://cnb.cool/TamKingsley/Qbird/-/releases) 与 [GitHub Releases](https://github.com/TamKingsley/Qbird/releases)，选择更快的镜像即可。
+预编译的 Windows 安装包与便携 ZIP 同时发布在 [CNB Releases](https://cnb.cool/TamKingsley/Qbird/-/releases) 与 [GitHub Releases](https://github.com/TamKingsley/Qbird/releases)，选择更快的镜像即可。每个版本同时附带 `SHA256SUMS`，下载后请核对文件哈希；应用内「关于 → 检查更新 → 查看详情」也会显示各下载文件的 SHA-256。
 
 ## 参与共创
 
@@ -170,7 +170,7 @@ pnpm tauri dev
 
 ## 许可证
 
-本项目采用 [Apache License 2.0](LICENSE)。第三方依赖遵循各自许可证。
+本项目采用 [Apache License 2.0](LICENSE)。第三方依赖遵循各自许可证，清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，也可在应用内「关于 → 第三方模块版权信息」查看。
 
 ## 辅助开发
 

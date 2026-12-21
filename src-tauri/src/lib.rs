@@ -40,6 +40,7 @@ pub mod retry_queue;
 pub mod reveal;
 pub mod shake;
 pub mod stickers;
+pub mod update_source;
 pub mod voice;
 pub mod scan;
 pub mod storage;
@@ -487,6 +488,7 @@ pub fn run() {
             moments::v1_moments_mark_seen,
             moments::v1_moments_image_path,
             moments::v1_moments_read_image,
+            moments::v1_moments_convert_heic,
             moments::v1_moments_original_image,
             moments::v1_moments_cached_image,
             moments::v1_moments_request_image,
@@ -528,6 +530,7 @@ pub fn run() {
             app_state::v1_voice_bytes,
             app_state::v1_group_attachment_bytes,
             app_state::v1_open_external_url,
+            update_source::v1_fetch_cnb_releases,
             app_state::v1_hover_settings,
             app_state::v1_set_hover_settings,
             app_state::v1_contact_network,

@@ -16,7 +16,7 @@ import { confirmGroupExit, groupExitCommand } from './group_exit';
 import { ShakeCapsule } from './shake_ui';
 import { groupedMessage, messageAvatar, invalidatePeerAvatar } from './message_avatar';
 import { appendRecallNotice } from './recall_notice';
-import { fetchReleases, formatReleaseDate, initialUpdateState, isNewer, latestRelease, loadCachedReleases, releaseSummary, saveCachedReleases, type ReleaseInfo, type UpdateState } from './update_check';
+import { fetchReleases, formatReleaseDate, initialUpdateState, isNewer, latestRelease, loadCachedReleases, parseUpdateSourcePref, releaseSummary, saveCachedReleases, type ReleaseInfo, type UpdateSourcePref, type UpdateState } from './update_check';
 import { isVersionTarget, VersionTapCounter } from './version_easter';
 import { composerTools, toolIcon } from './ui_icons';
 import { caretTextBefore, editorText, stagedPreviewFrom } from './mixed_content';
@@ -30,6 +30,7 @@ import { recallItems, showContextMenu, type ContextItem } from './context_menu';
 import { t, trError, getLang, setLang, syncLangToBackend, LANG_LABEL, type Lang } from './i18n';
 import { showConfirm } from "./notes_dialog";
 import { loadUntilFound } from './search_navigation';
+import { THIRD_PARTY_GROUPS } from './third_party_notices';
 import { moreMenuHtml } from './more_menu';
 import { openNotesWindow, setNotesExperimentEnabled } from './notes_bridge';
 import { openMomentsWindow, setMomentsExperimentEnabled, markMomentsSeen } from './moments_bridge';
@@ -2047,10 +2048,42 @@ type SettingsTab = "general" | "privacy" | "backup" | "workspace" | "plugins" | 
 let settingsTab: SettingsTab = "general";
 let updateState: UpdateState = loadCachedReleases();
 let updateDialog: ReleaseInfo | null = null;
+let updateSourcePref: UpdateSourcePref = "auto";
+const UPDATE_SOURCE_STORAGE_KEY = "ui_update_source";
+const UPDATE_SOURCE_PAGES = {
+  cnb: "https://cnb.cool/TamKingsley/Qbird/-/releases",
+  github: "https://github.com/TamKingsley/Qbird/releases",
+} as const;
+
+function updateSourceLabel(source: "cnb" | "github"): string {
+  return source === "cnb" ? "CNB" : "GitHub";
+}
+
+async function refreshUpdateSource(): Promise<void> {
+  const stored = parseUpdateSourcePref(await readUiPref(UPDATE_SOURCE_STORAGE_KEY));
+  updateSourcePref = stored;
+  updateState = loadCachedReleases(updateSourcePref);
+  if (page === "about" && !lockState.locked) render();
+}
 
 function aboutView(): string {
   const latest = latestRelease(updateState.releases);
   const newest = latest ? isNewer(latest.tag, appVersion) : false;
+  const sourceOptions = (
+    [
+      ["auto", t("about.updateSourceAuto")],
+      ["cnb", "CNB"],
+      ["github", "GitHub"],
+    ] as const
+  )
+    .map(
+      ([value, label]) =>
+        `<option value="${value}" ${updateSourcePref === value ? "selected" : ""}>${escapeText(label)}</option>`,
+    )
+    .join("");
+  const from = updateState.source
+    ? `<a class="upd-source-link" href="${UPDATE_SOURCE_PAGES[updateState.source]}" target="_blank" rel="noreferrer">${t("about.updateFrom")} ${updateSourceLabel(updateState.source)} ↗</a>`
+    : "";
   const badge = updateState.loading
     ? `<span class="upd-badge checking">${t("about.updateChecking")}</span>`
     : updateState.error
@@ -2063,13 +2096,22 @@ function aboutView(): string {
   const detail = latest
     ? `<div class="upd-latest"><div class="upd-latest-head"><strong>${escapeText(latest.tag)}</strong><small>${t("about.updatePublished")} ${formatReleaseDate(latest.published_at)}</small></div><p>${escapeText(releaseSummary(latest.body) || t("about.updateNone"))}</p><button class="outline" data-action="update-detail">${t("about.updateView")}</button></div>`
     : `<p class="upd-empty">${escapeText(updateState.error || t("about.updateIdle"))}</p>`;
-  return `<section class="card about"><span class="eyebrow">${t("about.eyebrow")}</span><h2>${t("page.about.heading")}</h2><p>${t("about.tagline")}</p><dl><div><dt>${t("about.stage")}</dt><dd>${t("about.stageValue")} ${appVersion}</dd></div><div><dt>${t("about.license")}</dt><dd>Apache License 2.0</dd></div><div><dt>${t("about.platform")}</dt><dd>${t("about.platformValue")}</dd></div></dl>
-    <div class="upd-panel"><div class="upd-head"><strong>${t("about.update")}</strong>${badge}</div>${detail}<div class="upd-foot"><button class="outline" data-action="update-check">${t("about.updateRetry")}</button><small>${t("about.updateHint")}</small></div></div>
+  return `<section class="card about"><span class="eyebrow">${t("about.eyebrow")}</span><h2>${t("page.about.heading")}</h2><p>${t("about.tagline")}</p><dl><div><dt>${t("about.stage")}</dt><dd>${t("about.stageValue")} ${appVersion}</dd></div><div><dt>${t("about.license")}</dt><dd>Apache License 2.0</dd></div><div><dt>${t("about.platform")}</dt><dd>${t("about.platformValue")}</dd></div><div><dt>${t("about.thirdParty")}</dt><dd><button type="button" class="about-link" data-action="third-party-open">${t("about.thirdPartyHint")}</button></dd></div></dl>
+    <div class="upd-panel"><div class="upd-head"><strong>${t("about.update")}</strong>${badge}</div><div class="upd-source-row"><label for="update-source">${t("about.updateSource")}</label><select id="update-source">${sourceOptions}</select>${from}</div>${detail}<div class="upd-foot"><button class="outline" data-action="update-check">${t("about.updateRetry")}</button><small>${t("about.updateHint")}</small></div></div>
     </section>${updateDialog ? updateDialogHtml(updateDialog, newest) : ''}`;
 }
 
 function updateDialogHtml(release: ReleaseInfo, newest: boolean): string {
   const notes = release.body.trim() || t("about.updateNone");
+  const files = release.assets.filter((asset) => /\.(exe|zip)$/i.test(asset.name));
+  const filesHtml = files.length
+    ? `<div class="upd-files"><div class="upd-notes-title">${t("about.updateFiles")}</div><p class="upd-files-hint">${t("about.updateFilesHint")}</p><ul>${files
+        .map(
+          (asset) =>
+            `<li><div class="upd-file-head"><a class="upd-file-name" href="${escapeText(asset.url)}" target="_blank" rel="noreferrer">${escapeText(asset.name)}</a>${asset.sha256 ? `<button class="outline upd-copy" data-action="update-copy-hash" data-hash="${escapeText(asset.sha256)}">${t("about.updateCopy")}</button>` : ""}</div>${asset.sha256 ? `<code class="upd-hash">${escapeText(asset.sha256)}</code>` : ""}</li>`,
+        )
+        .join("")}</ul></div>`
+    : `<div class="upd-files"><div class="upd-notes-title">${t("about.updateFiles")}</div><p class="upd-files-hint">${t("about.updateNoFiles")}</p></div>`;
   return `<div class="close-dialog-backdrop"><div class="close-dialog upd-dialog" role="dialog" aria-modal="true" aria-label="${t("about.updateDetail")}">
     <button class="upd-close" data-action="update-close" aria-label="${t("关闭")}">×</button>
     <span class="eyebrow">${t("about.updateDetail")}</span>
@@ -2078,6 +2120,7 @@ function updateDialogHtml(release: ReleaseInfo, newest: boolean): string {
     <p class="upd-dialog-date">${t("about.updatePublished")} ${formatReleaseDate(release.published_at)}</p>
     <div class="upd-notes-title">${t("about.updateNotes")}</div>
     <div class="upd-notes">${escapeText(notes)}</div>
+    ${filesHtml}
     <div class="close-dialog-actions"><button class="outline" data-action="update-close">${t("关闭")}</button><a class="upd-link" href="${escapeText(release.html_url)}" target="_blank" rel="noreferrer">${t("about.updateOpen")} ↗</a></div>
   </div></div>`;
 }
@@ -2090,10 +2133,10 @@ async function refreshUpdates(): Promise<void> {
   updateState = { ...updateState, loading: true, error: null };
   if (page === "about") render();
   try {
-    const releases = await fetchReleases();
-    updateState = { loading: false, error: null, releases, checkedAt: saveCachedReleases(releases) };
+    const { releases, source } = await fetchReleases(updateSourcePref, getLang());
+    updateState = { loading: false, error: null, releases, source, checkedAt: saveCachedReleases(releases, source) };
   } catch (error) {
-    updateState = { loading: false, error: trError(error, t("about.updateFailed")), releases: updateState.releases, checkedAt: updateState.checkedAt };
+    updateState = { loading: false, error: trError(error, t("about.updateFailed")), releases: updateState.releases, checkedAt: updateState.checkedAt, source: updateState.source };
   } finally {
     updateBusy = false;
     if (page === "about") render();
@@ -6320,6 +6363,14 @@ app.addEventListener("change", (event) => {
     render();
     return;
   }
+  if (target instanceof HTMLSelectElement && target.id === "update-source") {
+    updateSourcePref = parseUpdateSourcePref(target.value);
+    void writeUiPref(UPDATE_SOURCE_STORAGE_KEY, updateSourcePref === "auto" ? null : updateSourcePref);
+    updateState = loadCachedReleases(updateSourcePref);
+    updateDialog = null;
+    render();
+    return;
+  }
   if (target instanceof HTMLSelectElement && target.id === "theme-palette") {
     void setPalette(target.value === "blush" ? "blush" : "classic");
     return;
@@ -6435,7 +6486,8 @@ function showVersionInfo(): void {
       <span>${t("ver.contributors")}</span><strong>MuseWork · ${t("ver.lingxi")}</strong>
       <span>${t("ver.license")}</span><strong>Apache License 2.0</strong>
       <span>${t("ver.stack")}</span><strong>Tauri 2 · Rust · TypeScript</strong>
-      <span>${t("ver.source")}</span><a class="ver-link" href="https://github.com/TamKingsley/Qbird" target="_blank" rel="noreferrer">github.com/TamKingsley/Qbird ↗</a>
+      <span>${t("ver.source")}</span><span class="ver-links"><a class="ver-link" href="https://cnb.cool/TamKingsley/Qbird" target="_blank" rel="noreferrer">cnb.cool/TamKingsley/Qbird ↗</a><a class="ver-link" href="https://github.com/TamKingsley/Qbird" target="_blank" rel="noreferrer">github.com/TamKingsley/Qbird ↗</a></span>
+      <span>${t("about.thirdParty")}</span><button type="button" class="ver-link ver-link-btn" data-ver-third-party>${t("about.thirdPartyHint")}</button>
     </div>
     <div class="close-dialog-actions"><button class="outline" data-action="version-info-close">${t("关闭")}</button></div>
   </div>`;
@@ -6453,6 +6505,51 @@ function showVersionInfo(): void {
     }
   };
   backdrop.querySelectorAll<HTMLButtonElement>("[data-action='version-info-close']").forEach((button) => {
+    button.addEventListener("click", close);
+  });
+  backdrop.querySelector<HTMLButtonElement>("[data-ver-third-party]")?.addEventListener("click", () => {
+    close();
+    showThirdPartyNotices();
+  });
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) close();
+  });
+  document.addEventListener("keydown", onKeydown);
+  document.body.append(backdrop);
+}
+
+function showThirdPartyNotices(): void {
+  document.querySelector(".tp-dialog-backdrop")?.remove();
+  const groups = THIRD_PARTY_GROUPS.map((group) => {
+    const entries = group.entries
+      .map(
+        (entry) =>
+          `<li><div class="tp-entry"><strong>${escapeText(entry.name)}</strong><small>${escapeText(entry.version)}</small><span class="tp-license">${escapeText(entry.license)}</span></div><a class="ver-link" href="${escapeText(entry.url)}" target="_blank" rel="noreferrer">${escapeText(entry.url.replace(/^https?:\/\//, "").replace(/\/$/, ""))} ↗</a>${entry.noteKey ? `<p class="tp-note">${t(entry.noteKey)}</p>` : ""}</li>`,
+      )
+      .join("");
+    return `<section class="tp-group"><h3>${t(group.titleKey)}</h3><ul>${entries}</ul></section>`;
+  }).join("");
+  const backdrop = document.createElement("div");
+  backdrop.className = "close-dialog-backdrop tp-dialog-backdrop";
+  backdrop.innerHTML = `<div class="close-dialog tp-dialog" role="dialog" aria-modal="true" aria-label="${t("thirdParty.title")}">
+    <button class="ver-close" data-tp-close aria-label="${t("关闭")}">×</button>
+    <span class="eyebrow">${t("thirdParty.eyebrow")}</span>
+    <h2>${t("thirdParty.title")}</h2>
+    <p class="tp-intro">${t("thirdParty.intro")}</p>
+    <div class="tp-body">${groups}<p class="tp-more">${t("thirdParty.more")}</p></div>
+    <div class="close-dialog-actions"><button class="outline" data-tp-close>${t("关闭")}</button></div>
+  </div>`;
+  const close = (): void => {
+    document.removeEventListener("keydown", onKeydown);
+    backdrop.remove();
+  };
+  const onKeydown = (event: KeyboardEvent): void => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  };
+  backdrop.querySelectorAll<HTMLButtonElement>("[data-tp-close]").forEach((button) => {
     button.addEventListener("click", close);
   });
   backdrop.addEventListener("click", (event) => {
@@ -6600,6 +6697,14 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action?.dataset.action === 'update-close') { updateDialog = null; render(); return; }
+  if (action?.dataset.action === 'update-copy-hash' && action.dataset.hash) {
+    void navigator.clipboard?.writeText(action.dataset.hash).then(() => {
+      action.textContent = t("about.updateCopied");
+      window.setTimeout(() => { if (action.isConnected) action.textContent = t("about.updateCopy"); }, 1500);
+    }).catch(() => undefined);
+    return;
+  }
+  if (action?.dataset.action === 'third-party-open') { showThirdPartyNotices(); return; }
   if (action?.dataset.action === 'direct-unstage') { direct.unstage(Number(action.dataset.index ?? '-1')); return; }
   if (action?.dataset.action === 'accept-contact' && action.dataset.peer) { void acceptContact(action.dataset.peer); return; }
   if (action?.dataset.action === 'decline-contact' && action.dataset.peer) { void declineContact(action.dataset.peer); return; }
@@ -7346,6 +7451,7 @@ if (isTauri()) {
   }, 3000);
   void refreshForwardCards();
   void refreshNoticeState();
+  void refreshUpdateSource();
   void refreshPrivacyState();
   void refreshContactRequests();
   void refreshDissolvedGroups();
