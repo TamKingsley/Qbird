@@ -8,6 +8,12 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-21
+
+This release adds CNB as an update source with automatic fallback, publishes SHA-256 checksums for downloads, adds in-app third-party notices, and replaces the bundled WebAssembly HEIC decoder with the pure-Rust `heifer` decoder.
+
+本次更新为更新检查加入 CNB 源与自动回退，发布下载文件的 SHA-256 校验值，新增应用内第三方版权信息，并用纯 Rust 的 `heifer` 解码器替换了内嵌的 WebAssembly HEIC 解码器。
+
 ### Added / 新增
 
 - Update checks now support CNB Releases alongside GitHub Releases. Auto mode prefers CNB for Chinese UI languages and GitHub otherwise, falls back to the other source on failure, and a manual source selector on the About page can pin either source. The version dialog lists both CNB and GitHub source links.
