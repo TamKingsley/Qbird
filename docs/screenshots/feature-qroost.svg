@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="540" viewBox="0 0 680 540" font-family="'Segoe UI','Microsoft YaHei',sans-serif">
+  <rect width="680" height="540" fill="#f4eee7"/>
+  <text x="20" y="28" font-size="16" font-weight="700" fill="#3f352f">QRoost（青巢）· 局域网共享目录</text>
+  <text x="20" y="48" font-size="11" fill="#9a8c7e">实验功能 · 默认关闭 · 设置 → 实验功能开启 · 纯 P2P，无中转服务器</text>
+
+  <!-- ===== Owner window: my shares ===== -->
+  <rect x="20" y="62" width="306" height="300" rx="12" fill="#fffdfa" stroke="#e6dccf"/>
+  <path d="M20 96 H326 V74 A12 12 0 0 0 314 62 H32 A12 12 0 0 0 20 74 Z" fill="#f8f1e9"/>
+  <line x1="20" y1="96" x2="326" y2="96" stroke="#e6dccf"/>
+  <circle cx="36" cy="79" r="5" fill="#e8b4a0"/>
+  <text x="52" y="84" font-size="12" font-weight="600" fill="#3f352f">我的共享</text>
+  <text x="310" y="84" text-anchor="end" font-size="10" fill="#9a8c7e">共享方 A</text>
+
+  <!-- share card -->
+  <rect x="32" y="104" width="282" height="72" rx="8" fill="#fffaf5" stroke="#e6dccf"/>
+  <text x="44" y="126" font-size="13" font-weight="600" fill="#3f352f">📁 项目文档库</text>
+  <rect x="262" y="113" width="42" height="18" rx="9" fill="#f3e2d9"/>
+  <text x="283" y="126" text-anchor="middle" font-size="9" fill="#a35d42">共享中</text>
+  <text x="44" y="146" font-size="10" fill="#9a8c7e">本机目录 · 目录只保存在共享方机器</text>
+  <text x="44" y="164" font-size="10" fill="#6f6257">对方只看到共享名称，不看到本机路径</text>
+
+  <!-- grant 1: friend read-write -->
+  <rect x="32" y="184" width="282" height="58" rx="8" fill="#ffffff" stroke="#e6dccf"/>
+  <text x="44" y="204" font-size="11" font-weight="600" fill="#3f352f">好友 · 小明</text>
+  <rect x="270" y="192" width="34" height="17" rx="8" fill="#a35d42"/>
+  <text x="287" y="204" text-anchor="middle" font-size="9" fill="#ffffff">读写</text>
+  <text x="44" y="222" font-size="10" fill="#6f6257">配额 4 GiB · 已用 1.2 GiB</text>
+  <rect x="44" y="230" width="240" height="5" rx="2.5" fill="#efe4d8"/>
+  <rect x="44" y="230" width="72" height="5" rx="2.5" fill="#a35d42"/>
+
+  <!-- grant 2: group view-only -->
+  <rect x="32" y="250" width="282" height="58" rx="8" fill="#ffffff" stroke="#e6dccf"/>
+  <text x="44" y="270" font-size="11" font-weight="600" fill="#3f352f">群 · 项目组</text>
+  <rect x="264" y="258" width="40" height="17" rx="8" fill="#eee6dc"/>
+  <text x="284" y="270" text-anchor="middle" font-size="9" fill="#6f6257">仅查看</text>
+  <text x="44" y="288" font-size="10" fill="#6f6257">群总池 12 GiB · 全群共用一个上限</text>
+  <text x="44" y="302" font-size="9" fill="#9a8c7e">权限、配额可随时改，撤销不删目录文件</text>
+
+  <!-- new share button -->
+  <rect x="32" y="316" width="120" height="30" rx="8" fill="none" stroke="#a35d42"/>
+  <text x="92" y="336" text-anchor="middle" font-size="11" fill="#a35d42">＋ 新建共享</text>
+
+  <!-- ===== Recipient window: received shares ===== -->
+  <rect x="354" y="62" width="306" height="300" rx="12" fill="#fffdfa" stroke="#e6dccf"/>
+  <path d="M354 96 H660 V74 A12 12 0 0 0 648 62 H366 A12 12 0 0 0 354 74 Z" fill="#f8f1e9"/>
+  <line x1="354" y1="96" x2="660" y2="96" stroke="#e6dccf"/>
+  <circle cx="370" cy="79" r="5" fill="#e8b4a0"/>
+  <text x="386" y="84" font-size="12" font-weight="600" fill="#3f352f">收到的共享</text>
+  <text x="644" y="84" text-anchor="end" font-size="10" fill="#9a8c7e">被授权方 B</text>
+
+  <rect x="366" y="104" width="282" height="62" rx="8" fill="#fffaf5" stroke="#e6dccf"/>
+  <text x="378" y="126" font-size="12" font-weight="600" fill="#3f352f">📁 项目文档库</text>
+  <rect x="586" y="113" width="50" height="18" rx="9" fill="#f3e2d9"/>
+  <text x="611" y="126" text-anchor="middle" font-size="9" fill="#a35d42">读写</text>
+  <text x="378" y="146" font-size="10" fill="#9a8c7e">来自 小明 · 配额 4 GiB · 已用 1.2 GiB</text>
+  <text x="378" y="161" font-size="9" fill="#6f6257">在线可直连时浏览、下载、写回</text>
+
+  <text x="366" y="188" font-size="11" font-weight="600" fill="#6f6257">目录内容</text>
+  <line x1="366" y1="194" x2="648" y2="194" stroke="#efe4d8"/>
+
+  <text x="370" y="212" font-size="11" fill="#3f352f">📄 设计稿_v2.fig</text>
+  <text x="520" y="212" font-size="9" fill="#9a8c7e">1.2 MB</text>
+  <rect x="576" y="200" width="34" height="18" rx="6" fill="none" stroke="#ddcbbb"/>
+  <text x="593" y="213" text-anchor="middle" font-size="9" fill="#a35d42">下载</text>
+  <rect x="614" y="200" width="34" height="18" rx="6" fill="none" stroke="#ddcbbb"/>
+  <text x="631" y="213" text-anchor="middle" font-size="9" fill="#a35d42">回写</text>
+
+  <text x="370" y="240" font-size="11" fill="#3f352f">📄 需求说明.docx</text>
+  <text x="520" y="240" font-size="9" fill="#9a8c7e">86 KB</text>
+  <rect x="576" y="228" width="34" height="18" rx="6" fill="none" stroke="#ddcbbb"/>
+  <text x="593" y="241" text-anchor="middle" font-size="9" fill="#a35d42">下载</text>
+  <rect x="614" y="228" width="34" height="18" rx="6" fill="none" stroke="#ddcbbb"/>
+  <text x="631" y="241" text-anchor="middle" font-size="9" fill="#a35d42">回写</text>
+
+  <text x="370" y="268" font-size="11" fill="#3f352f">📄 会议记录.md</text>
+  <text x="520" y="268" font-size="9" fill="#9a8c7e">12 KB</text>
+  <rect x="576" y="256" width="34" height="18" rx="6" fill="none" stroke="#ddcbbb"/>
+  <text x="593" y="269" text-anchor="middle" font-size="9" fill="#a35d42">下载</text>
+  <rect x="614" y="256" width="34" height="18" rx="6" fill="none" stroke="#ddcbbb"/>
+  <text x="631" y="269" text-anchor="middle" font-size="9" fill="#a35d42">回写</text>
+
+  <rect x="366" y="288" width="282" height="58" rx="8" fill="#fffaf5" stroke="#e6dccf"/>
+  <text x="378" y="309" font-size="10" fill="#6f6257">写回受配额约束；文件被共享方改动后</text>
+  <text x="378" y="326" font-size="10" fill="#a35d42">冲突写入会被拒绝，不自动合并。</text>
+  <text x="378" y="340" font-size="9" fill="#9a8c7e">下载保存到本机镜像目录，支持断点续传</text>
+
+  <!-- ===== P2P transport band ===== -->
+  <rect x="20" y="376" width="640" height="40" rx="10" fill="#3f352f"/>
+  <text x="340" y="401" text-anchor="middle" font-size="12" fill="#fffdfa">🔒 双向 TLS · 证书指纹固定 · 设备直连 ⇄ 无账号 / 无中转 / 无云端副本</text>
+
+  <!-- ===== Key points ===== -->
+  <rect x="20" y="432" width="204" height="54" rx="9" fill="#fffdfa" stroke="#e6dccf"/>
+  <text x="32" y="453" font-size="11" font-weight="600" fill="#a35d42">按对象授权</text>
+  <text x="32" y="472" font-size="10" fill="#6f6257">好友或群 · 仅查看 / 读写</text>
+
+  <rect x="238" y="432" width="204" height="54" rx="9" fill="#fffdfa" stroke="#e6dccf"/>
+  <text x="250" y="453" font-size="11" font-weight="600" fill="#a35d42">存储配额</text>
+  <text x="250" y="472" font-size="10" fill="#6f6257">每对象独立 · 群走总池</text>
+
+  <rect x="456" y="432" width="204" height="54" rx="9" fill="#fffdfa" stroke="#e6dccf"/>
+  <text x="468" y="453" font-size="11" font-weight="600" fill="#a35d42">冲突拒绝</text>
+  <text x="468" y="472" font-size="10" fill="#6f6257">校验变化即拒绝，不静默覆盖</text>
+
+  <text x="20" y="512" font-size="10" fill="#9a8c7e">与聊天文件传输共存、互不替代：聊天是「发你一份」，QRoost 是「这个目录给你用」。</text>
+</svg>

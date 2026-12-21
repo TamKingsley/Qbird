@@ -1,6 +1,6 @@
 # Qbird
 
-[![Release](https://img.shields.io/github/v/release/TamKingsley/Qbird?include_prereleases&label=release&color=orange)](https://github.com/TamKingsley/Qbird/releases) [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)](https://github.com/TamKingsley/Qbird/releases) [![Rust](https://img.shields.io/badge/Rust-stable-informational?logo=rust&logoColor=white)](https://www.rust-lang.org) [![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org) [![Tauri](https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=white)](https://tauri.app) [![License](https://img.shields.io/github/license/TamKingsley/Qbird)](LICENSE)
+[![Source](https://img.shields.io/badge/source-CNB-blue)](https://cnb.cool/TamKingsley/Qbird) [![Release](https://img.shields.io/github/v/release/TamKingsley/Qbird?include_prereleases&label=release&color=orange)](https://github.com/TamKingsley/Qbird/releases) [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)](https://github.com/TamKingsley/Qbird/releases) [![Rust](https://img.shields.io/badge/Rust-stable-informational?logo=rust&logoColor=white)](https://www.rust-lang.org) [![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org) [![Tauri](https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=white)](https://tauri.app) [![License](https://img.shields.io/github/license/TamKingsley/Qbird)](LICENSE)
 
 **A local-first messenger for direct communication over a local network.**
 
@@ -24,6 +24,7 @@ A quick map of what Qbird does across its core areas.
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | **Direct & group chat** | LAN discovery, verified identities, direct/group/self chats with local history, replies and @ mentions.                 |
 | **Files & media**       | Local file and image transfer with retry/resume, configurable receive folders and storage quotas.                       |
+| **Shared directories**  | Experimental QRoost: share a local folder with friends/groups, with per-object view/read-write permissions and quotas.  |
 | **Records & privacy**   | Full-history search, encrypted password-protected export/backup, app lock and tray controls.                            |
 | **Notes & reminders**   | Local notes with rich text and inline images, conversation links, reminders and identity-bound encrypted export/import. |
 | **Tasks**               | A local task board with statuses, subtasks, due dates, source message references and table/calendar/heatmap views.      |
@@ -53,6 +54,14 @@ The core stays small. Formats such as docx and xlsx are rendered by locally inst
 
 ![A spreadsheet rendered by a preview plugin](docs/screenshots/plugin-preview-sheet-en.png)
 
+### Share a directory, not just a file
+
+Chat file transfer is a one-off "here is a file". QRoost (青巢) turns a local folder into a persistent, permissioned share: pick a directory, authorize selected friends or groups, and give each one view or read-write access with its own storage quota (groups share a single pool). Authorized peers browse, download and write back over the same authenticated P2P link — no server, no cloud copy. If the owner changed a file after you read it, the conflicting write is rejected rather than silently merged.
+
+QRoost is experimental and off by default; enable it under Settings → Experimental Features.
+
+![QRoost shared directories with per-object permissions, storage quotas and a direct P2P link](docs/screenshots/feature-qroost-en.svg)
+
 ### Notes and reminders stay local, with context attached
 
 The notes center splits notes from reminders in one window. Write rich text, paste or drop images inline, and link notes or reminders to a friend or group: search the conversation, select several messages, preview them inside the note and jump back to the original message. Notes and reminders have their own encrypted export and import bound to your identity, so text, layout and images move together. Chat backups remain separate.
@@ -80,6 +89,8 @@ Quote a message to keep a reply in context, in both direct and group chats. Sele
 - LAN discovery, contact requests, identity fingerprints, and direct chats; add peers by a known address when needed.
 - Direct, group, and self chats with local history, message search, replies and group mentions.
 - Local file and image transfers, retry/resume support, configurable receive folders, and attachment storage quotas.
+- A conversation file manager that collects every file from one chat or all chats, with search, filters, preview, open/save-as and local-record deletion.
+- Experimental QRoost (青巢) shared directories with per-friend/group view/read-write permissions and storage quotas; authorized peers browse, download and write back over the authenticated P2P connection.
 - Chat notifications, tray controls, and a minimize-to-tray option that keeps the app running in the background.
 - Encrypted, password-protected chat backups and current-conversation history import/export. Backups do not include identity private keys or attachment files. A separate password-protected user archive carries the identity key and attachments for machine migration.
 - A local notes center with rich text, inline images, conversation links, reminders, and identity-bound encrypted notes/reminders export and import.
@@ -136,16 +147,24 @@ All user data is local. The app stores everything under the per-user data direct
 
 **Supported build platform:** Windows 10/11 x64. Requirements: Visual Studio 2022 C++ Build Tools with a Windows SDK, Rust (`stable-x86_64-pc-windows-msvc`), Node.js 22+, pnpm 11.22.0, and the WebView2 Runtime.
 
+CNB is the primary repository and GitHub is a one-way mirror, so clone from either. CNB is usually faster from mainland China; both receive the same tags and releases.
+
 ```bash
-git clone https://github.com/TamKingsley/Qbird.git
+# CNB (primary)
+git clone https://cnb.cool/TamKingsley/Qbird.git
+# or GitHub (mirror)
+# git clone https://github.com/TamKingsley/Qbird.git
+
 cd Qbird
 pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
+Prebuilt Windows installers and portable ZIPs are published on both [CNB Releases](https://cnb.cool/TamKingsley/Qbird/-/releases) and [GitHub Releases](https://github.com/TamKingsley/Qbird/releases); pick whichever mirror is faster for you.
+
 ## Contributing
 
-Focused pull requests and issue reports are welcome. Please discuss identity, cryptography, or protocol changes in an issue first.
+Focused pull requests and issue reports are welcome on [CNB](https://cnb.cool/TamKingsley/Qbird) (primary) or [GitHub](https://github.com/TamKingsley/Qbird) (mirror). Please discuss identity, cryptography, or protocol changes in an issue first.
 
 ## License
 

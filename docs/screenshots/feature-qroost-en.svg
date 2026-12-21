@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="540" viewBox="0 0 680 540" font-family="'Segoe UI',sans-serif">
+  <rect width="680" height="540" fill="#f4eee7"/>
+  <text x="20" y="28" font-size="16" font-weight="700" fill="#3f352f">QRoost · shared directories over the LAN</text>
+  <text x="20" y="48" font-size="11" fill="#9a8c7e">Experimental · off by default · Settings → Experimental Features · pure P2P, no relay</text>
+
+  <!-- ===== Owner window: my shares ===== -->
+  <rect x="20" y="62" width="306" height="300" rx="12" fill="#fffdfa" stroke="#e6dccf"/>
+  <path d="M20 96 H326 V74 A12 12 0 0 0 314 62 H32 A12 12 0 0 0 20 74 Z" fill="#f8f1e9"/>
+  <line x1="20" y1="96" x2="326" y2="96" stroke="#e6dccf"/>
+  <circle cx="36" cy="79" r="5" fill="#e8b4a0"/>
+  <text x="52" y="84" font-size="12" font-weight="600" fill="#3f352f">My shares</text>
+  <text x="310" y="84" text-anchor="end" font-size="10" fill="#9a8c7e">Owner A</text>
+
+  <!-- share card -->
+  <rect x="32" y="104" width="282" height="72" rx="8" fill="#fffaf5" stroke="#e6dccf"/>
+  <text x="44" y="126" font-size="13" font-weight="600" fill="#3f352f">📁 Project Docs</text>
+  <rect x="262" y="113" width="42" height="18" rx="9" fill="#f3e2d9"/>
+  <text x="283" y="126" text-anchor="middle" font-size="9" fill="#a35d42">Sharing</text>
+  <text x="44" y="146" font-size="10" fill="#9a8c7e">local folder · stays on the owner's machine</text>
+  <text x="44" y="164" font-size="10" fill="#6f6257">Peers only see the share name, not the local path</text>
+
+  <!-- grant 1: friend read-write -->
+  <rect x="32" y="184" width="282" height="58" rx="8" fill="#ffffff" stroke="#e6dccf"/>
+  <text x="44" y="204" font-size="11" font-weight="600" fill="#3f352f">Friend · Sam</text>
+  <rect x="266" y="192" width="38" height="17" rx="8" fill="#a35d42"/>
+  <text x="285" y="204" text-anchor="middle" font-size="9" fill="#ffffff">Read/write</text>
+  <text x="44" y="222" font-size="10" fill="#6f6257">Quota 4 GiB · 1.2 GiB used</text>
+  <rect x="44" y="230" width="240" height="5" rx="2.5" fill="#efe4d8"/>
+  <rect x="44" y="230" width="72" height="5" rx="2.5" fill="#a35d42"/>
+
+  <!-- grant 2: group view-only -->
+  <rect x="32" y="250" width="282" height="58" rx="8" fill="#ffffff" stroke="#e6dccf"/>
+  <text x="44" y="270" font-size="11" font-weight="600" fill="#3f352f">Group · Project Team</text>
+  <rect x="264" y="258" width="40" height="17" rx="8" fill="#eee6dc"/>
+  <text x="284" y="270" text-anchor="middle" font-size="9" fill="#6f6257">View only</text>
+  <text x="44" y="288" font-size="10" fill="#6f6257">Shared pool 12 GiB · one cap for the whole group</text>
+  <text x="44" y="302" font-size="9" fill="#9a8c7e">Permissions and quota editable anytime; revoke keeps files</text>
+
+  <!-- new share button -->
+  <rect x="32" y="316" width="120" height="30" rx="8" fill="none" stroke="#a35d42"/>
+  <text x="92" y="336" text-anchor="middle" font-size="11" fill="#a35d42">＋ New share</text>
+
+  <!-- ===== Recipient window: received shares ===== -->
+  <rect x="354" y="62" width="306" height="300" rx="12" fill="#fffdfa" stroke="#e6dccf"/>
+  <path d="M354 96 H660 V74 A12 12 0 0 0 648 62 H366 A12 12 0 0 0 354 74 Z" fill="#f8f1e9"/>
+  <line x1="354" y1="96" x2="660" y2="96" stroke="#e6dccf"/>
+  <circle cx="370" cy="79" r="5" fill="#e8b4a0"/>
+  <text x="386" y="84" font-size="12" font-weight="600" fill="#3f352f">Received shares</text>
+  <text x="644" y="84" text-anchor="end" font-size="10" fill="#9a8c7e">Grantee B</text>
+
+  <rect x="366" y="104" width="282" height="62" rx="8" fill="#fffaf5" stroke="#e6dccf"/>
+  <text x="378" y="126" font-size="12" font-weight="600" fill="#3f352f">📁 Project Docs</text>
+  <rect x="586" y="113" width="50" height="18" rx="9" fill="#f3e2d9"/>
+  <text x="611" y="126" text-anchor="middle" font-size="9" fill="#a35d42">Read/write</text>
+  <text x="378" y="146" font-size="10" fill="#9a8c7e">From Sam · quota 4 GiB · 1.2 GiB used</text>
+  <text x="378" y="161" font-size="9" fill="#6f6257">Browse, download and write back while directly reachable</text>
+
+  <text x="366" y="188" font-size="11" font-weight="600" fill="#6f6257">Directory contents</text>
+  <line x1="366" y1="194" x2="648" y2="194" stroke="#efe4d8"/>
+
+  <text x="370" y="212" font-size="11" fill="#3f352f">📄 design_v2.fig</text>
+  <text x="520" y="212" font-size="9" fill="#9a8c7e">1.2 MB</text>
+  <rect x="576" y="200" width="34" height="18" rx="6" fill="none" stroke="#ddcbbb"/>
+  <text x="593" y="213" text-anchor="middle" font-size="9" fill="#a35d42">Get</text>
+  <rect x="614" y="200" width="34" height="18" rx="6" fill="none" stroke="#ddcbbb"/>
+  <text x="631" y="213" text-anchor="middle" font-size="9" fill="#a35d42">Write</text>
+
+  <text x="370" y="240" font-size="11" fill="#3f352f">📄 spec.docx</text>
+  <text x="520" y="240" font-size="9" fill="#9a8c7e">86 KB</text>
+  <rect x="576" y="228" width="34" height="18" rx="6" fill="none" stroke="#ddcbbb"/>
+  <text x="593" y="241" text-anchor="middle" font-size="9" fill="#a35d42">Get</text>
+  <rect x="614" y="228" width="34" height="18" rx="6" fill="none" stroke="#ddcbbb"/>
+  <text x="631" y="241" text-anchor="middle" font-size="9" fill="#a35d42">Write</text>
+
+  <text x="370" y="268" font-size="11" fill="#3f352f">📄 notes.md</text>
+  <text x="520" y="268" font-size="9" fill="#9a8c7e">12 KB</text>
+  <rect x="576" y="256" width="34" height="18" rx="6" fill="none" stroke="#ddcbbb"/>
+  <text x="593" y="269" text-anchor="middle" font-size="9" fill="#a35d42">Get</text>
+  <rect x="614" y="256" width="34" height="18" rx="6" fill="none" stroke="#ddcbbb"/>
+  <text x="631" y="269" text-anchor="middle" font-size="9" fill="#a35d42">Write</text>
+
+  <rect x="366" y="288" width="282" height="58" rx="8" fill="#fffaf5" stroke="#e6dccf"/>
+  <text x="378" y="309" font-size="10" fill="#6f6257">Write-back respects the quota; if the owner changed a file</text>
+  <text x="378" y="326" font-size="10" fill="#a35d42">since you read it, the conflict is rejected, never merged.</text>
+  <text x="378" y="340" font-size="9" fill="#9a8c7e">Downloads save to a local mirror folder with resume support</text>
+
+  <!-- ===== P2P transport band ===== -->
+  <rect x="20" y="376" width="640" height="40" rx="10" fill="#3f352f"/>
+  <text x="340" y="401" text-anchor="middle" font-size="12" fill="#fffdfa">🔒 Two-way TLS · pinned certificates · direct device link ⇄ no account / no relay / no cloud copy</text>
+
+  <!-- ===== Key points ===== -->
+  <rect x="20" y="432" width="204" height="54" rx="9" fill="#fffdfa" stroke="#e6dccf"/>
+  <text x="32" y="453" font-size="11" font-weight="600" fill="#a35d42">Per-object grants</text>
+  <text x="32" y="472" font-size="10" fill="#6f6257">Friend or group · view / read-write</text>
+
+  <rect x="238" y="432" width="204" height="54" rx="9" fill="#fffdfa" stroke="#e6dccf"/>
+  <text x="250" y="453" font-size="11" font-weight="600" fill="#a35d42">Storage quotas</text>
+  <text x="250" y="472" font-size="10" fill="#6f6257">Per object · group uses a shared pool</text>
+
+  <rect x="456" y="432" width="204" height="54" rx="9" fill="#fffdfa" stroke="#e6dccf"/>
+  <text x="468" y="453" font-size="11" font-weight="600" fill="#a35d42">Conflict rejection</text>
+  <text x="468" y="472" font-size="10" fill="#6f6257">Changed files are rejected, never overwritten</text>
+
+  <text x="20" y="512" font-size="10" fill="#9a8c7e">Coexists with chat file transfer: chat is "here is a file", QRoost is "this directory is yours to use".</text>
+</svg>
