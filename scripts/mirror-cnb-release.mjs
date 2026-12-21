@@ -95,7 +95,7 @@ async function main() {
 
   const { readdir } = await import("node:fs/promises");
   const files = (await readdir(assetDir))
-    .filter((name) => name.endsWith(".exe") || name.endsWith(".zip"))
+    .filter((name) => name.endsWith(".exe") || name.endsWith(".zip") || name === checksumsFile)
     .sort();
   if (files.length === 0) fail(`no .exe or .zip assets found in ${assetDir}`);
 
@@ -110,7 +110,7 @@ async function main() {
       if (actual !== expected) fail(`SHA256 mismatch for ${name}: ${actual} != ${expected}`);
     }
     verified.push({ name, filePath, size: (await stat(filePath)).size });
-    console.log(`[mirror-cnb] verified ${name}`);
+    console.log(`[mirror-cnb] ${expected ? "verified" : "queued"} ${name}`);
   }
 
   const releaseId = await findRelease();

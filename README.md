@@ -84,7 +84,7 @@ Quote a message to keep a reply in context, in both direct and group chats. Sele
 
 - Voice messages travel through the existing attachment channel, so older clients still receive them without a protocol or database change.
 - Recalled messages show the same centred system notice to both sides, never an empty bubble that looks like a real message.
-- Update checks touch the network only when you press the button — offline and intranet environments make zero automatic requests.
+- Update checks touch the network only when you press the button — offline and intranet environments make zero automatic requests. The About page supports both CNB and GitHub releases: auto mode prefers the source for your language and falls back to the other, or you can pin one source.
 
 ## Features
 
@@ -162,7 +162,7 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-Prebuilt Windows installers and portable ZIPs are published on both [CNB Releases](https://cnb.cool/TamKingsley/Qbird/-/releases) and [GitHub Releases](https://github.com/TamKingsley/Qbird/releases); pick whichever mirror is faster for you.
+Prebuilt Windows installers and portable ZIPs are published on both [CNB Releases](https://cnb.cool/TamKingsley/Qbird/-/releases) and [GitHub Releases](https://github.com/TamKingsley/Qbird/releases); pick whichever mirror is faster for you. Each release also ships `SHA256SUMS` — verify the downloaded file hash, and the in-app About → Check for updates → View details dialog shows the SHA-256 of each file.
 
 ## Contributing
 
@@ -170,7 +170,7 @@ Focused pull requests and issue reports are welcome on [CNB](https://cnb.cool/Ta
 
 ## License
 
-[Apache License 2.0](LICENSE). Third-party dependencies retain their respective licenses.
+[Apache License 2.0](LICENSE). Third-party dependencies retain their respective licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) or About → Third-party notices in the app.
 
 ## Development assistance
 

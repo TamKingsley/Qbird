@@ -979,17 +979,18 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-/** Converts a heic/heif blob to JPEG via a lazily-loaded local decoder. */
-async function convertHeic(blob: Blob): Promise<Blob> {
-  const { default: heic2any } = await import("heic2any");
-  const result = (await heic2any({ blob, toType: "image/jpeg", quality: 0.9 })) as Blob | Blob[];
-  return Array.isArray(result) ? result[0] : result;
+/** Converts a heic/heif blob to JPEG in the Rust backend (pure-Rust decoder). */
+async function convertHeic(file: File): Promise<string> {
+  const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+  return invoke<string>("v1_moments_convert_heic", { bytes });
 }
 
 /** Reads a File/Blob image into a data URL, converting HEIC/HEIF on the way. */
 async function fileToDataUrl(file: File): Promise<string> {
-  const isHeic = isHeicMime(file.type) || isHeicMime(file.name);
-  return blobToDataUrl(isHeic ? await convertHeic(file) : file);
+  // The file-dialog path already returns JPEG from Rust but keeps the original
+  // file name (e.g. photo.heic), so trust the MIME type when one is present.
+  const isHeic = isHeicMime(file.type) || (!file.type && isHeicMime(file.name));
+  return isHeic ? convertHeic(file) : blobToDataUrl(file);
 }
 
 async function refresh(): Promise<void> {

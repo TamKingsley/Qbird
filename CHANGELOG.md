@@ -8,6 +8,20 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+### Added / 新增
+
+- Update checks now support CNB Releases alongside GitHub Releases. Auto mode prefers CNB for Chinese UI languages and GitHub otherwise, falls back to the other source on failure, and a manual source selector on the About page can pin either source. The version dialog lists both CNB and GitHub source links.
+- 更新检查现同时支持 CNB Releases 与 GitHub Releases。自动模式对中文界面优先 CNB、其他语言优先 GitHub，失败时回退另一源；关于页可手动固定更新源。版本信息弹窗同时列出 CNB 与 GitHub 开源地址。
+- The About page and version dialog now link to in-app third-party notices listing component versions and licenses; a `THIRD_PARTY_NOTICES.md` is included in the portable ZIP.
+- 关于页与版本信息弹窗新增「第三方模块版权信息」入口，可查看组件版本与许可证；便携版 ZIP 同时附带 `THIRD_PARTY_NOTICES.md`。
+- Release assets now include `SHA256SUMS` on both GitHub and CNB, and the update details dialog lists each installer/ZIP with its SHA-256 and a copy button. Updates are still manual; no auto-download or auto-install.
+- 发布附件现同时包含 GitHub 与 CNB 的 `SHA256SUMS`；更新详情弹窗会列出安装包 / 便携 ZIP 的 SHA-256 并提供复制按钮。仍保持手动下载安装，不做自动下载或自动安装。
+
+### Changed / 变更
+
+- Moments HEIC/HEIF conversion now runs in Rust with the pure-Rust `heifer` decoder instead of the bundled `heic2any` WebAssembly decoder, removing the LGPL-3.0 libheif dependency; the picker, paste and drop paths behave the same.
+- 朋友圈 HEIC/HEIF 转换改由 Rust 侧纯 Rust 的 `heifer` 解码器完成，移除 `heic2any` 及其内嵌的 LGPL-3.0 libheif 依赖；选择文件、粘贴与拖放体验不变。
+
 ## [0.2.5] - 2026-12-20
 
 This release adds the experimental QRoost shared-directory feature, resolves the local user's display name from the profile nickname across group views, and runs CI on CNB with a mirrored pipeline.
