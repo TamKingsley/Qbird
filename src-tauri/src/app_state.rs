@@ -3276,6 +3276,142 @@ pub async fn v1_open_records_window(app: tauri::AppHandle, kind: String, id: Str
     Ok(())
 }
 
+/// Opens (or focuses) the standalone files window. `scope` is "all" for the
+/// cross-conversation file manager, otherwise one conversation by kind/id.
+#[tauri::command]
+pub async fn v1_open_files_window(app: tauri::AppHandle, scope: String, kind: Option<String>, id: Option<String>) -> Result<(), String> {
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+    let (label, url, title) = if scope == "all" {
+        ("files-all".to_string(), "files.html?scope=all".to_string(), "文件管理")
+    } else {
+        let kind = kind.ok_or_else(|| "会话类型无效".to_owned())?;
+        let id = id.unwrap_or_default();
+        match kind.as_str() {
+            "self" => ("files-self".to_string(), "files.html?scope=conversation&kind=self&id=self".to_string(), "文件"),
+            "direct" if crate::storage::valid_fingerprint_public(&id) => {
+                (format!("files-direct-{id}"), format!("files.html?scope=conversation&kind=direct&id={id}"), "文件")
+            }
+            "group" if crate::storage::valid_group_id_public(&id) => {
+                (format!("files-group-{id}"), format!("files.html?scope=conversation&kind=group&id={id}"), "文件")
+            }
+            _ => return Err("会话类型无效".to_owned()),
+        }
+    };
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
+        .map_err(|error| error.to_string())?;
+    let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        .title(title).inner_size(980.0, 660.0).min_inner_size(680.0, 460.0)
+        .icon(icon).map_err(|error| error.to_string())?;
+    if let Some(main) = app.get_webview_window("main") {
+        if let (Ok(position), Ok(size)) = (main.outer_position(), main.outer_size()) {
+            let x = (position.x as f64) + ((size.width as f64) - 980.0) / 2.0;
+            let y = (position.y as f64) + ((size.height as f64) - 660.0) / 2.0;
+            builder = builder.position(x.max(0.0), y.max(0.0));
+        }
+    }
+    builder.build().map_err(|error| {
+        crate::log_error!("创建文件管理窗口失败({label}): {error}");
+        error.to_string()
+    })?;
+    crate::log_info!("已创建文件管理窗口: {label}");
+    Ok(())
+}
+
+/// Lists file messages of one conversation (self/direct/group) for the files window.
+#[tauri::command]
+pub fn v1_list_conversation_files(state: tauri::State<'_, AppState>, kind: String, target: String,
+    query: String, category: String, direction: String, limit: u32, offset: u32)
+    -> Result<Vec<crate::storage::ConversationFile>, String> {
+    let self_id = state.identity.fingerprint();
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .list_conversation_files(&kind, &target, &self_id, &query, &category, &direction, limit, offset)
+        .map_err(|_| "无法读取会话文件".to_owned())
+}
+
+/// Lists file messages across every verified direct chat and active group.
+#[tauri::command]
+pub fn v1_list_all_files(state: tauri::State<'_, AppState>, query: String, category: String,
+    direction: String, limit: u32, offset: u32) -> Result<Vec<crate::storage::ConversationFile>, String> {
+    let self_id = state.identity.fingerprint();
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .list_all_files(&self_id, &query, &category, &direction, limit, offset)
+        .map_err(|_| "无法读取文件列表".to_owned())
+}
+
+/// Conversation picker rows with file counts for the cross-conversation files window.
+#[tauri::command]
+pub fn v1_file_conversations(state: tauri::State<'_, AppState>) -> Result<Vec<crate::storage::FileConversation>, String> {
+    let self_id = state.identity.fingerprint();
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .list_file_conversations(&self_id)
+        .map_err(|_| "无法读取会话列表".to_owned())
+}
+
+/// Copies a completed attachment to a user-chosen destination. The source path is
+/// always resolved from the database by message id; the frontend never supplies it.
+#[tauri::command]
+pub fn v1_save_attachment_as(state: tauri::State<'_, AppState>, kind: String, target: String,
+    message_id: String, path: String) -> Result<(), String> {
+    if path.trim().is_empty() || path.len() > 4096 {
+        return Err("保存路径无效".to_owned());
+    }
+    let destination = PathBuf::from(&path);
+    if destination.is_dir() {
+        return Err("请选择保存文件名".to_owned());
+    }
+    let source = {
+        let self_id = state.identity.fingerprint();
+        let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+        match kind.as_str() {
+            "direct" => store.attachment_path(&message_id).map_err(|_| "无法读取附件".to_owned())?
+                .map(|(_, path)| path),
+            "group" => store.group_attachment_path(&target, &self_id, &message_id)
+                .map_err(|_| "无法读取群文件".to_owned())?.map(|(_, path)| path),
+            _ => None,
+        }
+    };
+    let Some(source) = source else { return Err("文件尚未接收完成或已被移动".into()); };
+    if source == destination {
+        return Err("保存路径不能与原文件相同".to_owned());
+    }
+    fs::copy(&source, &destination).map(|_| ()).map_err(|_| "无法保存文件副本".to_owned())
+}
+
+/// Raises the main window and asks it to open a conversation at one message.
+/// Used by the files window's "show in chat" action; a backend raise is more
+/// reliable than a pure JS emit when the main window sits in the tray.
+#[tauri::command]
+pub fn v1_files_goto_message(app: tauri::AppHandle, kind: String, id: String, message_id: String, name: String) -> Result<(), String> {
+    crate::show_main_window(&app);
+    app.emit_to(
+        "main",
+        "qbird://goto-message",
+        serde_json::json!({ "kind": kind, "id": id, "messageId": message_id, "name": name }),
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// Raises the main window and opens a completed attachment in the right-hand
+/// workspace preview (direct or group file).
+#[tauri::command]
+pub fn v1_files_open_preview(app: tauri::AppHandle, kind: String, id: String, message_id: String, name: String) -> Result<(), String> {
+    if kind != "direct" && kind != "group" {
+        return Err("会话类型无效".to_owned());
+    }
+    crate::show_main_window(&app);
+    app.emit_to(
+        "main",
+        "qbird://files-open-preview",
+        serde_json::json!({ "kind": kind, "id": id, "messageId": message_id, "name": name }),
+    )
+    .map_err(|error| error.to_string())
+}
+
 /// Closes the webview window that asked for it (records windows).
 #[tauri::command]
 pub fn v1_close_current_window(window: tauri::WebviewWindow) -> Result<(), String> {

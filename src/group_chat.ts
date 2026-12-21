@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
-import { composerTools } from './ui_icons';
+import { composerTools, toolIcon } from './ui_icons';
 import { showImage } from './image_viewer';
 import { base64ToBytes, pluginUrl } from './plugin_view';
 import { recallItems, showContextMenu, type ContextItem } from './context_menu';
@@ -324,7 +324,7 @@ export class GroupChat {
             <button class="detail-row danger" data-action="group-settings-exit"><span>${this.isOwner ? t('解散群聊') : t('退出群聊')}</span></button>
           </section>` : '';
     return `<section class="self-chat has-info" aria-label="${t('群聊')}">
-      <header class="chat-header"><div class="chat-identity"><span class="chat-avatar" id="group-avatar">${t('群')}</span><div><strong id="group-name"></strong><small id="group-subtitle">${t('群聊')}</small></div></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="group" aria-label="${t('会话菜单')}" title="${t('会话菜单')}">⋯</button></div></header>
+      <header class="chat-header"><div class="chat-identity"><span class="chat-avatar" id="group-avatar">${t('群')}</span><div><strong id="group-name"></strong><small id="group-subtitle">${t('群聊')}</small></div></div><div class="group-actions"><button class="outline chat-more chat-files" data-action="group-files" aria-label="${t('files.open')}" title="${t('files.open')}">${toolIcon('folder')}</button><button class="outline chat-more" data-action="chat-menu" data-kind="group" aria-label="${t('会话菜单')}" title="${t('会话菜单')}">⋯</button></div></header>
       <div class="chat-columns">
       <div class="chat-main">
       <div class="group-notice-editor" id="group-notice-editor" hidden><label for="group-notice-input">${t('群公告')}</label><textarea id="group-notice-input" rows="4" maxlength="2048" placeholder="${t('写下群公告，所有成员都会看到')}"></textarea><p id="group-notice-status" role="status"></p><div class="notice-actions"><button class="outline" data-action="group-notice-save">${t('保存')}</button><button class="outline danger" data-action="group-notice-clear">${t('清除公告')}</button><button class="outline" data-action="group-notice-close">${t('关闭')}</button></div></div>

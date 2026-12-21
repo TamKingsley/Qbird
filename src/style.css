@@ -4680,6 +4680,23 @@ body.ws-dragging {
   background: var(--surface-hover);
   color: var(--text-2);
 }
+.chat-more.chat-files {
+  border: 1px solid var(--line-input);
+  background: var(--surface);
+}
+.chat-more.chat-files:hover {
+  background: var(--accent-wash);
+  border-color: var(--accent-soft);
+  color: var(--accent);
+}
+.chat-more.chat-files .tool-icon {
+  width: 16px;
+  height: 16px;
+}
+.side-search .side-add .tool-icon {
+  width: 16px;
+  height: 16px;
+}
 
 /* ── Standalone chat-records window ─────────────────────────────────────── */
 .records-window {

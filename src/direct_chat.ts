@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { composerTools } from "./ui_icons";
+import { composerTools, toolIcon } from "./ui_icons";
 import { showImage } from "./image_viewer";
 import { base64ToBytes, pluginUrl } from "./plugin_view";
 import { workspace, type LoadedTab } from "./workspace";
@@ -243,7 +243,7 @@ export class DirectChat {
 
   view(): string {
     return `<section class="self-chat has-info" aria-label="${t("单聊")}">
-      <header class="chat-header"><div><strong id="direct-name"></strong><small id="direct-subtitle">${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
+      <header class="chat-header"><div><strong id="direct-name"></strong><small id="direct-subtitle">${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more chat-files" data-action="direct-files" aria-label="${t("files.open")}" title="${t("files.open")}">${toolIcon("folder")}</button><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
       <div id="direct-removed-banner" class="removed-banner" hidden></div>
       <div class="chat-columns">
       <div class="chat-main">

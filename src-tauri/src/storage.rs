@@ -107,6 +107,33 @@ pub struct HistorySearchHit {
     pub recalled_at: Option<i64>,
 }
 
+/// One file message row for the standalone files window. Paths stay on the backend.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ConversationFile {
+    pub id: String,
+    pub conversation_kind: String,
+    pub conversation_id: String,
+    pub conversation_name: String,
+    pub sender: String,
+    pub sender_name: String,
+    pub file_name: Option<String>,
+    pub file_size: Option<i64>,
+    pub direction: String,
+    pub status: Option<String>,
+    pub created_at: i64,
+    pub logical: i64,
+    pub recalled_at: Option<i64>,
+}
+
+/// One row in the files window's conversation picker.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct FileConversation {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub file_count: i64,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct PendingDelivery {
     pub peer: String,
@@ -4372,6 +4399,217 @@ impl Store {
         Ok(rows)
     }
 
+    /// Lists file messages of one conversation for the standalone files window.
+    /// Direct peers must be verified; groups must still have an active local member.
+    pub fn list_conversation_files(&self, kind: &str, target: &str, self_id: &str, query: &str,
+        category: &str, direction: &str, limit: u32, offset: u32) -> Result<Vec<ConversationFile>> {
+        if !valid_fingerprint(self_id) || !valid_file_query(query, category, direction, limit, offset) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let pattern = like_pattern(query);
+        let rows = match kind {
+            "self" if target == "self" => Vec::new(),
+            "direct" if valid_fingerprint(target) && self.is_verified(target)? => {
+                let mut statement = self.connection.prepare(
+                    "SELECT m.id, 'direct', m.peer,
+                            COALESCE(NULLIF(c.remark, ''), NULLIF(c.display_name, ''), substr(m.peer, 1, 8)),
+                            m.sender,
+                            CASE WHEN m.sender = ?2 THEN '我'
+                                 ELSE COALESCE(NULLIF(c.display_name, ''), substr(m.peer, 1, 8)) END,
+                            COALESCE(NULLIF(m.file_name, ''), m.body),
+                            COALESCE(m.file_size, f.total),
+                            COALESCE(f.direction, CASE WHEN m.sender = ?2 THEN 'outgoing' ELSE 'incoming' END),
+                            COALESCE(f.status, 'missing'),
+                            m.created_at, m.logical, m.recalled_at
+                     FROM direct_messages m
+                     JOIN contacts c ON c.fingerprint = m.peer AND c.trust_state = 'verified'
+                     LEFT JOIN file_transfers f ON f.message_id = m.id
+                     WHERE m.peer = ?1 AND m.kind = 'file'
+                       AND (?3 = '' OR COALESCE(NULLIF(m.file_name, ''), m.body) LIKE ?4 ESCAPE '\\')
+                       AND (?5 != 'image' OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.avif'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.bmp'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.gif'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.heic'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.heif'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.jpeg'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.jpg'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.png'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.tif'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.tiff'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.webp')
+                       AND (?5 != 'document' OR (lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.avif'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.bmp'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.gif'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.heic'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.heif'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.jpeg'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.jpg'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.png'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.tif'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.tiff'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.webp'))
+                       AND (?6 = 'all' OR COALESCE(f.direction, CASE WHEN m.sender = ?2 THEN 'outgoing' ELSE 'incoming' END) = ?6)
+                     ORDER BY m.created_at DESC, m.logical DESC, m.id DESC LIMIT ?7 OFFSET ?8"
+                )?;
+                let rows = statement.query_map(params![target, self_id, query, pattern, category, direction, limit, offset],
+                    conversation_file_row)?;
+                rows.collect::<Result<Vec<_>>>()?
+            }
+            "group" if valid_group_id(target) => {
+                let active: bool = self.connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1)",
+                    params![target, self_id], |row| row.get(0))?;
+                if !active { return Err(rusqlite::Error::InvalidQuery); }
+                let mut statement = self.connection.prepare(
+                    "SELECT m.id, 'group', m.group_id, g.name, m.sender,
+                            CASE WHEN m.sender = ?2 THEN '我'
+                                 ELSE COALESCE(NULLIF(c.remark, ''), NULLIF(c.display_name, ''), substr(m.sender, 1, 8)) END,
+                            COALESCE(NULLIF(m.file_name, ''), m.body),
+                            COALESCE(m.file_size, f.total),
+                            COALESCE(f.direction, CASE WHEN m.sender = ?2 THEN 'outgoing' ELSE 'incoming' END),
+                            COALESCE(f.status, 'missing'),
+                            m.created_at, m.logical, m.recalled_at
+                     FROM group_messages m
+                     JOIN groups g ON g.id = m.group_id
+                     JOIN group_members gm ON gm.group_id = g.id AND gm.member = ?2 AND gm.active = 1
+                     LEFT JOIN group_file_transfers f ON f.message_id = m.id
+                     LEFT JOIN contacts c ON c.fingerprint = m.sender
+                     WHERE m.group_id = ?1 AND m.kind = 'file'
+                       AND (?3 = '' OR COALESCE(NULLIF(m.file_name, ''), m.body) LIKE ?4 ESCAPE '\\')
+                       AND (?5 != 'image' OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.avif'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.bmp'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.gif'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.heic'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.heif'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.jpeg'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.jpg'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.png'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.tif'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.tiff'
+                            OR lower(COALESCE(NULLIF(m.file_name, ''), m.body)) LIKE '%.webp')
+                       AND (?5 != 'document' OR (lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.avif'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.bmp'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.gif'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.heic'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.heif'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.jpeg'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.jpg'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.png'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.tif'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.tiff'
+                            AND lower(COALESCE(NULLIF(m.file_name, ''), m.body)) NOT LIKE '%.webp'))
+                       AND (?6 = 'all' OR COALESCE(f.direction, CASE WHEN m.sender = ?2 THEN 'outgoing' ELSE 'incoming' END) = ?6)
+                     ORDER BY m.created_at DESC, m.logical DESC, m.id DESC LIMIT ?7 OFFSET ?8"
+                )?;
+                let rows = statement.query_map(params![target, self_id, query, pattern, category, direction, limit, offset],
+                    conversation_file_row)?;
+                rows.collect::<Result<Vec<_>>>()?
+            }
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        Ok(rows)
+    }
+
+    /// Lists files across every verified direct chat and every group the local
+    /// member is still active in, for the "all conversations" files window.
+    pub fn list_all_files(&self, self_id: &str, query: &str, category: &str, direction: &str,
+        limit: u32, offset: u32) -> Result<Vec<ConversationFile>> {
+        if !valid_fingerprint(self_id) || !valid_file_query(query, category, direction, limit, offset) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let pattern = like_pattern(query);
+        let mut statement = self.connection.prepare(
+            "SELECT * FROM (
+                SELECT m.id AS id, 'direct' AS conversation_kind, m.peer AS conversation_id,
+                       COALESCE(NULLIF(c.remark, ''), NULLIF(c.display_name, ''), substr(m.peer, 1, 8)) AS conversation_name,
+                       m.sender AS sender,
+                       CASE WHEN m.sender = ?1 THEN '我'
+                            ELSE COALESCE(NULLIF(c.display_name, ''), substr(m.peer, 1, 8)) END AS sender_name,
+                       COALESCE(NULLIF(m.file_name, ''), m.body) AS file_name,
+                       COALESCE(m.file_size, f.total) AS file_size,
+                       COALESCE(f.direction, CASE WHEN m.sender = ?1 THEN 'outgoing' ELSE 'incoming' END) AS direction,
+                       COALESCE(f.status, 'missing') AS status,
+                       m.created_at AS created_at, m.logical AS logical, m.recalled_at AS recalled_at
+                FROM direct_messages m
+                JOIN contacts c ON c.fingerprint = m.peer AND c.trust_state = 'verified'
+                LEFT JOIN file_transfers f ON f.message_id = m.id
+                WHERE m.kind = 'file'
+                UNION ALL
+                SELECT m.id, 'group', m.group_id, g.name, m.sender,
+                       CASE WHEN m.sender = ?1 THEN '我'
+                            ELSE COALESCE(NULLIF(c.remark, ''), NULLIF(c.display_name, ''), substr(m.sender, 1, 8)) END,
+                       COALESCE(NULLIF(m.file_name, ''), m.body),
+                       COALESCE(m.file_size, f.total),
+                       COALESCE(f.direction, CASE WHEN m.sender = ?1 THEN 'outgoing' ELSE 'incoming' END),
+                       COALESCE(f.status, 'missing'),
+                       m.created_at, m.logical, m.recalled_at
+                FROM group_messages m
+                JOIN groups g ON g.id = m.group_id
+                JOIN group_members gm ON gm.group_id = g.id AND gm.member = ?1 AND gm.active = 1
+                LEFT JOIN group_file_transfers f ON f.message_id = m.id
+                LEFT JOIN contacts c ON c.fingerprint = m.sender
+                WHERE m.kind = 'file'
+            ) t
+            WHERE (?2 = '' OR COALESCE(t.file_name, '') LIKE ?3 ESCAPE '\\')
+              AND (?4 != 'image' OR lower(COALESCE(t.file_name, '')) LIKE '%.avif'
+                   OR lower(COALESCE(t.file_name, '')) LIKE '%.bmp'
+                   OR lower(COALESCE(t.file_name, '')) LIKE '%.gif'
+                   OR lower(COALESCE(t.file_name, '')) LIKE '%.heic'
+                   OR lower(COALESCE(t.file_name, '')) LIKE '%.heif'
+                   OR lower(COALESCE(t.file_name, '')) LIKE '%.jpeg'
+                   OR lower(COALESCE(t.file_name, '')) LIKE '%.jpg'
+                   OR lower(COALESCE(t.file_name, '')) LIKE '%.png'
+                   OR lower(COALESCE(t.file_name, '')) LIKE '%.tif'
+                   OR lower(COALESCE(t.file_name, '')) LIKE '%.tiff'
+                   OR lower(COALESCE(t.file_name, '')) LIKE '%.webp')
+              AND (?4 != 'document' OR (lower(COALESCE(t.file_name, '')) NOT LIKE '%.avif'
+                   AND lower(COALESCE(t.file_name, '')) NOT LIKE '%.bmp'
+                   AND lower(COALESCE(t.file_name, '')) NOT LIKE '%.gif'
+                   AND lower(COALESCE(t.file_name, '')) NOT LIKE '%.heic'
+                   AND lower(COALESCE(t.file_name, '')) NOT LIKE '%.heif'
+                   AND lower(COALESCE(t.file_name, '')) NOT LIKE '%.jpeg'
+                   AND lower(COALESCE(t.file_name, '')) NOT LIKE '%.jpg'
+                   AND lower(COALESCE(t.file_name, '')) NOT LIKE '%.png'
+                   AND lower(COALESCE(t.file_name, '')) NOT LIKE '%.tif'
+                   AND lower(COALESCE(t.file_name, '')) NOT LIKE '%.tiff'
+                   AND lower(COALESCE(t.file_name, '')) NOT LIKE '%.webp'))
+              AND (?5 = 'all' OR t.direction = ?5)
+            ORDER BY t.created_at DESC, t.logical DESC, t.id DESC LIMIT ?6 OFFSET ?7"
+        )?;
+        let rows = statement.query_map(params![self_id, query, pattern, category, direction, limit, offset],
+            conversation_file_row)?;
+        rows.collect()
+    }
+
+    /// Conversation picker rows for the files window: verified direct chats and
+    /// active groups that currently have at least one file message.
+    pub fn list_file_conversations(&self, self_id: &str) -> Result<Vec<FileConversation>> {
+        if !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
+        let mut statement = self.connection.prepare(
+            "SELECT * FROM (
+                SELECT 'direct' AS kind, m.peer AS id,
+                       COALESCE(NULLIF(c.remark, ''), NULLIF(c.display_name, ''), substr(m.peer, 1, 8)) AS name,
+                       COUNT(*) AS file_count
+                FROM direct_messages m
+                JOIN contacts c ON c.fingerprint = m.peer AND c.trust_state = 'verified'
+                WHERE m.kind = 'file' AND m.recalled_at IS NULL
+                GROUP BY m.peer
+                UNION ALL
+                SELECT 'group', g.id, g.name, COUNT(*)
+                FROM group_messages m
+                JOIN groups g ON g.id = m.group_id
+                JOIN group_members gm ON gm.group_id = g.id AND gm.member = ?1 AND gm.active = 1
+                WHERE m.kind = 'file' AND m.recalled_at IS NULL
+                GROUP BY g.id
+            )
+            ORDER BY file_count DESC, name COLLATE NOCASE, id"
+        )?;
+        let rows = statement.query_map([self_id], |row| Ok(FileConversation {
+            kind: row.get(0)?, id: row.get(1)?, name: row.get(2)?, file_count: row.get(3)?,
+        }))?;
+        rows.collect()
+    }
+
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         if key.is_empty() || key.len() > 64 { return Err(rusqlite::Error::InvalidQuery); }
         self.connection.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0)).optional()
@@ -6688,6 +6926,22 @@ fn like_pattern(query: &str) -> String {
     escaped
 }
 
+fn valid_file_query(query: &str, category: &str, direction: &str, limit: u32, offset: u32) -> bool {
+    matches!(category, "all" | "image" | "document")
+        && matches!(direction, "all" | "incoming" | "outgoing")
+        && limit > 0 && limit <= 200 && offset <= 100_000
+        && query.chars().count() <= 200 && !query.chars().any(char::is_control)
+}
+
+fn conversation_file_row(row: &rusqlite::Row<'_>) -> Result<ConversationFile> {
+    Ok(ConversationFile {
+        id: row.get(0)?, conversation_kind: row.get(1)?, conversation_id: row.get(2)?,
+        conversation_name: row.get(3)?, sender: row.get(4)?, sender_name: row.get(5)?,
+        file_name: row.get(6)?, file_size: row.get(7)?, direction: row.get(8)?,
+        status: row.get(9)?, created_at: row.get(10)?, logical: row.get(11)?, recalled_at: row.get(12)?,
+    })
+}
+
 fn valid_search(query: &str, category: &str, limit: u32, offset: u32) -> bool {
     matches!(category, "all" | "text" | "file" | "image")
         && limit > 0 && limit <= 200 && offset <= 100_000
@@ -6733,6 +6987,8 @@ fn valid_fingerprint(value: &str) -> bool {
 }
 
 pub fn valid_fingerprint_public(value: &str) -> bool { valid_fingerprint(value) }
+
+pub fn valid_group_id_public(value: &str) -> bool { valid_group_id(value) }
 
 pub fn valid_username_public(value: &str) -> bool { valid_username(value) }
 
@@ -6862,6 +7118,92 @@ mod tests {
         let file = store.queue_direct_file(&self_id, &peer, "pending.bin", 4, &"e".repeat(64), Path::new("pending.bin"), 1).unwrap();
         let selected = vec![file.id];
         assert!(store.archive_export_with_options("direct", &peer, &self_id, 0, 0, Some(&selected), true, true, true).is_err());
+    }
+
+    #[test]
+    fn conversation_files_list_filters_and_enforces_membership() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let peer = "9".repeat(64);
+        store.add_candidate(&peer, "Bob").unwrap();
+        store.confirm_candidate(&peer).unwrap();
+        store.set_contact_profile(&peer, Some("老鲍"), None).unwrap();
+        let image = store.queue_direct_file(&me, &peer, "photo.PNG", 3, &"c".repeat(64), Path::new("photo.png"), 1).unwrap();
+        let doc = store.queue_direct_file(&me, &peer, "notes.txt", 4, &"d".repeat(64), Path::new("notes.txt"), 2).unwrap();
+        store.receive_direct(&peer, "incoming-file", "report.pdf", 3, 4).unwrap();
+        store.connection.execute(
+            "UPDATE direct_messages SET kind = 'file', file_name = 'report.pdf', file_size = 5 WHERE id = 'incoming-file'", [],
+        ).unwrap();
+        store.connection.execute(
+            "INSERT INTO file_transfers(message_id, peer, direction, total, transferred, status, updated_at)
+             VALUES ('incoming-file', ?1, 'incoming', 5, 5, 'completed', 3)", [&peer],
+        ).unwrap();
+        let incoming_id = "incoming-file".to_owned();
+        let text = store.queue_direct(&me, &peer, "hello", 4).unwrap();
+        assert_eq!(text.kind, "text");
+
+        let all = store.list_conversation_files("direct", &peer, &me, "", "all", "all", 50, 0).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].id, incoming_id);
+        assert_eq!(all[0].direction, "incoming");
+        assert_eq!(all[0].conversation_name, "老鲍");
+        assert_eq!(all[1].id, doc.id);
+        assert_eq!(all[1].direction, "outgoing");
+        assert_eq!(all[2].id, image.id);
+
+        let images = store.list_conversation_files("direct", &peer, &me, "", "image", "all", 50, 0).unwrap();
+        assert_eq!(images.iter().map(|file| file.id.as_str()).collect::<Vec<_>>(), vec![image.id.as_str()]);
+        let documents = store.list_conversation_files("direct", &peer, &me, "", "document", "all", 50, 0).unwrap();
+        assert_eq!(documents.len(), 2);
+        let outgoing = store.list_conversation_files("direct", &peer, &me, "", "all", "outgoing", 50, 0).unwrap();
+        assert_eq!(outgoing.len(), 2);
+        let incoming_only = store.list_conversation_files("direct", &peer, &me, "", "all", "incoming", 50, 0).unwrap();
+        assert_eq!(incoming_only.iter().map(|file| file.id.as_str()).collect::<Vec<_>>(), vec![incoming_id.as_str()]);
+        let searched = store.list_conversation_files("direct", &peer, &me, "notes", "all", "all", 50, 0).unwrap();
+        assert_eq!(searched.iter().map(|file| file.id.as_str()).collect::<Vec<_>>(), vec![doc.id.as_str()]);
+        let page = store.list_conversation_files("direct", &peer, &me, "", "all", "all", 2, 1).unwrap();
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].id, doc.id);
+        assert!(store.list_conversation_files("direct", &peer, &me, "", "all", "bogus", 50, 0).is_err());
+
+        // Self chat has no file messages; unknown or unverified targets are rejected.
+        assert!(store.list_conversation_files("self", "self", &me, "", "all", "all", 50, 0).unwrap().is_empty());
+        let stranger = "f".repeat(64);
+        assert!(store.list_conversation_files("direct", &stranger, &me, "", "all", "all", 50, 0).is_err());
+
+        // Group files follow active membership and include the sender name.
+        let (group_id, bob, _carol) = group_with_two_members(&store, &me);
+        let group_doc = store.queue_group_file(&me, &group_id, "plan.pdf", 7, &"1".repeat(64), Path::new("plan.pdf"), 5).unwrap();
+        let group_img = store.queue_group_file(&bob, &group_id, "shot.jpg", 8, &"2".repeat(64), Path::new("shot.jpg"), 6).unwrap();
+        let listed = store.list_conversation_files("group", &group_id, &me, "", "all", "all", 50, 0).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, group_img.id);
+        assert_eq!(listed[0].sender_name, "Bob");
+        assert_eq!(listed[1].id, group_doc.id);
+        assert_eq!(listed[1].direction, "outgoing");
+        let group_docs = store.list_conversation_files("group", &group_id, &me, "plan", "document", "all", 50, 0).unwrap();
+        assert_eq!(group_docs.iter().map(|file| file.id.as_str()).collect::<Vec<_>>(), vec![group_doc.id.as_str()]);
+        assert!(store.list_conversation_files("group", &group_id, &"8".repeat(64), "", "all", "all", 50, 0).is_err());
+
+        // The cross-conversation list includes both chats, and the picker counts them.
+        let everything = store.list_all_files(&me, "", "all", "all", 50, 0).unwrap();
+        assert_eq!(everything.len(), 5);
+        let search_all = store.list_all_files(&me, "shot", "image", "all", 50, 0).unwrap();
+        assert_eq!(search_all.iter().map(|file| file.id.as_str()).collect::<Vec<_>>(), vec![group_img.id.as_str()]);
+        let conversations = store.list_file_conversations(&me).unwrap();
+        assert_eq!(conversations.len(), 2);
+        assert_eq!(conversations[0].kind, "direct");
+        assert_eq!(conversations[0].file_count, 3);
+        assert_eq!(conversations[1].kind, "group");
+        assert_eq!(conversations[1].file_count, 2);
+
+        // Recalling a file keeps it listed with a recall timestamp instead of hiding it.
+        store.recall_direct(&me, &doc.id, 10).unwrap();
+        let after_recall = store.list_conversation_files("direct", &peer, &me, "", "all", "all", 50, 0).unwrap();
+        let recalled = after_recall.iter().find(|file| file.id == doc.id).unwrap();
+        assert!(recalled.recalled_at.is_some());
+        let counts = store.list_file_conversations(&me).unwrap();
+        assert_eq!(counts[0].file_count, 2);
     }
 
     #[test]

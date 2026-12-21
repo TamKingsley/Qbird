@@ -2,7 +2,17 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
   "description": "Qbird main window base permissions",
-  "windows": ["main", "notice", "records*", "capture", "notes", "sticky*", "tasks", "qroost"],
+  "windows": [
+    "main",
+    "notice",
+    "records*",
+    "files*",
+    "capture",
+    "notes",
+    "sticky*",
+    "tasks",
+    "qroost"
+  ],
   "permissions": [
     "core:default",
     "dialog:default",

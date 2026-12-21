@@ -11,6 +11,7 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, "index.html"),
         records: resolve(__dirname, "records.html"),
+        files: resolve(__dirname, "files.html"),
         capture: resolve(__dirname, "capture.html"),
         notify: resolve(__dirname, "notify.html"),
         // Experimental notes/todos center window.

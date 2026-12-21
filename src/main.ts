@@ -552,6 +552,8 @@ const icons = {
   qroost:
     '<path d="M3.8 7.2A2.2 2.2 0 0 1 6 5h3.4l1.9 2H18a2.2 2.2 0 0 1 2.2 2.2v6.6A2.2 2.2 0 0 1 18 18H6a2.2 2.2 0 0 1-2.2-2.2z"/><path d="M9.4 13.6c1.3-2.4 3.9-2.4 5.2 0M10.6 12.3a1 1 0 1 0 0-.1M13.4 12.3a1 1 0 1 0 0-.1"/>',
   momentsBell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
+  files:
+    '<path d="M3.6 7.2a2 2 0 0 1 2-2h3.6l1.8 2.2h7.4a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2H5.6a2 2 0 0 1-2-2z"/>',
   momentsRefresh: '<path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/>',
   momentsArchive: '<path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/>',
   lock: '<rect x="5.5" y="10" width="13" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2.5"/>',
@@ -810,6 +812,29 @@ async function openRecordsWindow(
   }
 }
 
+/// Opens (or focuses) the standalone files window: either one conversation or,
+/// with no kind, the cross-conversation file manager.
+async function openFilesWindow(
+  kind?: "self" | "direct" | "group",
+  conversationId?: string,
+): Promise<void> {
+  if (!isTauri()) {
+    workspace.notify(t("files.windowHint"));
+    return;
+  }
+  try {
+    if (!kind) {
+      await invoke("v1_open_files_window", { scope: "all", kind: null, id: null });
+      return;
+    }
+    const id = kind === "self" ? "self" : (conversationId ?? (kind === "direct" ? direct.peer : groupChat.groupId));
+    if (!id) return;
+    await invoke("v1_open_files_window", { scope: "conversation", kind, id });
+  } catch (error) {
+    workspace.notify(displayError(error));
+  }
+}
+
 async function refreshConversations(): Promise<void> {
   const list = app.querySelector<HTMLElement>("#conversation-list");
   if (!list) return;
@@ -1041,7 +1066,7 @@ function toggleSelfSide(): void {
 
 function selfChatView(): string {
   return `<section class="self-chat has-info" aria-label="${escapeText(t("自聊"))}">
-    <header class="chat-header"><div><strong>自己</strong><small>仅保存在本机</small></div><div class="group-actions"><button class="outline chat-more" data-action="chat-menu" data-kind="self" aria-label="${escapeText(t("会话菜单"))}" title="${escapeText(t("会话菜单"))}">⋯</button></div></header>
+    <header class="chat-header"><div><strong>自己</strong><small>仅保存在本机</small></div><div class="group-actions"><button class="outline chat-more chat-files" data-action="self-files" aria-label="${escapeText(t("files.open"))}" title="${escapeText(t("files.open"))}">${toolIcon("folder")}</button><button class="outline chat-more" data-action="chat-menu" data-kind="self" aria-label="${escapeText(t("会话菜单"))}" title="${escapeText(t("会话菜单"))}">⋯</button></div></header>
     <div class="chat-columns">
     <div class="chat-main">
     <div class="chat-history" id="self-history" aria-label="${escapeText(t("自聊记录"))}"><button class="load-older" data-action="self-older" hidden>加载更早消息</button><div id="self-messages"></div></div>
@@ -5598,7 +5623,7 @@ function render(): void {
       <aside class="sidebar">
         <div class="team"><span class="team-mark">${teamLogoUrl ? `<img class="team-logo" src="${escapeText(teamLogoUrl)}" alt="${escapeText(t("团队 Logo"))}">` : icon("spark")}</span><div><strong>${team.name ? escapeText(team.name) : "Qbird"}</strong><small>LOCAL NETWORK MESSENGER</small></div></div>
         <div class="side-heading"><div><span class="eyebrow">${current.eyebrow}</span><h1>${current.title()}</h1></div></div>
-        ${page === "settings" || page === "about" ? `<div class="settings-links">${SETTINGS_TABS.map((tab) => `<button data-settings-tab="${tab.id}" class="${page === "settings" && settingsTab === tab.id ? "selected" : ""}">${tab.label()}</button>`).join("")}<button data-page="about" class="${page === "about" ? "selected" : ""}">${t("menu.about")}</button></div>` : page === "messages" ? `<div class="side-search"><input id="global-search" type="search" maxlength="200" placeholder="${t("side.searchAll")}" aria-label="${t("side.searchAll")}" value="${searchQuery.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"><button data-action="side-add" class="side-add" aria-label="${t("发起聊天")}" title="${t("发起聊天")}">＋</button></div><div id="search-results" class="search-hits" hidden></div><div id="conversation-list" class="conversation-list">${t("side.reading")}</div>` : page === "contacts" ? contactSidebarView() : page === "moments" ? momentsSidebarView() : ""}
+        ${page === "settings" || page === "about" ? `<div class="settings-links">${SETTINGS_TABS.map((tab) => `<button data-settings-tab="${tab.id}" class="${page === "settings" && settingsTab === tab.id ? "selected" : ""}">${tab.label()}</button>`).join("")}<button data-page="about" class="${page === "about" ? "selected" : ""}">${t("menu.about")}</button></div>` : page === "messages" ? `<div class="side-search"><input id="global-search" type="search" maxlength="200" placeholder="${t("side.searchAll")}" aria-label="${t("side.searchAll")}" value="${searchQuery.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"><button data-action="files-all" class="side-add" aria-label="${t("files.openAllHint")}" title="${t("files.openAllHint")}">${toolIcon("folder")}</button><button data-action="side-add" class="side-add" aria-label="${t("发起聊天")}" title="${t("发起聊天")}">＋</button></div><div id="search-results" class="search-hits" hidden></div><div id="conversation-list" class="conversation-list">${t("side.reading")}</div>` : page === "contacts" ? contactSidebarView() : page === "moments" ? momentsSidebarView() : ""}
         <div class="side-foot"><span class="dot"></span>${t("side.localDesktop")}</div>
       </aside>
       <main class="workspace${page === "settings" || page === "about" ? " workspace-doc" : ""}">
@@ -6960,6 +6985,10 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === 'save-lock-idle') { void saveLockIdle(); return; }
   if (action?.dataset.action === 'chat-menu') { toggleChatSidebar(action as HTMLElement); return; }
   if (action?.dataset.action === 'self-find') { void openRecordsWindow('self'); return; }
+  if (action?.dataset.action === 'direct-files') { void openFilesWindow('direct'); return; }
+  if (action?.dataset.action === 'group-files') { void openFilesWindow('group'); return; }
+  if (action?.dataset.action === 'self-files') { void openFilesWindow('self'); return; }
+  if (action?.dataset.action === 'files-all') { void openFilesWindow(); return; }
   if (action?.dataset.action === 'side-add') { openSideAddMenu(action as HTMLElement, event); return; }
   if (action?.dataset.action === 'toggle-member-grid') { groupChat.toggleMemberDetail(); return; }
   if (action?.dataset.action === 'open-history-pick') { groupChat.openHistoryDialog(); return; }
@@ -7328,6 +7357,18 @@ if (isTauri()) {
       void openSearchHit(kind, id, messageId, name).catch(() =>
         workspace.notify(t("跳转失败，原消息可能已不在本机记录")),
       );
+    },
+  ).catch(() => undefined);
+  // Files window "preview": open the attachment in the right-hand workspace tab.
+  void listen<{ kind: "direct" | "group"; id: string; messageId: string; name: string }>(
+    "qbird://files-open-preview",
+    (event) => {
+      const { kind, id, messageId, name } = event.payload;
+      if (kind === "group") {
+        workspace.open({ kind: "group-file", groupId: id, messageId, name });
+      } else if (kind === "direct") {
+        workspace.open({ kind: "direct-file", messageId, name });
+      }
     },
   ).catch(() => undefined);
   // The close button is intercepted in Rust; this prompt asks what to do.
