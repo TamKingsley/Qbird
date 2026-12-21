@@ -653,6 +653,18 @@ fn reject(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate: &mut
     protocol::write_frame(&mut *stream, &payload)
 }
 
+/// Notice preview for an incoming file/image offer. Images show their caption
+/// (or a generic picture label); other files keep the paperclip + filename.
+fn file_notice_preview(name: &str, caption: Option<&str>, mixed_image: bool) -> String {
+    if mixed_image || crate::files::is_image(name) {
+        if let Some(text) = caption.map(str::trim).filter(|text| !text.is_empty()) {
+            return crate::notice::preview(text);
+        }
+        return crate::notice::preview("📷 图片");
+    }
+    crate::notice::preview(&format!("📎 {}", name))
+}
+
 fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate: &mut ReadyGate, store: &Mutex<Store>, peer: &str, offer: FileOffer) -> ChatResult<()> {
     let FileOffer { id, name, size, sha256, created_at, logical, batch_id, caption, reply_to, reply_sender, reply_preview, mixed_content } = offer;
     let mixed_image = mixed_content.is_some();
@@ -660,7 +672,7 @@ fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate
         let _ = reject(stream, gate, &id, "invalid");
         return Err(invalid("mixed image has unsupported type").into());
     }
-    {
+    let skip_prompt = {
         let store = store.lock().map_err(|_| invalid("store unavailable"))?;
         let mode = store.file_accept_mode()?;
         // Voice clips are small, name-validated messages (not general files):
@@ -684,13 +696,14 @@ fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate
                     let _ = reject(stream, gate, &id, "defer");
                     if first {
                         crate::notice::incoming("direct", peer,
-                            crate::notice::preview(&format!("📎 {}", name)));
+                            file_notice_preview(&name, caption.as_deref(), mixed_image));
                     }
                     return Err(invalid("waiting for local confirmation").into());
                 }
             }
         }
-    }
+        skip_prompt
+    };
     let paused = {
         let store = store.lock().map_err(|_| invalid("store unavailable"))?;
         store.file_transfer(&id)?.is_some_and(|transfer| transfer.status == "paused")
@@ -699,9 +712,13 @@ fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate
         let _ = reject(stream, gate, &id, "defer");
         return Err(invalid("transfer paused").into());
     }
-    let decision = store.lock().map_err(|_| invalid("store unavailable"))?
-        .receive_file_offer_with_reply(peer, &id, &name, size, &sha256, created_at, logical,
+    let (decision, is_new) = {
+        let store = store.lock().map_err(|_| invalid("store unavailable"))?;
+        let is_new = store.file_transfer(&id)?.is_none();
+        let decision = store.receive_file_offer_with_reply(peer, &id, &name, size, &sha256, created_at, logical,
             reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref(), unix_now())?;
+        (decision, is_new)
+    };
     attach_batch(store, &id, batch_id.as_deref(), caption.as_deref(), mixed_content.as_ref())?;
     let (offset, target, partial) = match decision {
         FileOfferDecision::Untrusted => { let _ = reject(stream, gate, &id, "untrusted"); return Err(invalid("untrusted file offer").into()); }
@@ -717,6 +734,12 @@ fn receive_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>, gate
         }
         FileOfferDecision::Ready { offset, target, partial } => (offset, target, partial),
     };
+    if is_new && skip_prompt {
+        // Auto-accepted offers (images, voice, auto/remember mode) never hit the
+        // deferral branch above, so alert here; retries and resumes are not new.
+        crate::notice::incoming("direct", peer,
+            file_notice_preview(&name, caption.as_deref(), mixed_image));
+    }
     let accept = Payload::FileAccept { id: id.clone(), offset };
     gate.outbound(&accept)?;
     protocol::write_frame(&mut *stream, &accept)?;
@@ -824,7 +847,7 @@ fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>
         let _ = reject(stream, gate, &id, "invalid");
         return Err(invalid("mixed image has unsupported type").into());
     }
-    {
+    let skip_prompt = {
         let store = store.lock().map_err(|_| invalid("store unavailable"))?;
         let mode = store.file_accept_mode()?;
         let source = format!("group:{group_id}");
@@ -845,13 +868,14 @@ fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>
                     let _ = reject(stream, gate, &id, "defer");
                     if first {
                         crate::notice::incoming("group", &group_id,
-                            crate::notice::preview(&format!("📎 {}", file_name)));
+                            file_notice_preview(&file_name, caption.as_deref(), mixed_image));
                     }
                     return Err(invalid("waiting for local confirmation").into());
                 }
             }
         }
-    }
+        skip_prompt
+    };
     let paused = {
         let store = store.lock().map_err(|_| invalid("store unavailable"))?;
         store.group_file_transfer(&id)?.is_some_and(|transfer| transfer.status == "paused")
@@ -860,9 +884,13 @@ fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>
         let _ = reject(stream, gate, &id, "defer");
         return Err(invalid("transfer paused").into());
     }
-    let decision = store.lock().map_err(|_| invalid("store unavailable"))?
-        .receive_group_file_with_reply(self_id, peer, &group_id, &name, &owner, &members, &id, &file_name, size, &sha256,
+    let (decision, is_new) = {
+        let store = store.lock().map_err(|_| invalid("store unavailable"))?;
+        let is_new = store.group_file_transfer(&id)?.is_none();
+        let decision = store.receive_group_file_with_reply(self_id, peer, &group_id, &name, &owner, &members, &id, &file_name, size, &sha256,
             created_at, logical, reply_to.as_deref(), reply_sender.as_deref(), reply_preview.as_deref(), unix_now())?;
+        (decision, is_new)
+    };
     attach_batch(store, &id, batch_id.as_deref(), caption.as_deref(), mixed_content.as_ref())?;
     let (offset, target, partial) = match decision {
         GroupFileDecision::NotMember => { let _ = reject(stream, gate, &id, "untrusted"); return Err(invalid("not a group member").into()); }
@@ -876,6 +904,11 @@ fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>
         }
         GroupFileDecision::Ready { offset, target, partial } => (offset, target, partial),
     };
+    if is_new && skip_prompt {
+        // Auto-accepted group offers skip the deferral branch, so alert here.
+        crate::notice::incoming("group", &group_id,
+            file_notice_preview(&file_name, caption.as_deref(), mixed_image));
+    }
     let accept = Payload::FileAccept { id: id.clone(), offset };
     gate.outbound(&accept)?;
     protocol::write_frame(&mut *stream, &accept)?;
