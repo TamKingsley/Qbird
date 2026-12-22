@@ -8,6 +8,47 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-22
+
+This release keeps exited groups and removed contacts reachable with their history intact, reworks the contacts page around status chips and retained archives, adds typing hints and a clearer online indicator, and hardens group invitation and hidden-conversation behavior.
+
+本次更新让已退出群聊和被删除好友的历史记录保持可达，以状态标签与归档重构通讯录页面，加入输入中提示与更清晰的在线标识，并加固群邀请与隐藏会话逻辑。
+
+### Added / 新增
+
+- Typing hints: the direct chat header shows "对方正在输入…" and group chats show the typing member names, driven by an ephemeral typing frame that never enters history, unread counts or notifications.
+- 输入中提示：单聊标题栏显示「对方正在输入…」，群聊显示正在输入的成员名；提示帧不进入历史、未读或通知。
+- A clearer online indicator: the direct chat header shows a pulsing green presence dot next to the contact name (grey when offline), and the contacts cards keep the 在线/离线 label.
+- 更清晰的在线标识：单聊标题栏在联系人名字旁显示呼吸绿点（离线为灰点），通讯录卡片保留「在线/离线」文字。
+- Exited, kicked and dissolved groups plus removed contacts now stay in the message list with a muted state badge and read-only history access; they can be searched, re-added or asked to rejoin, and history continues after rejoining.
+- 已退出、被移出、已解散的群聊与被删除的好友会以弱化状态保留在消息列表，可只读查看历史、搜索记录、重新添加或申请入群，恢复后历史无缝衔接。
+- Contacts page: status chips (单聊 正常/已删除/被删除, 群聊 正常/已退出/被移出/已解散), archive lists for exited/kicked/dissolved groups, right-pane group filter chips, collapsible sidebar sections, and a contacts settings drawer for friend verification, friend requests and group auto-join.
+- 通讯录页面新增状态标签（单聊 正常/已删除/被删除，群聊 正常/已退出/被移出/已解散）、退出/被移出/已解散群归档列表、右侧分组筛选、可折叠侧栏区块，以及包含好友验证、好友申请与群自动加入的通讯录设置抽屉。
+- Contact cards support inline remark/group editing; the group field drives the right-pane filter chips.
+- 联系人卡片支持内联编辑备注与分组，分组字段驱动右侧分组筛选。
+
+### Fixed / 修复
+
+- Dissolved, exited and kicked groups can be hidden and restored from the message list again; user hiding is stored separately from the exit/kick/dissolve tombstone (schema v43).
+- 已解散、已退出、被移出的群聊在消息列表中可以再次隐藏和恢复显示；用户隐藏状态与退群/被移出/解散墓碑分离存储（schema v43）。
+- Clicking a dissolved or exited group in the message list opens its read-only history directly instead of requiring a detour through Contacts.
+- 在消息列表点击已解散或已退出的群聊会直接打开只读历史，不再需要绕道通讯录。
+- Group messages and group file offers arriving while an invitation is still pending or declined no longer auto-join the group or raise a notification; re-invitations return to pending.
+- 群邀请尚未同意或已拒绝时，收到的群消息与群文件邀请不再自动入群或弹出通知；重新邀请会恢复为待确认状态。
+- The contacts poll no longer wipes remark/group inputs while typing, the 保存 button is wired, and cached contact lists paint synchronously so opening settings or switching sidebar entries no longer flashes a blank pane.
+- 通讯录轮询不再在输入备注/分组时冲掉输入内容，补上「保存」按钮逻辑，并同步绘制缓存列表，打开设置抽屉或切换侧栏不再闪空。
+- Hidden conversation counts no longer double-count retained rows; hidden rows stay in their normal/archive lists with a 已隐藏 badge and 恢复显示 action.
+- 修复隐藏会话数量重复统计保留行的问题；隐藏会话留在原列表/归档中，以「已隐藏」标识与「恢复显示」操作呈现。
+- Removed contacts' 查看消息 opens the read-only chat page, the chat header keeps the presence dot on the name row, and composer bottom spacing is trimmed.
+- 已删除联系人的「查看消息」改为打开只读聊天页，聊天标题栏的在线圆点与名字同行，并收紧输入区底部留白。
+
+### Changed / 变更
+
+- The hidden-conversations fold strip was removed from the message sidebar; hidden conversations are managed from the contacts page.
+- 消息侧栏移除「已隐藏 N 个会话」折叠条，隐藏会话统一在通讯录中管理。
+- The contact group list was removed from the sidebar and replaced by filter chips in the right pane; the contacts settings button now uses the shared outline icon style.
+- 通讯录侧栏移除分组列表，改由右侧筛选标签呈现；通讯录设置按钮改用统一的描边图标风格。
+
 ## [0.2.6] - 2026-12-21
 
 This release adds the conversation file manager and a QRoost open-folder shortcut, adds CNB as an update source with automatic fallback, publishes SHA-256 checksums for downloads, adds in-app third-party notices, and replaces the bundled WebAssembly HEIC decoder with the pure-Rust `heifer` decoder.
