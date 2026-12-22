@@ -172,6 +172,12 @@ export class GroupChat {
   /// What clicking a file card does; the workspace previews it or the system app opens it.
   fileOpenMode: "workspace" | "system" = "workspace";
 
+  /// Ephemeral "someone is typing" hints for the open group: member -> deadline.
+  private typingMembers = new Map<string, number>();
+  private typingTimer: number | null = null;
+  /// Local typing-notice throttle: send at most one hint per 2 s while typing.
+  private typingSentAt = 0;
+
   private forward: ForwardFlow;
 
   constructor(private root: HTMLElement, private onChange: () => void, private selfName: () => string = () => '') {
@@ -550,6 +556,9 @@ export class GroupChat {
     this.mentionQuery = null;
     this.mentioned.clear();
     this.closeSearch();
+    this.typingMembers.clear();
+    this.typingSentAt = 0;
+    if (this.typingTimer !== null) { window.clearTimeout(this.typingTimer); this.typingTimer = null; }
   }
 
   draft(value: string, beforeCaret = value): void {
@@ -564,7 +573,16 @@ export class GroupChat {
   /// Called on every composer input so the snapshot tracks typed text as well.
   captureEditor(input: HTMLElement): void {
     this.editorSnapshot = serializeEditor(input);
-    this.draft(editorText(input), caretTextBefore(input));
+    const text = editorText(input);
+    this.draft(text, caretTextBefore(input));
+    // Typing hint: one fire-and-forget frame per 2 s while the input has text.
+    if (this.groupId && !this.readOnly && text.trim()) {
+      const now = Date.now();
+      if (now - this.typingSentAt >= 2000) {
+        this.typingSentAt = now;
+        void invoke("v1_send_typing", { peer: null, groupId: this.groupId }).catch(() => undefined);
+      }
+    }
   }
 
   private imageRefs(staged = this.staged): StagedImageRef[] {
@@ -591,6 +609,8 @@ export class GroupChat {
     this.refreshBefore = null; this.loading = false; this.noticeOpen = false;
     this.noticeExpanded = false; this.noticeOverflows = false; this.memberFilter = '';
     this.quoted = null; this.mentionQuery = null; this.mentioned.clear(); this.closeSearch();
+    this.typingMembers.clear(); this.typingSentAt = 0;
+    if (this.typingTimer !== null) { window.clearTimeout(this.typingTimer); this.typingTimer = null; }
     this.historyPicked.clear(); this.historyPreview = []; this.syncBanner = null; this.bannerGroup = '';
     this.onChange();
     if (!this.self) { try { this.self = await invoke<string>('identity_fingerprint'); } catch { this.self = ''; } }
@@ -1735,10 +1755,42 @@ export class GroupChat {
     const subtitle = this.root.querySelector<HTMLElement>("#group-subtitle");
     if (!subtitle) return;
     const active = this.members.filter((member) => member.active).length;
-    subtitle.textContent =
-      this.members.length && active === 0
-        ? t("群聊已解散 · 仅可查看历史")
-        : `${active}${t("位成员 · 点对点加密 · 无中转")}`;
+    const typing = this.activeTypingNames();
+    if (this.members.length && active === 0) {
+      subtitle.textContent = t("群聊已解散 · 仅可查看历史");
+    } else if (typing.length) {
+      subtitle.textContent = typing.length === 1
+        ? t("{name} 正在输入…", { name: typing[0] })
+        : t("{name} 等 {n} 人正在输入…", { name: typing[0], n: typing.length });
+    } else {
+      subtitle.textContent = `${active}${t("位成员 · 点对点加密 · 无中转")}`;
+    }
+  }
+
+  /// Names of members whose typing hint has not expired yet (oldest first).
+  private activeTypingNames(): string[] {
+    const now = Date.now();
+    for (const [peer, until] of this.typingMembers) {
+      if (until <= now) this.typingMembers.delete(peer);
+    }
+    return [...this.typingMembers.keys()].map((peer) => {
+      const member = this.members.find((item) => item.member === peer);
+      return member?.display_name || peer.slice(0, 8);
+    });
+  }
+
+  /// Shows the ephemeral "someone is typing" hint in the header subtitle.
+  /// Every Typing frame resets the 3 s timer; lost frames simply expire.
+  showTyping(peer: string): void {
+    if (!this.groupId || this.readOnly) return;
+    this.typingMembers.set(peer, Date.now() + 3000);
+    this.paintSubtitle();
+    if (this.typingTimer !== null) window.clearTimeout(this.typingTimer);
+    this.typingTimer = window.setTimeout(() => {
+      this.typingTimer = null;
+      this.activeTypingNames();
+      this.paintSubtitle();
+    }, 3000);
   }
 
   private paintReplyBar(): void {

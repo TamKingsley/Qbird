@@ -451,6 +451,18 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 crate::notice::contact_removed(&peer, at);
                 crate::log_info!("contact removal accepted from {}", &peer[..peer.len().min(16)]);
             }
+            Payload::Typing { id, group_id } => {
+                // Ephemeral typing hint: never stored, never creates unread or
+                // a notice. For group chats only accept from an active member.
+                let allowed = if group_id.is_empty() {
+                    true
+                } else {
+                    store.lock().map_err(|_| invalid("store unavailable"))?
+                        .group_membership(&group_id, &peer).ok().flatten() == Some(true)
+                };
+                if allowed { crate::notice::typing(&peer, &group_id); }
+                acknowledge(&mut stream, &mut gate, &id)?;
+            }
             Payload::QroostShares { id } => {
                 let shares = store.lock().map_err(|_| invalid("store unavailable"))?
                     .qroost_visible_infos(&self_id, &peer)
@@ -846,6 +858,17 @@ fn receive_group_file(stream: &mut StreamOwned<ServerConnection, DeadlineStream>
     if mixed_image && !crate::files::is_image(&file_name) {
         let _ = reject(stream, gate, &id, "invalid");
         return Err(invalid("mixed image has unsupported type").into());
+    }
+    // Never prompt or notify for a group the user has not joined: a pending
+    // invitation, or an exited/kicked membership, must stay silent.
+    let blocked = {
+        let store = store.lock().map_err(|_| invalid("store unavailable"))?;
+        store.group_invitation_pending(&group_id, self_id)?
+            || store.group_membership(&group_id, self_id)? == Some(false)
+    };
+    if blocked {
+        let _ = reject(stream, gate, &id, "untrusted");
+        return Err(invalid("not a group member").into());
     }
     let skip_prompt = {
         let store = store.lock().map_err(|_| invalid("store unavailable"))?;
@@ -1502,6 +1525,31 @@ pub fn send_contact_removed(
     gate.inbound(&ack)?;
     if ack != (Payload::Ack { id: id.to_owned() }) {
         return Err(invalid("contact removal not acknowledged").into());
+    }
+    Ok(())
+}
+
+/// Sends an ephemeral typing hint. Best-effort: the caller ignores failures
+/// (an offline peer simply sees no hint) and the receiver times the indicator
+/// out after a few seconds. `group_id` is empty for a direct chat.
+pub fn send_typing(
+    identity: &Identity,
+    peer: &str,
+    address: SocketAddr,
+    id: &str,
+    group_id: &str,
+) -> ChatResult<()> {
+    if address.port() == 0 || !crate::address::is_unicast(address.ip()) {
+        return Err(invalid("invalid address").into());
+    }
+    let (mut stream, mut gate) = connect(identity, peer, address)?;
+    let payload = Payload::Typing { id: id.to_owned(), group_id: group_id.to_owned() };
+    gate.outbound(&payload)?;
+    protocol::write_frame(&mut stream, &payload)?;
+    let ack = protocol::read_frame(&mut stream)?;
+    gate.inbound(&ack)?;
+    if ack != (Payload::Ack { id: id.to_owned() }) {
+        return Err(invalid("typing not acknowledged").into());
     }
     Ok(())
 }

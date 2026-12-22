@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i64 = 41;
+const SCHEMA_VERSION: i64 = 43;
 /// Upper bound on remembered "do not ask again" senders.
 const MAX_REMEMBERED_SOURCES: usize = 200;
 
@@ -237,6 +237,12 @@ pub struct Conversation {
     pub muted: bool,
     /// Local "keep at the top" flag; ordering is pinned-first, then recency.
     pub pinned: bool,
+    /// Relation state for the row: "active", or why it is no longer reachable —
+    /// groups: "dissolved" (group.active=0) / "left" / "kicked" (group_members
+    /// tombstone); direct: "removed_in" (peer deleted us, via peer_removed) /
+    /// "removed_out" (we deleted the peer). Lets the message list keep showing
+    /// unreachable conversations in a muted style, like WeChat does.
+    pub rel_state: String,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -270,6 +276,11 @@ pub struct GroupSummary {
     pub is_owner: bool,
     pub last_body: String,
     pub last_logical: i64,
+    /// Why an exited member left a live group: "left" (self exit) or "kicked"
+    /// (removed by the owner); None for active memberships. Lets the contacts
+    /// page split 已退出 / 被移出 into separate filter chips.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_kind: Option<String>,
 }
 
 /// How long after sending a message may still be withdrawn (both direct and group).
@@ -1585,6 +1596,49 @@ impl Store {
                  PRAGMA user_version = 41;")?;
             transaction.commit()?;
         }
+        if version < 42 {
+            // Distinguish how a member left a live group: 'left' (self exit) vs
+            // 'kicked' (removed by the owner). Both used to share the same
+            // active=0/hidden=1 tombstone, which made the contacts page show
+            // "你已退出群聊" even after being kicked. Dissolved groups are
+            // detected via groups.active = 0 and do not need this column.
+            // Existing rows predate the distinction and default to NULL; the
+            // reader COALESCEs it to 'left'. Idempotent: a DB rewound to an
+            // older user_version (test replay) may already carry the column.
+            let has_exit_kind: bool = connection
+                .prepare("SELECT 1 FROM pragma_table_info('group_members') WHERE name = 'exit_kind'")?
+                .query_row([], |_| Ok(true))
+                .optional()?.is_some();
+            if !has_exit_kind {
+                let transaction = connection.transaction()?;
+                transaction.execute_batch(
+                    "ALTER TABLE group_members ADD COLUMN exit_kind TEXT CHECK(exit_kind IS NULL OR exit_kind IN ('left', 'kicked'));
+                     PRAGMA user_version = 42;")?;
+                transaction.commit()?;
+            } else {
+                connection.pragma_update(None, "user_version", 42)?;
+            }
+        }
+        if version < 43 {
+            // User-level "hidden" preference for a group conversation, separate
+            // from the hidden=1 tombstone written on leave/kick/dissolve. Active
+            // memberships keep using `hidden`; inactive ones use `user_hidden`,
+            // so a dissolved/exited group can be hidden from the message list
+            // again without inflating the hidden count for untouched rows.
+            let has_user_hidden: bool = connection
+                .prepare("SELECT 1 FROM pragma_table_info('group_members') WHERE name = 'user_hidden'")?
+                .query_row([], |_| Ok(true))
+                .optional()?.is_some();
+            if !has_user_hidden {
+                let transaction = connection.transaction()?;
+                transaction.execute_batch(
+                    "ALTER TABLE group_members ADD COLUMN user_hidden INTEGER NOT NULL DEFAULT 0 CHECK(user_hidden IN (0, 1));
+                     PRAGMA user_version = 43;")?;
+                transaction.commit()?;
+            } else {
+                connection.pragma_update(None, "user_version", 43)?;
+            }
+        }
         Ok(Self { connection, data_dir, address_revision: std::cell::Cell::new(0) })
     }
 
@@ -2012,6 +2066,23 @@ impl Store {
         let mut statement = self.connection.prepare(
             "SELECT fingerprint, display_name, trust_state, username, remark, category FROM contacts
              WHERE trust_state != 'removed' ORDER BY display_name, fingerprint LIMIT 1000"
+        )?;
+        let rows = statement.query_map([], |row| Ok(Contact {
+            fingerprint: row.get(0)?, display_name: row.get(1)?, trust_state: row.get(2)?,
+            username: row.get(3)?, remark: row.get(4)?, category: row.get(5)?,
+        }))?;
+        rows.collect()
+    }
+
+    /// Removed-contact tombstones that still have local chat history. The
+    /// message page needs their display names to keep rendering the retained
+    /// conversations (rel_state removed_in/removed_out) without exposing them
+    /// in the active address book.
+    pub fn list_removed_contacts(&self) -> Result<Vec<Contact>> {
+        let mut statement = self.connection.prepare(
+            "SELECT fingerprint, display_name, trust_state, username, remark, category FROM contacts
+             WHERE trust_state = 'removed' AND EXISTS(SELECT 1 FROM direct_messages dm WHERE dm.peer = contacts.fingerprint)
+             ORDER BY display_name, fingerprint LIMIT 1000"
         )?;
         let rows = statement.query_map([], |row| Ok(Contact {
             fingerprint: row.get(0)?, display_name: row.get(1)?, trust_state: row.get(2)?,
@@ -3095,35 +3166,46 @@ impl Store {
         Ok(self.connection.execute("UPDATE conversations SET muted = ?1 WHERE id = 'self'", [i64::from(muted)])? == 1)
     }
 
+    /// Lists every conversation with local history, including exited/kicked/
+    /// dissolved groups and removed contacts, each tagged with `rel_state` so
+    /// the UI can keep them visible in a muted style (records are retained on
+    /// every exit path). `hidden = 1` rows (self-hidden or tombstoned members)
+    /// are returned too; the caller decides how to present them.
     pub fn list_conversations(&self, self_id: &str) -> Result<Vec<Conversation>> {
         if !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
         let mut statement = self.connection.prepare(
-            "SELECT c.id AS id, c.hidden AS hidden, CASE WHEN m.recalled_at IS NULL THEN m.body ELSE '你撤回了一条消息' END AS body, m.logical AS logical, m.created_at AS created_at, 'self' AS kind, 0 AS unread, c.muted AS muted, c.pinned AS pinned FROM conversations c
+            "SELECT c.id AS id, c.hidden AS hidden, CASE WHEN m.recalled_at IS NULL THEN m.body ELSE '你撤回了一条消息' END AS body, m.logical AS logical, m.created_at AS created_at, 'self' AS kind, 0 AS unread, c.muted AS muted, c.pinned AS pinned, 'active' AS rel_state FROM conversations c
              JOIN local_messages m ON m.id = (
                SELECT id FROM local_messages WHERE conversation_id = c.id
                ORDER BY logical DESC, sender DESC, id DESC LIMIT 1
-             ) WHERE c.hidden = 0
+             )
              UNION ALL
-             SELECT c.peer AS id, c.hidden AS hidden, m.body AS body, m.logical AS logical, m.created_at AS created_at, 'direct' AS kind, c.unread AS unread, c.muted AS muted, c.pinned AS pinned FROM direct_conversations c
+             SELECT c.peer AS id, c.hidden AS hidden, m.body AS body, m.logical AS logical, m.created_at AS created_at, 'direct' AS kind, c.unread AS unread, c.muted AS muted, c.pinned AS pinned,
+                    CASE WHEN ct.trust_state = 'verified' THEN 'active'
+                         WHEN EXISTS(SELECT 1 FROM peer_removed pr WHERE pr.peer = c.peer) THEN 'removed_in'
+                         ELSE 'removed_out' END AS rel_state
+             FROM direct_conversations c
+             JOIN contacts ct ON ct.fingerprint = c.peer
              JOIN direct_messages m ON m.id = (
                SELECT id FROM direct_messages WHERE peer = c.peer
                ORDER BY logical DESC, sender DESC, id DESC LIMIT 1
-             ) WHERE c.hidden = 0
+             )
              UNION ALL
-             SELECT g.id AS id, gm.hidden AS hidden, COALESCE(m.body, '') AS body,
-                    COALESCE(m.logical, 0) AS logical, COALESCE(m.created_at, 0) AS created_at, 'group' AS kind, gm.unread AS unread, gm.muted AS muted, gm.pinned AS pinned
+             SELECT g.id AS id, CASE WHEN gm.active = 1 THEN gm.hidden ELSE gm.user_hidden END AS hidden, COALESCE(m.body, '') AS body,
+                    COALESCE(m.logical, 0) AS logical, COALESCE(m.created_at, 0) AS created_at, 'group' AS kind, gm.unread AS unread, gm.muted AS muted, gm.pinned AS pinned,
+                    CASE WHEN g.active = 0 THEN 'dissolved' WHEN gm.active = 0 THEN COALESCE(gm.exit_kind, 'left') ELSE 'active' END AS rel_state
              FROM groups g JOIN group_members gm ON gm.group_id = g.id
              LEFT JOIN group_messages m ON m.id = (
                SELECT id FROM group_messages WHERE group_id = g.id
                ORDER BY logical DESC, sender DESC, id DESC LIMIT 1
              )
-             WHERE gm.member = ?1 AND gm.active = 1 AND gm.hidden = 0
+             WHERE gm.member = ?1
              ORDER BY pinned DESC, logical DESC, id"
         )?;
         let rows = statement.query_map([self_id], |row| Ok(Conversation {
             id: row.get(0)?, hidden: row.get(1)?, last_body: row.get(2)?, last_logical: row.get(3)?,
             last_created_at: row.get(4)?, kind: row.get(5)?,
-            unread: row.get(6)?, muted: row.get(7)?, pinned: row.get(8)?,
+            unread: row.get(6)?, muted: row.get(7)?, pinned: row.get(8)?, rel_state: row.get(9)?,
         }))?;
         rows.collect()
     }
@@ -3171,7 +3253,7 @@ impl Store {
         Ok(GroupSummary {
             id: group_id, name: name.to_owned(), owner: owner.to_owned(),
             member_count: 1 + unique.len() as i64, hidden: false, is_owner: true,
-            last_body: String::new(), last_logical: 0,
+            last_body: String::new(), last_logical: 0, exit_kind: None,
         })
     }
 
@@ -3355,7 +3437,7 @@ impl Store {
             _ => false,
         };
         if !allowed { return Ok(false); }
-        if tx.execute("UPDATE group_members SET active = 0 WHERE group_id = ?1 AND member = ?2 AND active = 1",
+        if tx.execute("UPDATE group_members SET active = 0, exit_kind = 'kicked' WHERE group_id = ?1 AND member = ?2 AND active = 1",
             params![group_id, member])? != 1 {
             return Ok(false);
         }
@@ -3429,7 +3511,7 @@ impl Store {
         let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
         let Some(owner) = owner else { return Ok(false); };
         if owner == member { return Ok(false); }
-        if tx.execute("UPDATE group_members SET active = 0, hidden = 1 WHERE group_id = ?1 AND member = ?2 AND active = 1",
+        if tx.execute("UPDATE group_members SET active = 0, hidden = 1, exit_kind = 'left' WHERE group_id = ?1 AND member = ?2 AND active = 1",
             params![group_id, member])? != 1 {
             return Ok(false);
         }
@@ -3556,6 +3638,19 @@ impl Store {
         Ok(active.map(|value| value == 1))
     }
 
+    /// True when the user has a pending/declined invitation and is not an active
+    /// member: incoming group payloads must be ignored without raising a notice.
+    pub fn group_invitation_pending(&self, group_id: &str, self_id: &str) -> Result<bool> {
+        if !valid_group_id(group_id) || !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
+        let active: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1)",
+            params![group_id, self_id], |row| row.get(0))?;
+        if active { return Ok(false); }
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM group_invitations WHERE group_id = ?1 AND status IN ('pending', 'declined'))",
+            [group_id], |row| row.get(0))?)
+    }
+
     /// Groups the user left, kept so history stays reachable. Messages are never deleted here.
     pub fn list_left_groups(&self, self_id: &str) -> Result<Vec<GroupSummary>> {
         if !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
@@ -3565,10 +3660,10 @@ impl Store {
                 COALESCE((SELECT m.body FROM group_messages m WHERE m.group_id = g.id
                           ORDER BY m.logical DESC, m.sender DESC, m.id DESC LIMIT 1), ''),
                 COALESCE((SELECT m.logical FROM group_messages m WHERE m.group_id = g.id
-                          ORDER BY m.logical DESC, m.sender DESC, m.id DESC LIMIT 1), 0)
+                          ORDER BY m.logical DESC, m.sender DESC, m.id DESC LIMIT 1), 0),
+                gm.exit_kind
              FROM groups g JOIN group_members gm ON gm.group_id = g.id
              WHERE gm.member = ?1 AND gm.active = 0 AND g.active = 1
-               AND EXISTS(SELECT 1 FROM group_messages m WHERE m.group_id = g.id)
              ORDER BY 7 DESC LIMIT 100"
         )?;
         let rows = statement.query_map([self_id], |row| {
@@ -3576,6 +3671,7 @@ impl Store {
             Ok(GroupSummary {
                 id: row.get(0)?, name: row.get(1)?, owner: owner.clone(), member_count: row.get(4)?,
                 hidden: true, is_owner: owner == self_id, last_body: row.get(5)?, last_logical: row.get(6)?,
+                exit_kind: row.get(7)?,
             })
         })?;
         rows.collect()
@@ -3821,7 +3917,6 @@ impl Store {
                           ORDER BY m.logical DESC, m.sender DESC, m.id DESC LIMIT 1), 0)
              FROM groups g JOIN group_members gm ON gm.group_id = g.id
              WHERE gm.member = ?1 AND g.active = 0
-               AND EXISTS(SELECT 1 FROM group_messages m WHERE m.group_id = g.id)
              ORDER BY 6 DESC, g.id LIMIT 100",
         )?;
         let rows = statement.query_map([self_id], |row| Ok(DissolvedGroup {
@@ -4068,15 +4163,25 @@ impl Store {
     pub fn open_group(&self, group_id: &str, self_id: &str) -> Result<bool> {
         if !valid_group_id(group_id) || !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
         Ok(self.connection.execute(
-            "UPDATE group_members SET hidden = 0, unread = 0 WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            "UPDATE group_members SET hidden = CASE WHEN active = 1 THEN 0 ELSE hidden END, user_hidden = 0, unread = CASE WHEN active = 1 THEN 0 ELSE unread END WHERE group_id = ?1 AND member = ?2 AND (active = 1 OR EXISTS(SELECT 1 FROM groups g WHERE g.id = group_members.group_id AND g.active = 1))",
             params![group_id, self_id])? == 1)
     }
 
     pub fn hide_group(&self, group_id: &str, self_id: &str) -> Result<bool> {
         if !valid_group_id(group_id) || !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
         Ok(self.connection.execute(
-            "UPDATE group_members SET hidden = 1 WHERE group_id = ?1 AND member = ?2 AND active = 1",
+            "UPDATE group_members SET hidden = CASE WHEN active = 1 THEN 1 ELSE hidden END, user_hidden = 1 WHERE group_id = ?1 AND member = ?2",
             params![group_id, self_id])? == 1)
+    }
+
+    /// Sets the user-hidden preference for any membership, including exited,
+    /// kicked and dissolved groups (their `hidden` column is a tombstone and is
+    /// left untouched; `user_hidden` carries the user's choice).
+    pub fn set_group_user_hidden(&self, group_id: &str, self_id: &str, hidden: bool) -> Result<bool> {
+        if !valid_group_id(group_id) || !valid_fingerprint(self_id) { return Err(rusqlite::Error::InvalidQuery); }
+        Ok(self.connection.execute(
+            "UPDATE group_members SET hidden = CASE WHEN active = 1 THEN ?3 ELSE hidden END, user_hidden = ?3, unread = CASE WHEN active = 1 AND ?3 = 0 THEN 0 ELSE unread END WHERE group_id = ?1 AND member = ?2",
+            params![group_id, self_id, i64::from(hidden)])? == 1)
     }
 
     /// Per-member mute flag; other members are unaffected and history stays intact.
@@ -4113,6 +4218,7 @@ impl Store {
             Ok(GroupSummary {
                 id: row.get(0)?, name: row.get(1)?, owner: owner.clone(), member_count: row.get(4)?,
                 hidden: row.get(3)?, is_owner: owner == self_id, last_body: row.get(5)?, last_logical: row.get(6)?,
+                exit_kind: None,
             })
         })?;
         rows.collect()
@@ -4257,12 +4363,17 @@ impl Store {
         }
         match (conversation_kind, conversation_id) {
             (None, None) | (Some("self"), Some("self")) => {}
-            (Some("direct"), Some(peer)) if valid_fingerprint(peer) && self.is_verified(peer)? => {}
+            // Removed contacts keep their chat history, so their conversations
+            // stay searchable (read-only); only unknown fingerprints are rejected.
+            (Some("direct"), Some(peer)) if valid_fingerprint(peer) && matches!(
+                self.contact_trust_state(peer)?.as_deref(), Some("verified") | Some("removed")) => {}
+            // Exited/kicked members keep their group history too; any membership
+            // row (active or not) grants a read-only search.
             (Some("group"), Some(group_id)) if valid_group_id(group_id) => {
-                let active: bool = self.connection.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1)",
+                let member: bool = self.connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2)",
                     params![group_id, self_id], |row| row.get(0))?;
-                if !active { return Err(rusqlite::Error::InvalidQuery); }
+                if !member { return Err(rusqlite::Error::InvalidQuery); }
             }
             _ => return Err(rusqlite::Error::InvalidQuery),
         }
@@ -4276,7 +4387,7 @@ impl Store {
              SELECT 'direct', m.peer, COALESCE(c.display_name, substr(m.peer, 1, 8)), m.id, m.sender,
                     CASE WHEN m.sender = ?4 THEN '我' ELSE COALESCE(c.display_name, substr(m.peer, 1, 8)) END,
                     m.body, m.created_at, m.logical, m.kind
-             FROM direct_messages m JOIN contacts c ON c.fingerprint = m.peer AND c.trust_state = 'verified'
+             FROM direct_messages m JOIN contacts c ON c.fingerprint = m.peer AND c.trust_state IN ('verified', 'removed')
              WHERE m.recalled_at IS NULL AND (?1 = '' OR m.body LIKE ?2 ESCAPE '\\' OR COALESCE(m.file_name, '') LIKE ?2 ESCAPE '\\')
                AND ((?3 IN ('all', 'text') AND m.kind = 'text')
                  OR (?3 IN ('all', 'file') AND m.kind = 'file')
@@ -4290,7 +4401,7 @@ impl Store {
                     m.body, m.created_at, m.logical, m.kind
              FROM group_messages m
              JOIN groups g ON g.id = m.group_id
-             JOIN group_members gm ON gm.group_id = g.id AND gm.member = ?4 AND gm.active = 1
+             JOIN group_members gm ON gm.group_id = g.id AND gm.member = ?4
              LEFT JOIN contacts c ON c.fingerprint = m.sender
              WHERE m.recalled_at IS NULL
                AND ((?3 IN ('all', 'text') AND m.kind = 'text' AND (?1 = '' OR m.body LIKE ?2 ESCAPE '\\'))
@@ -4338,7 +4449,8 @@ impl Store {
                 }))?;
                 rows.collect::<Result<Vec<_>>>()?
             }
-            "direct" if valid_fingerprint(target) && self.is_verified(target)? => {
+            "direct" if valid_fingerprint(target) && matches!(
+                self.contact_trust_state(target)?.as_deref(), Some("verified") | Some("removed")) => {
                 let category_filter = match category {
                     "text" => "COALESCE(m.kind, 'text') = 'text'",
                     "file" => "m.kind = 'file'",
@@ -4349,7 +4461,7 @@ impl Store {
                     "SELECT m.id, m.sender,
                             CASE WHEN m.sender = ?2 THEN '我' ELSE COALESCE(c.display_name, substr(m.sender, 1, 8)) END,
                             m.body, m.created_at, m.logical, COALESCE(m.kind, 'text'), m.file_name, m.recalled_at
-                     FROM direct_messages m JOIN contacts c ON c.fingerprint = m.peer AND c.trust_state = 'verified'
+                     FROM direct_messages m JOIN contacts c ON c.fingerprint = m.peer AND c.trust_state IN ('verified', 'removed')
                      WHERE m.peer = ?1 AND {category_filter}
                        AND (?4 = '' OR (m.recalled_at IS NULL AND (m.body LIKE ?5 ESCAPE '\\' OR COALESCE(m.file_name, '') LIKE ?5 ESCAPE '\\'))
                          OR (m.recalled_at IS NOT NULL AND ?6 LIKE ?5 ESCAPE '\\'))
@@ -4364,10 +4476,10 @@ impl Store {
                 rows.collect::<Result<Vec<_>>>()?
             }
             "group" if valid_group_id(target) => {
-                let active: bool = self.connection.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1)",
+                let member: bool = self.connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2)",
                     params![target, self_id], |row| row.get(0))?;
-                if !active { return Err(rusqlite::Error::InvalidQuery); }
+                if !member { return Err(rusqlite::Error::InvalidQuery); }
                 let category_filter = match category {
                     "text" => "COALESCE(m.kind, 'text') = 'text'",
                     "file" => "m.kind = 'file'",
@@ -4409,7 +4521,8 @@ impl Store {
         let pattern = like_pattern(query);
         let rows = match kind {
             "self" if target == "self" => Vec::new(),
-            "direct" if valid_fingerprint(target) && self.is_verified(target)? => {
+            "direct" if valid_fingerprint(target) && matches!(
+                self.contact_trust_state(target)?.as_deref(), Some("verified") | Some("removed")) => {
                 let mut statement = self.connection.prepare(
                     "SELECT m.id, 'direct', m.peer,
                             COALESCE(NULLIF(c.remark, ''), NULLIF(c.display_name, ''), substr(m.peer, 1, 8)),
@@ -4456,10 +4569,10 @@ impl Store {
                 rows.collect::<Result<Vec<_>>>()?
             }
             "group" if valid_group_id(target) => {
-                let active: bool = self.connection.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1)",
+                let member: bool = self.connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2)",
                     params![target, self_id], |row| row.get(0))?;
-                if !active { return Err(rusqlite::Error::InvalidQuery); }
+                if !member { return Err(rusqlite::Error::InvalidQuery); }
                 let mut statement = self.connection.prepare(
                     "SELECT m.id, 'group', m.group_id, g.name, m.sender,
                             CASE WHEN m.sender = ?2 THEN '我'
@@ -4825,6 +4938,19 @@ impl Store {
             [peer], |row| row.get(0),
         )?;
         if !verified { return Ok(IncomingResult::Unverified); }
+        // A pending/declined invitation means the user has not accepted the group
+        // yet; group messages must not auto-join, re-activate or raise a notice.
+        let active_now: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1)",
+            params![group_id, self_id], |row| row.get(0),
+        )?;
+        if !active_now {
+            let invited: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_invitations WHERE group_id = ?1 AND status IN ('pending', 'declined'))",
+                [group_id], |row| row.get(0),
+            )?;
+            if invited { tx.commit()?; return Ok(IncomingResult::NotMember); }
+        }
         let existing_owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
         match existing_owner {
             None => {
@@ -4900,7 +5026,7 @@ impl Store {
             params![id, group_id, peer, body, created_at, logical, reply_to, reply_sender, reply_preview,
                 serde_json::to_string(&unique_mentions).unwrap_or_else(|_| "[]".to_owned())])?;
         tx.execute(
-            "UPDATE group_members SET hidden = 0, unread = unread + 1 WHERE group_id = ?1 AND member = ?2",
+            "UPDATE group_members SET hidden = 0, user_hidden = 0, unread = unread + 1 WHERE group_id = ?1 AND member = ?2",
             params![group_id, self_id],
         )?;
         tx.commit()?;
@@ -5980,7 +6106,7 @@ impl Store {
             let role = if member == &owner { "owner" } else { "member" };
             tx.execute(
                 "INSERT INTO group_members(group_id, member, role, joined_at, active, hidden) VALUES (?1, ?2, ?3, ?4, 1, 0)
-                 ON CONFLICT(group_id, member) DO UPDATE SET active = 1, hidden = 0, role = excluded.role",
+                 ON CONFLICT(group_id, member) DO UPDATE SET active = 1, hidden = 0, user_hidden = 0, role = excluded.role",
                 params![group_id, member, role, now])?;
         }
         tx.execute("UPDATE group_invitations SET status = 'accepted' WHERE id = ?1", [id])?;
@@ -6136,12 +6262,12 @@ impl Store {
                 )?;
                 let auto_join = tx.query_row("SELECT value FROM settings WHERE key = 'auto_join_groups'",
                     [], |row| row.get::<_, String>(0)).optional()?.as_deref() == Some("1");
-                if existing_owner.is_none() && !active_member && !auto_join {
+                if !active_member && !auto_join {
                     let members_json = serde_json::to_string(&members).map_err(|_| rusqlite::Error::InvalidQuery)?;
                     tx.execute(
                         "INSERT INTO group_invitations(id, group_id, name, owner, members, created_at, status)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending')
-                         ON CONFLICT(id) DO UPDATE SET name = excluded.name, owner = excluded.owner, members = excluded.members",
+                         ON CONFLICT(id) DO UPDATE SET name = excluded.name, owner = excluded.owner, members = excluded.members, status = 'pending'",
                         params![group_id, group_id, name, owner, members_json, now])?;
                     tx.commit()?;
                     return Ok(IncomingResult::Inserted);
@@ -6161,7 +6287,7 @@ impl Store {
                     let role = if member == owner { "owner" } else { "member" };
                     tx.execute(
                         "INSERT INTO group_members(group_id, member, role, joined_at, active, hidden) VALUES (?1, ?2, ?3, ?4, 1, 0)
-                         ON CONFLICT(group_id, member) DO UPDATE SET active = 1, role = excluded.role",
+                         ON CONFLICT(group_id, member) DO UPDATE SET active = 1, hidden = 0, user_hidden = 0, role = excluded.role",
                         params![group_id, member, role, now])?;
                 }
                 for member in previous {
@@ -6212,7 +6338,7 @@ impl Store {
                 let owner: Option<String> = tx.query_row("SELECT owner FROM groups WHERE id = ?1", [group_id], |row| row.get(0)).optional()?;
                 let Some(owner) = owner else { return Ok(IncomingResult::NotMember); };
                 if owner != peer { return Ok(IncomingResult::Unverified); }
-                tx.execute("UPDATE group_members SET active = 0, hidden = 1 WHERE group_id = ?1 AND member = ?2",
+                tx.execute("UPDATE group_members SET active = 0, hidden = 1, exit_kind = 'kicked' WHERE group_id = ?1 AND member = ?2",
                     params![group_id, self_id])?;
                 tx.execute("DELETE FROM group_outbox WHERE group_id = ?1 AND member = ?2", params![group_id, self_id])?;
                 tx.commit()?;
@@ -6259,7 +6385,7 @@ impl Store {
                     let role = if member == owner { "owner" } else { "member" };
                     tx.execute(
                         "INSERT INTO group_members(group_id, member, role, joined_at, active, hidden) VALUES (?1, ?2, ?3, ?4, 1, 0)
-                         ON CONFLICT(group_id, member) DO UPDATE SET active = 1, role = excluded.role",
+                         ON CONFLICT(group_id, member) DO UPDATE SET active = 1, hidden = 0, user_hidden = 0, role = excluded.role",
                         params![group_id, member, role, now])?;
                 }
                 for member in previous {
@@ -7529,9 +7655,10 @@ mod tests {
         assert_eq!(list[0].id, peer);
         assert_eq!(list[1].id, "self");
         assert!(store.hide_direct(&peer).unwrap());
-        assert_eq!(store.list_conversations(&me).unwrap().len(), 1);
+        // Hidden rows stay listed with hidden = 1; a new message re-surfaces it.
+        assert!(store.list_conversations(&me).unwrap().iter().find(|c| c.id == peer).unwrap().hidden);
         assert_eq!(store.receive_direct(&peer, "new", "hello", 1, 5).unwrap(), IncomingResult::Inserted);
-        assert_eq!(store.list_conversations(&me).unwrap()[0].id, peer);
+        assert!(store.list_conversations(&me).unwrap().iter().find(|c| c.id == peer).unwrap().hidden == false);
     }
 
     #[test]
@@ -7717,7 +7844,8 @@ mod tests {
         assert!(store.send_self(&sender, &"x".repeat(32769), 20).is_err());
         let first = store.send_self(&sender, "first", 200).unwrap();
         assert!(store.hide_self_conversation().unwrap());
-        assert!(store.list_conversations(&sender).unwrap().is_empty());
+        // Hidden rows stay listed; only the flag flips.
+        assert!(store.list_conversations(&sender).unwrap()[0].hidden);
         assert_eq!(store.list_self_messages(20, 0).unwrap().len(), 1);
         let second = store.send_self(&sender, "second", 100).unwrap();
         assert_ne!(first.id, second.id);
@@ -8040,7 +8168,10 @@ mod tests {
             store.hide_self_conversation().unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert!(store.list_conversations(&me).unwrap().is_empty());
+        // Hidden rows stay in the list (the UI folds them away); only the flag matters.
+        let hidden = store.list_conversations(&me).unwrap();
+        assert_eq!(hidden.len(), 1);
+        assert!(hidden[0].hidden);
         assert_eq!(store.list_self_messages(20, 0).unwrap()[0].body, "before restart");
         assert_eq!(store.send_self(&me, "after restart", 100).unwrap().logical, 2);
         assert_eq!(store.list_conversations(&me).unwrap()[0].last_body, "after restart");
@@ -8949,6 +9080,49 @@ mod tests {
     }
 
     #[test]
+    fn pending_group_invitation_silences_incoming_group_messages() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let owner = "b".repeat(64);
+        store.add_candidate(&owner, "Owner").unwrap();
+        store.confirm_candidate(&owner).unwrap();
+        let group_id = "7".repeat(32);
+        let roster = vec![owner.clone(), me.clone()];
+        let payload = serde_json::json!({ "name": "Team", "owner": owner, "members": roster }).to_string();
+        assert_eq!(store.receive_group_control(&me, &owner, "invite", &group_id, &payload, 1).unwrap(), IncomingResult::Inserted);
+        assert!(store.group_invitation_pending(&group_id, &me).unwrap());
+        // A message sent before the invitee accepts must not create the group,
+        // store the message, or re-activate membership.
+        assert_eq!(store.receive_group(&me, &owner, &group_id, "Team", &owner, &roster, "g1", "secret", 1, 5, None, None, None, &[], 2).unwrap(), IncomingResult::NotMember);
+        assert!(store.list_groups(&me).unwrap().is_empty());
+        assert_eq!(store.group_membership(&group_id, &me).unwrap(), None);
+        // After accepting, the same message is stored normally.
+        let id = store.pending_group_invitations(&me).unwrap()[0].id.clone();
+        assert_eq!(store.accept_group_invitation(&id, &me, 3).unwrap(), Some(group_id.clone()));
+        assert_eq!(store.receive_group(&me, &owner, &group_id, "Team", &owner, &roster, "g1", "secret", 1, 5, None, None, None, &[], 4).unwrap(), IncomingResult::Inserted);
+    }
+
+    #[test]
+    fn dissolved_group_can_be_hidden_and_restored() {
+        let store = memory_store();
+        let me = "a".repeat(64);
+        let owner = "b".repeat(64);
+        store.add_candidate(&owner, "Owner").unwrap();
+        store.confirm_candidate(&owner).unwrap();
+        let group_id = "8".repeat(32);
+        let roster = vec![owner.clone(), me.clone()];
+        store.receive_group(&me, &owner, &group_id, "Team", &owner, &roster, "m1", "hi", 1, 5, None, None, None, &[], 1).unwrap();
+        assert_eq!(store.receive_group_control(&me, &owner, "dissolve", &group_id, "{}", 2).unwrap(), IncomingResult::Inserted);
+        let row = store.list_conversations(&me).unwrap().into_iter().find(|c| c.kind == "group" && c.id == group_id).unwrap();
+        assert_eq!(row.rel_state, "dissolved");
+        assert!(!row.hidden, "the tombstone must not look user-hidden");
+        assert!(store.hide_group(&group_id, &me).unwrap());
+        assert!(store.list_conversations(&me).unwrap().into_iter().find(|c| c.kind == "group" && c.id == group_id).unwrap().hidden);
+        assert!(store.set_group_user_hidden(&group_id, &me, false).unwrap());
+        assert!(!store.list_conversations(&me).unwrap().into_iter().find(|c| c.kind == "group" && c.id == group_id).unwrap().hidden);
+    }
+
+    #[test]
     fn auto_join_accepts_contacts_and_groups_by_preference() {
         let store = memory_store();
         assert!(store.auto_accept_contacts().unwrap(), "mutual add is the default");
@@ -9018,9 +9192,12 @@ mod tests {
         let list = store.list_conversations(&me).unwrap();
         assert!(list.iter().any(|conversation| conversation.id == group.id && conversation.kind == "group"));
         assert!(store.hide_group(&group.id, &me).unwrap());
-        assert!(!store.list_conversations(&me).unwrap().iter().any(|conversation| conversation.id == group.id));
+        // Hidden rows stay listed with hidden = 1 (the UI renders them in a folded section).
+        let hidden = store.list_conversations(&me).unwrap().into_iter()
+            .find(|conversation| conversation.id == group.id).expect("hidden group still listed");
+        assert!(hidden.hidden);
         store.queue_group(&me, &group.id, "back", None, &[], 2).unwrap();
-        assert!(store.list_conversations(&me).unwrap().iter().any(|conversation| conversation.id == group.id));
+        assert!(store.list_conversations(&me).unwrap().iter().any(|conversation| conversation.id == group.id && !conversation.hidden));
         assert!(store.open_group(&group.id, &me).unwrap());
         assert!(store.open_group(&group.id, &bob).unwrap());
         assert!(!store.open_group(&group.id, &"d".repeat(64)).unwrap());
@@ -9344,11 +9521,17 @@ mod tests {
         let group_hits = store.search_chat_history("group", &group_id, &me, "window", "all", None, None, "[recalled]", 10, 0).unwrap();
         assert_eq!(group_hits.len(), 1);
 
+        // Unknown fingerprints and non-member group ids stay rejected; a removed
+        // contact or an exited membership may still search its retained history.
+        let unknown_peer = "e".repeat(64);
+        assert!(store.search_chat_history("direct", &unknown_peer, &me, "", "all", None, None, "[recalled]", 10, 0).is_err());
         let pending_peer = "e".repeat(64);
         store.add_candidate(&pending_peer, "Pending").unwrap();
         assert!(store.search_chat_history("direct", &pending_peer, &me, "", "all", None, None, "[recalled]", 10, 0).is_err());
-        store.connection.execute("UPDATE group_members SET active = 0 WHERE group_id = ?1 AND member = ?2", params![group_id, me]).unwrap();
-        assert!(store.search_chat_history("group", &group_id, &me, "", "all", None, None, "[recalled]", 10, 0).is_err());
+        store.connection.execute("UPDATE group_members SET active = 0, exit_kind = 'left' WHERE group_id = ?1 AND member = ?2", params![group_id, me]).unwrap();
+        // An exited member keeps read access to the retained group history.
+        assert!(store.search_chat_history("group", &group_id, &me, "window", "all", None, None, "[recalled]", 10, 0).is_ok());
+        assert!(store.search_chat_history("group", &"f".repeat(32), &me, "", "all", None, None, "[recalled]", 10, 0).is_err());
         assert!(store.search_chat_history("direct", &peer, &me, "", "all", Some(30), Some(20), "[recalled]", 10, 0).is_err());
     }
 

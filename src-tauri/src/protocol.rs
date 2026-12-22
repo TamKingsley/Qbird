@@ -206,6 +206,13 @@ pub enum Payload {
     /// enters chat history or unread counts. The sender is learned from the
     /// authenticated TLS certificate, so the frame carries no claimed identity.
     ContactRemoved { id: String, at: i64 },
+    /// Ephemeral "peer is typing" hint. Control only: never enters history,
+    /// unread counts or notices; dropped freely when the peer is offline or
+    /// the frame is lost (the receiver times the hint out after 3 s). For a
+    /// direct chat `group_id` is empty; for a group chat `peer` is empty and
+    /// `group_id` names the group. The sender is learned from the TLS
+    /// certificate, so the frame carries no claimed identity.
+    Typing { id: String, group_id: String },
 }
 
 /// Decoded avatar budget shared by the wire, storage and UI (96 KiB).
@@ -541,6 +548,8 @@ fn validate(payload: &Payload) -> io::Result<()> {
                 && !event.is_empty() && event.len() <= MAX_MOMENTS_BODY => Ok(()),
         Payload::ContactRemoved { id, at }
             if valid_id(id) && *at > 0 && *at < i64::MAX => Ok(()),
+        Payload::Typing { id, group_id }
+            if valid_id(id) && (group_id.is_empty() || valid_group_id(group_id)) => Ok(()),
         Payload::QroostShares { id } if valid_id(id) => Ok(()),
         Payload::QroostSharesResult { id, shares }
             if valid_id(id) && shares.len() <= 256 && shares.iter().all(|share| {
@@ -1073,6 +1082,22 @@ mod tests {
         assert!(write_frame(Vec::new(), &Payload::ContactRemoved { id: "e".into(), at: 0 }).is_err());
         assert!(write_frame(Vec::new(), &Payload::ContactRemoved { id: "e".into(), at: i64::MAX }).is_err());
         assert!(write_frame(Vec::new(), &Payload::ContactRemoved { id: String::new(), at: 1 }).is_err());
+    }
+
+    #[test]
+    fn typing_roundtrip_accepts_direct_and_group_and_rejects_bad_ids() {
+        // Direct chat: empty group_id; group chat: a valid 32-hex group id.
+        for frame in [
+            Payload::Typing { id: "ty-1".into(), group_id: String::new() },
+            Payload::Typing { id: "ty-2".into(), group_id: "a".repeat(32) },
+        ] {
+            let mut bytes = Vec::new();
+            write_frame(&mut bytes, &frame).unwrap();
+            assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), frame);
+        }
+        // Empty frame id and malformed group ids are rejected.
+        assert!(write_frame(Vec::new(), &Payload::Typing { id: String::new(), group_id: String::new() }).is_err());
+        assert!(write_frame(Vec::new(), &Payload::Typing { id: "ty".into(), group_id: "not-a-group".into() }).is_err());
     }
 
     #[test]

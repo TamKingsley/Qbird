@@ -55,6 +55,62 @@ pub async fn v1_deliver_direct(state: tauri::State<'_, AppState>, peer: String, 
     }).await.map_err(|_| "发送任务异常；消息仍保存在本机，可重试".to_owned())?
 }
 
+/// Ephemeral typing hint. Fire-and-forget: the frontend throttles calls to one
+/// per ~2 s and ignores failures (an offline peer simply shows no hint). For a
+/// group chat `group_id` names the group and the hint fans out to every other
+/// active member that has a known address; for a direct chat `peer` is set.
+#[tauri::command]
+pub fn v1_send_typing(
+    state: tauri::State<'_, AppState>,
+    peer: Option<String>,
+    group_id: Option<String>,
+) -> Result<(), String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bytes = [0u8; 16];
+    if SystemRandom::new().fill(&mut bytes).is_err() { return Ok(()); }
+    let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let identity = Arc::clone(&state.identity);
+    let store = Arc::clone(&state.store);
+    let self_id = identity.fingerprint();
+    let group = group_id.filter(|g| !g.is_empty());
+    if let Some(group_id) = group {
+        if !crate::storage::valid_group_id_public(&group_id) { return Ok(()); }
+        std::thread::spawn(move || {
+            let Ok(guard) = store.lock() else { return };
+            // Active members only; the hint never leaks to people outside the group.
+            let Ok(members) = guard.list_group_members(&group_id) else { return };
+            let mut targets: Vec<(String, std::net::SocketAddr)> = Vec::new();
+            for member in members {
+                if !member.active || member.member == self_id { continue; }
+                if let Ok(Some(address)) = guard.contact_address(&member.member) {
+                    if let Ok(parsed) = address.parse::<std::net::SocketAddr>() {
+                        targets.push((member.member, parsed));
+                    }
+                }
+            }
+            drop(guard);
+            for (member, address) in targets {
+                let _ = crate::chat_transport::send_typing(&identity, &member, address, &id, &group_id);
+            }
+        });
+        return Ok(());
+    }
+    let Some(peer) = peer.filter(|p| !p.is_empty()) else { return Ok(()); };
+    if !crate::storage::valid_fingerprint_public(&peer) { return Ok(()); }
+    std::thread::spawn(move || {
+        let address = {
+            let Ok(guard) = store.lock() else { return };
+            match guard.contact_address(&peer) {
+                Ok(Some(address)) => address.parse::<std::net::SocketAddr>().ok(),
+                _ => None,
+            }
+        };
+        let Some(address) = address else { return };
+        let _ = crate::chat_transport::send_typing(&identity, &peer, address, &id, "");
+    });
+    Ok(())
+}
+
 /// Sends an ephemeral window shake to a verified contact. The send-side cooldown
 /// lives in the shake module; offline peers never queue a retry.
 #[tauri::command]
@@ -3213,6 +3269,21 @@ pub fn v1_list_contacts(state: tauri::State<'_, AppState>) -> Result<Vec<crate::
 }
 
 #[tauri::command]
+pub fn v1_list_removed_contacts(state: tauri::State<'_, AppState>) -> Result<Vec<crate::storage::Contact>, String> {
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    store.list_removed_contacts().map_err(|_| "无法读取联系人".to_owned())
+}
+
+/// Trust state for one fingerprint (verified / pending / removed / unknown).
+/// The open chat uses it to seal the composer when we deleted the peer, not
+/// only when the peer deleted us.
+#[tauri::command]
+pub fn v1_contact_trust_state(state: tauri::State<'_, AppState>, peer: String) -> Result<Option<String>, String> {
+    let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
+    store.contact_trust_state(&peer).map_err(|_| "无法读取联系人状态".to_owned())
+}
+
+#[tauri::command]
 pub fn v1_list_messages(state: tauri::State<'_, AppState>, peer: String, limit: u32, offset: u32) -> Result<Vec<crate::storage::Message>, String> {
     let store = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
     store.list_messages(&peer, limit, offset).map_err(|_| "无法读取消息或参数无效".to_owned())
@@ -3637,6 +3708,15 @@ pub fn v1_hide_group(state: tauri::State<'_, AppState>, group_id: String) -> Res
     let self_id = state.identity.fingerprint();
     state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
         .hide_group(&group_id, &self_id).map_err(|_| "无法隐藏会话".to_owned())
+}
+
+/// Shows or hides a group conversation, including exited/kicked/dissolved
+/// memberships whose `hidden` column is a tombstone (uses user_hidden).
+#[tauri::command]
+pub fn v1_set_group_hidden(state: tauri::State<'_, AppState>, group_id: String, hidden: bool) -> Result<bool, String> {
+    let self_id = state.identity.fingerprint();
+    state.store.lock().map_err(|_| "本地存储不可用".to_owned())?
+        .set_group_user_hidden(&group_id, &self_id, hidden).map_err(|_| "无法更新会话可见性".to_owned())
 }
 
 /// Same routing as the mute toggle: `kind` is "self", "direct" or "group".

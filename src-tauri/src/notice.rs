@@ -76,6 +76,17 @@ pub fn contact_removed(peer: &str, at: i64) {
     }));
 }
 
+/// An authenticated peer is typing (direct chat: `group_id` is empty; group
+/// chat: the peer is an active member of `group_id`). Ephemeral UI hint only:
+/// no history row, no unread, no popup. The frontend times it out after ~3 s.
+pub fn typing(peer: &str, group_id: &str) {
+    let Some(app) = APP.get() else { return };
+    let _ = app.emit_to("main", "qbird://typing", serde_json::json!({
+        "peer": peer,
+        "group_id": group_id,
+    }));
+}
+
 /// Flashes the tray icon with the alert badge for a few seconds.
 #[tauri::command]
 pub fn v1_flash_tray(label: String) {

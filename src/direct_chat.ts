@@ -124,6 +124,15 @@ export class DirectChat {
   /// Set when the peer removed us from its contacts; the chat stays readable
   /// (history is local) but sending is disabled until the contact is re-added.
   private removedByPeer: number | null = null;
+  /// Set when WE removed the peer: same sealed-composer treatment as
+  /// removedByPeer, with a banner offering 重新添加. Read from the contact
+  /// trust state at open time.
+  private removedByMe = false;
+  /// Ephemeral "peer is typing" hint: deadline and the expiry timer.
+  private typingUntil = 0;
+  private typingTimer: number | null = null;
+  /// Local typing-notice throttle: send at most one hint per 2 s while typing.
+  private typingSentAt = 0;
   private drafts = new Map<string, string>();
   private addressDrafts = new Map<string, string>();
   private refreshBefore: Cursor | null = null;
@@ -243,7 +252,7 @@ export class DirectChat {
 
   view(): string {
     return `<section class="self-chat has-info" aria-label="${t("单聊")}">
-      <header class="chat-header"><div><strong id="direct-name"></strong><small id="direct-subtitle">${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more chat-files" data-action="direct-files" aria-label="${t("files.open")}" title="${t("files.open")}">${toolIcon("folder")}</button><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
+      <header class="chat-header"><div><div class="chat-title-row"><strong id="direct-name"></strong><span id="direct-header-presence" class="presence-dot" aria-hidden="true"></span></div><small id="direct-subtitle">${t("端到端加密 · 已添加联系人")}</small></div><div class="group-actions"><button class="outline chat-more chat-files" data-action="direct-files" aria-label="${t("files.open")}" title="${t("files.open")}">${toolIcon("folder")}</button><button class="outline chat-more" data-action="chat-menu" data-kind="direct" aria-label="${t("会话菜单")}" title="${t("会话菜单")}">⋯</button></div></header>
       <div id="direct-removed-banner" class="removed-banner" hidden></div>
       <div class="chat-columns">
       <div class="chat-main">
@@ -289,23 +298,64 @@ export class DirectChat {
     this.paintRemovedBanner();
   }
 
+  /// Shows the ephemeral "peer is typing" hint in the header subtitle for a
+  /// few seconds. Every Typing frame resets the timer; a lost frame simply
+  /// lets the hint expire. Never stored, never a notice.
+  showTyping(): void {
+    if (!this.peer || this.removedByPeer !== null || this.removedByMe) return;
+    this.typingUntil = Date.now() + 3000;
+    this.paintSubtitle();
+    if (this.typingTimer !== null) window.clearTimeout(this.typingTimer);
+    this.typingTimer = window.setTimeout(() => {
+      this.typingTimer = null;
+      this.typingUntil = 0;
+      this.paintSubtitle();
+    }, 3000);
+  }
+
+  /// Header subtitle: removal state wins over the typing hint, otherwise the
+  /// default encryption line.
+  private paintSubtitle(): void {
+    const subtitle = this.root.querySelector<HTMLElement>("#direct-subtitle");
+    if (!subtitle) return;
+    if (this.removedByPeer !== null) {
+      subtitle.textContent = t("对方已删除你 · 消息无法送达");
+    } else if (this.removedByMe) {
+      subtitle.textContent = t("你已删除对方 · 消息无法送达");
+    } else if (this.typingUntil > Date.now()) {
+      subtitle.textContent = t("对方正在输入…");
+    } else {
+      subtitle.textContent = t("端到端加密 · 已添加联系人");
+    }
+  }
+
   /// Show the "peer removed you" state: a banner with a re-add action, a
   /// sealed composer, and a header subtitle that no longer claims we are friends.
+  /// The same treatment covers "you removed the peer" so the retained chat can
+  /// be read from the contacts page.
   private paintRemovedBanner(): void {
     const banner = this.root.querySelector<HTMLElement>("#direct-removed-banner");
-    const subtitle = this.root.querySelector<HTMLElement>("#direct-subtitle");
     const editor = this.root.querySelector<HTMLElement>("#direct-input");
-    const removed = this.removedByPeer !== null;
-    if (subtitle)
-      subtitle.textContent = removed ? t("对方已删除你 · 消息无法送达") : t("端到端加密 · 已添加联系人");
+    const removedByPeer = this.removedByPeer !== null;
+    const removed = removedByPeer || this.removedByMe;
+    this.paintSubtitle();
     if (editor) {
       editor.contentEditable = removed ? "false" : "true";
-      editor.setAttribute("data-placeholder", removed ? t("对方已删除你，无法发送消息") : t("写点什么，或把文件/图片拖进窗口…"));
+      editor.setAttribute(
+        "data-placeholder",
+        removedByPeer
+          ? t("对方已删除你，无法发送消息")
+          : this.removedByMe
+            ? t("你已删除对方，无法发送消息")
+            : t("写点什么，或把文件/图片拖进窗口…"),
+      );
     }
     if (banner) {
       banner.hidden = !removed;
       if (removed) {
-        banner.innerHTML = `<span class="removed-banner-icon" aria-hidden="true">!</span><div class="removed-banner-body"><strong>${t("对方已删除你")}</strong><span>${t("你发送的消息对方不会收到。重新添加对方后可继续聊天，本机聊天记录会保留。")}</span></div><button class="outline" data-action="direct-readd" data-peer="${escapeHtml(this.peer)}" data-address="${escapeHtml(this.address)}" data-name="${escapeHtml(this.name)}">${t("重新添加")}</button>`;
+        banner.innerHTML = removedByPeer
+          ? `<span class="removed-banner-icon" aria-hidden="true">!</span><div class="removed-banner-body"><strong>${t("对方已删除你")}</strong><span>${t("你发送的消息对方不会收到。重新添加对方后可继续聊天，本机聊天记录会保留。")}</span></div><button class="outline" data-action="direct-readd" data-peer="${escapeHtml(this.peer)}" data-address="${escapeHtml(this.address)}" data-name="${escapeHtml(this.name)}">${t("重新添加")}</button>`
+          : `<span class="removed-banner-icon" aria-hidden="true">!</span><div class="removed-banner-body"><strong>${t("你已删除对方")}</strong><span>${t("你发送的消息对方不会收到。重新添加对方后可继续聊天，本机聊天记录会保留。")}</span></div><button class="outline" data-action="direct-readd" data-peer="${escapeHtml(this.peer)}" data-address="${escapeHtml(this.address)}" data-name="${escapeHtml(this.name)}">${t("重新添加")}</button>`;
       } else {
         banner.innerHTML = "";
       }
@@ -635,6 +685,10 @@ export class DirectChat {
     this.quoted = null;
     this.paintStaging();
     this.stopPolling();
+    if (this.typingTimer !== null) { window.clearTimeout(this.typingTimer); this.typingTimer = null; }
+    this.typingUntil = 0;
+    this.typingSentAt = 0;
+    this.removedByMe = false;
   }
 
   draft(value: string): void {
@@ -646,6 +700,14 @@ export class DirectChat {
   captureEditor(input: HTMLElement): void {
     this.editorSnapshot = serializeEditor(input);
     this.draft(editorText(input));
+    // Typing hint: one fire-and-forget frame per 2 s while the input has text.
+    if (this.peer && this.removedByPeer === null && !this.removedByMe && editorText(input).trim()) {
+      const now = Date.now();
+      if (now - this.typingSentAt >= 2000) {
+        this.typingSentAt = now;
+        void invoke("v1_send_typing", { peer: this.peer, groupId: null }).catch(() => undefined);
+      }
+    }
   }
 
   private imageRefs(staged = this.staged): StagedImageRef[] {
@@ -773,12 +835,25 @@ export class DirectChat {
       try {
         const at = await invoke<number | null>("v1_peer_removed_at", { peer: currentPeer });
         if (at !== null && currentPeer === this.peer) this.applyRemovedByPeer(at);
+        else if (!this.removedByMe && currentPeer === this.peer) {
+          // Re-check the local tombstone too: we may have deleted the peer in
+          // another view since this chat was opened.
+          const trust = await invoke<string | null>("v1_contact_trust_state", { peer: currentPeer });
+          if (trust === "removed" && currentPeer === this.peer) {
+            this.removedByMe = true;
+            this.paintRemovedBanner();
+          }
+        }
       } catch {
         /* older backend without the signal: keep the cached state */
       }
     }
     if (this.removedByPeer !== null) {
       this.status("#direct-error", t("对方已删除你，无法发送消息"));
+      return;
+    }
+    if (this.removedByMe) {
+      this.status("#direct-error", t("你已删除对方，无法发送消息"));
       return;
     }
     const peer = this.peer,
@@ -1640,7 +1715,21 @@ export class DirectChat {
     } catch {
       /* older backend: no removal signal support */
     }
-    if (generation === this.generation) this.applyRemovedByPeer(removedAt);
+    // Also learn when WE removed the peer (tombstoned contact, no peer marker),
+    // so the retained chat can be opened read-only from the contacts page.
+    let removedByMe = false;
+    if (removedAt === null) {
+      try {
+        const trust = await invoke<string | null>("v1_contact_trust_state", { peer });
+        removedByMe = trust === "removed";
+      } catch {
+        /* older backend: treat as an active contact */
+      }
+    }
+    if (generation === this.generation) {
+      this.removedByMe = removedByMe;
+      this.applyRemovedByPeer(removedAt);
+    }
     await this.load(false, true);
     // The first page can come back empty when the open call and the history query
     // race the backend's session setup. One delayed retry fills the pane without

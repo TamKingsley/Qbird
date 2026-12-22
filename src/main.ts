@@ -118,6 +118,19 @@ type Contact = {
 };
 let contactQuery = "";
 let contactTab: "direct" | "group" = "direct";
+/// Sub-filter chip per tab: direct — active/removed_out/removed_in/hidden;
+/// group — active/left/kicked/dissolved/hidden.
+let contactChip = "active";
+/// Active group filter in the right pane (a category name, "" for all, or
+/// UNGROUPED_GROUP) and the collapsed state of the sidebar sections.
+const UNGROUPED_GROUP = "__ungrouped__";
+let contactGroupFilter = "";
+let sidebarGroupsCollapsed = new Set<string>();
+/// Removed-contact tombstones (with local history) mirroring the backend
+/// listing, used by the chips and retained sections.
+let removedContacts: Contact[] = [];
+/// Open/closed state of the contacts settings drawer.
+let contactSettingsOpen = false;
 let contactsCache: Contact[] = [];
 /// Best-effort presence keyed by fingerprint; refreshed in the background only.
 let presence = new Map<string, boolean>();
@@ -342,8 +355,12 @@ let qbirdId = "";
 let contactNotice = "";
 /// Browser-only visual check of the first-run flow (`?demo=1`); desktop builds ignore it.
 const demoMode = !isTauri() && new URLSearchParams(location.search).get('demo') === '1';
-type Conversation = { id: string; last_body: string; last_logical: number; last_created_at: number; kind: string; unread: number; muted: boolean; pinned: boolean };
-type Group = { id: string; name: string; owner: string; member_count: number; hidden: boolean; is_owner: boolean; last_body: string; last_logical: number };
+type Conversation = { id: string; last_body: string; last_logical: number; last_created_at: number; kind: string; unread: number; muted: boolean; pinned: boolean; hidden?: boolean; rel_state?: string };
+/// Tombstoned contacts that still have chat history, fetched for the retained-
+/// conversation rows (removed_in/removed_out) the active address book no longer
+/// includes.
+let removedContactsCache: Contact[] = [];
+type Group = { id: string; name: string; owner: string; member_count: number; hidden: boolean; is_owner: boolean; last_body: string; last_logical: number; exit_kind?: string | null };
 let groups: Group[] = [];
 /// Fixtures so the message list can be reviewed in a browser without the desktop shell.
 const demoContacts: Contact[] = [
@@ -704,13 +721,17 @@ function conversationMenu(event: MouseEvent, conversation: Conversation, label: 
   if (conversation.kind !== 'self') {
     items.push({ label: t('查看聊天记录'), run: () => { void openRecordsWindow(conversation.kind as 'direct' | 'group', conversation.id); } });
   }
-  items.push({
-    label: t("不显示该会话"),
-    danger: true,
-    run: () => {
-      void hideConversation(conversation, label);
-    },
-  });
+  if (conversation.hidden === true) {
+    items.push({ label: t('恢复显示'), run: () => { void unhideConversation(conversation); } });
+  } else {
+    items.push({
+      label: t("不显示该会话"),
+      danger: true,
+      run: () => {
+        void hideConversation(conversation, label);
+      },
+    });
+  }
   showContextMenu(event, items);
 }
 
@@ -771,6 +792,30 @@ async function hideConversation(conversation: Conversation, label: string): Prom
     // render() repaints the list and the open pane in one pass.
     render();
     workspace.notify(t("已隐藏「{name}」；收到新消息时会重新出现。", { name: label }));
+  } catch (error) {
+    workspace.notify(displayError(error));
+  }
+}
+
+/// Clears the hidden flag of a conversation so it returns to the normal list.
+/// The rows keep their retained (muted) styling while rel_state stays
+/// non-active; hiding only toggles the local visibility preference.
+async function unhideConversation(conversation: Conversation): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    if (conversation.kind === "direct") {
+      await invoke("v1_open_direct", { peer: conversation.id });
+    } else if (conversation.kind === "group") {
+      if (conversation.rel_state && conversation.rel_state !== "active") {
+        await invoke("v1_set_group_hidden", { groupId: conversation.id, hidden: false });
+      } else {
+        await invoke("v1_open_group", { groupId: conversation.id });
+      }
+    } else {
+      await invoke("v1_open_self");
+    }
+    render();
+    workspace.notify(t("已恢复显示"));
   } catch (error) {
     workspace.notify(displayError(error));
   }
@@ -844,14 +889,24 @@ async function refreshConversations(): Promise<void> {
     return;
   }
   try {
-    const [conversations, contacts, groupList] = demoMode
-      ? [demoConversationList, demoContacts, demoGroupList]
+    const [conversations, contacts, groupList, removedContacts, leftGroupsNow, dissolvedNow] = demoMode
+      ? [demoConversationList, demoContacts, demoGroupList, [], [] as Group[], [] as DissolvedGroup[]]
       : await Promise.all([
           invoke<Conversation[]>("v1_list_conversations"),
           invoke<Contact[]>("v1_list_contacts"),
           invoke<Group[]>("v1_list_groups"),
+          invoke<Contact[]>("v1_list_removed_contacts").catch(() => [] as Contact[]),
+          invoke<Group[]>("v1_list_left_groups").catch(() => [] as Group[]),
+          invoke<DissolvedGroup[]>("v1_list_dissolved_groups").catch(() => [] as DissolvedGroup[]),
         ]);
+    removedContactsCache = removedContacts;
     groups = groupList;
+    leftGroups = leftGroupsNow;
+    dissolvedGroups = dissolvedNow;
+    const groupNameById = new Map<string, string>();
+    for (const g of groupList) groupNameById.set(g.id, g.name);
+    for (const g of leftGroupsNow) groupNameById.set(g.id, g.name);
+    for (const g of dissolvedNow) groupNameById.set(g.id, g.name);
     // A peer-side rename (announced via ProfileName) lands in the contacts
     // table; keep the open chat header and avatar in step with it.
     if (direct.peer) {
@@ -897,38 +952,54 @@ async function refreshConversations(): Promise<void> {
     for (const conversation of conversations) {
       if (conversation.kind === "group") {
         const group = groups.find((item) => item.id === conversation.id);
-        if (!group) continue;
+        const relState = conversation.rel_state || "active";
+        const unreachable = relState !== "active";
+        if (!group && !unreachable) continue;
+        const groupName = groupNameById.get(conversation.id) || t("群聊");
+        // Hidden conversations are managed from the contacts page; the message
+        // list keeps only visible rows (no hidden fold strip).
+        if (conversation.hidden === true) continue;
         const button = document.createElement('button');
         button.className = `conversation-row${groupChat.groupId === conversation.id ? ' selected' : ''}`;
-        button.dataset.action = 'open-group'; button.dataset.group = group.id; button.dataset.name = group.name;
+        button.dataset.action = 'open-group'; button.dataset.group = group?.id || conversation.id; button.dataset.name = groupName;
+        if (!group || unreachable) button.dataset.relState = relState;
         const name = document.createElement('strong');
         name.classList.add('group-name');
-        name.append(groupMark(), document.createTextNode(group.name));
-        const preview = document.createElement('span'); preview.textContent = conversation.last_body || t("{n} 位成员", { n: group.member_count });
+        name.append(groupMark(), document.createTextNode(groupName));
+        const preview = document.createElement('span'); preview.textContent = conversation.last_body || group?.name && t("{n} 位成员", { n: group.member_count }) || "";
         if (conversation.muted) button.classList.add('muted');
         if (conversation.pinned) button.classList.add('pinned');
+        if (unreachable) button.classList.add('unreachable');
         button.append(name, preview);
+        if (unreachable) preview.prepend(retainedBadge(relState));
         if (conversation.muted) preview.prepend(muteMark());
         appendConversationTime(button, conversation);
         appendUnread(button, conversation.unread, conversation.muted);
         button.addEventListener("contextmenu", (event) =>
-          conversationMenu(event, conversation, group.name),
+          conversationMenu(event, conversation, groupName),
         );
         list.append(button);
         continue;
       }
       const contact = contacts.find(item => item.fingerprint === conversation.id && item.trust_state === 'verified');
-      if (conversation.id !== 'self' && !contact) continue;
+      const removedContact = removedContactsCache.find(item => item.fingerprint === conversation.id);
+      const relState = conversation.rel_state || "active";
+      const unreachable = relState !== "active";
+      if (conversation.id !== 'self' && !contact && !removedContact) continue;
+      // Hidden rows are restored from the contacts page (badge + 恢复显示).
+      if (conversation.hidden === true) continue;
       const button = document.createElement('button');
       button.className = `conversation-row${conversation.id === 'self' ? (selfOpen ? ' selected' : '') : (direct.peer === conversation.id ? ' selected' : '')}`;
       button.dataset.action = conversation.id === 'self' ? 'open-self' : 'open-direct';
       if (conversation.muted) button.classList.add('muted');
       if (conversation.pinned) button.classList.add('pinned');
-      const contactName = contact?.remark || contact?.display_name || t('自己');
-      if (contact) { button.dataset.peer = contact.fingerprint; button.dataset.name = contactName; }
+      if (unreachable) button.classList.add('unreachable');
+      const contactName = contact?.remark || contact?.display_name || removedContact?.remark || removedContact?.display_name || t('自己');
+      if (contact || removedContact) { button.dataset.peer = conversation.id; button.dataset.name = contactName; }
       const name = document.createElement('strong'); name.textContent = contactName;
       const preview = document.createElement('span'); preview.textContent = conversation.last_body;
       button.append(name, preview);
+      if (unreachable) preview.prepend(retainedBadge(relState));
       if (conversation.muted) preview.prepend(muteMark());
       appendConversationTime(button, conversation);
       appendUnread(button, conversation.unread, conversation.muted);
@@ -3843,6 +3914,91 @@ async function readdFromChat(button: HTMLButtonElement): Promise<void> {
   }
 }
 
+/// Re-adds a removed contact from the contacts page (tombstone rows in the
+/// 已删除 / 被删除 chips). Uses the saved address when known, otherwise tells
+/// the user to add from the discovery page, matching readdFromChat.
+async function readdContact(fingerprint: string, name: string): Promise<void> {
+  if (!isTauri()) return;
+  const address = await invoke<string | null>("v1_contact_address", { peer: fingerprint }).catch(() => null);
+  if (!address) {
+    workspace.notify(t("无法重新添加：请先到「发现」页找到对方并添加。"));
+    return;
+  }
+  try {
+    const result = await addContactWithVerification({
+      address,
+      fingerprint,
+      displayName: name || `Qbird ${fingerprint.slice(0, 8)}`,
+      username: null,
+      senderNickname: null,
+      senderUsername: null,
+    });
+    if (result === "accepted") workspace.notify(t("已重新添加「{name}」，聊天记录已续存。", { name: name || t("对方") }));
+    else if (result === "pending") workspace.notify(t("好友申请已发送，等待对方确认。"));
+  } catch (error) {
+    workspace.notify(displayError(error));
+  } finally {
+    await refreshContacts();
+  }
+}
+
+async function saveContactSyncSettings(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke("v1_set_contact_sync", { autoAccept: autoAcceptContacts });
+    workspace.notify(t("好友验证设置已保存。"));
+  } catch (error) {
+    workspace.notify(displayError(error));
+  }
+}
+
+async function saveGroupSettings(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke("v1_set_group_auto_join", { autoJoin: autoJoinGroups });
+    workspace.notify(t("群设置已保存。"));
+  } catch (error) {
+    workspace.notify(displayError(error));
+  }
+}
+
+/// Minimal text prompt dialog used by the contacts page (e.g. new group name).
+function askTextInput(title: string, label: string, initial = ""): Promise<string | null> {
+  if (lockState.locked) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "close-dialog-backdrop";
+    backdrop.innerHTML = `<section class="close-dialog" role="dialog" aria-modal="true" aria-labelledby="text-input-title">
+      <h2 id="text-input-title">${escapeText(title)}</h2>
+      <input id="text-input-field" type="text" maxlength="64" aria-label="${escapeText(label)}" value="${escapeText(initial)}" style="width:100%;margin-top:14px">
+      <p id="text-input-error" role="alert"></p><div class="close-dialog-actions"><button class="outline" data-cancel>${t("取消")}</button><button class="outline" data-submit>${t("确定")}</button></div></section>`;
+    document.body.append(backdrop);
+    const input = backdrop.querySelector<HTMLInputElement>("#text-input-field")!;
+    const close = (value: string | null): void => {
+      document.removeEventListener("qbird:lock", onLock);
+      backdrop.remove();
+      resolve(value);
+    };
+    const onLock = (): void => close(null);
+    document.addEventListener("qbird:lock", onLock);
+    backdrop.querySelector<HTMLButtonElement>("[data-cancel]")!.onclick = () => close(null);
+    const submit = (): void => {
+      const value = input.value.trim();
+      if (!value || value.length > 64) {
+        backdrop.querySelector<HTMLElement>("#text-input-error")!.textContent = t("请输入 1-64 个字符。");
+        return;
+      }
+      close(value);
+    };
+    backdrop.querySelector<HTMLButtonElement>("[data-submit]")!.onclick = submit;
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") submit();
+      if (event.key === "Escape") close(null);
+    });
+    input.focus();
+  });
+}
+
 async function pickOnboardingDir(): Promise<void> {
   if (!isTauri()) return;
   const picked = await openFileDialog({
@@ -3955,7 +4111,12 @@ async function saveContactProfile(peer: string): Promise<void> {
   if (!isTauri()) return;
   try {
     await invoke("v1_set_contact_profile", { peer, remark, category });
-    if (status) status.textContent = t("备注与分组已保存（仅本机可见，不影响信任）。");
+    contactNotice = t("备注与分组已保存（仅本机可见，不影响信任）。");
+    // Release the inline editor before repainting so the poll is allowed to
+    // redraw the card with the saved values.
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    const card = app.querySelector<HTMLElement>(`.contact-card[data-fingerprint="${peer}"]`);
+    card?.querySelector("details.contact-card-more")?.removeAttribute("open");
     await refreshContacts();
   } catch (error) {
     if (status) status.textContent = trError(error, t("无法保存备注或分组"));
@@ -4497,11 +4658,17 @@ function sideGroupRow(group: Group): string {
   </button></li>`;
 }
 
-function contactSidebarView(): string {
-  const verified = contactsCache.filter((contact) => contact.trust_state === "verified");
+function sideContactsInner(): string {
   const friends = contactsCache.length
     ? contactsCache.map(sideContactRow).join("")
     : `<li class="side-list-empty">${t("还没有好友，去「添加联系人」发现同网段同事。")}</li>`;
+  // Grouping lives in the right pane (filter chips + card badges); the
+  // sidebar keeps only the flat friend list so it stays calm.
+  return `<li><button class="side-row" data-action="open-self"><span class="av av-32">${t("我")}</span><span class="side-row-body"><strong>${t("自己")}</strong><small>${t("本地自聊")}</small></span></button></li>${friends}`;
+}
+
+function contactSidebarView(): string {
+  const verified = contactsCache.filter((contact) => contact.trust_state === "verified");
   const groupsHtml = groups.length
     ? groups.map(sideGroupRow).join("")
     : `<li class="side-list-empty">${t("还没有群聊。")}</li>`;
@@ -4519,17 +4686,20 @@ function contactSidebarView(): string {
         .join("")}</ul>
     </div>`
     : "";
+  const folded = (key: string) => sidebarGroupsCollapsed.has(key);
   return `${requests}<div class="side-section">
-      <div class="side-section-head"><span>${t("好友")}</span><small id="side-contact-count">${verified.length}</small></div>
-      <ul id="side-contacts" class="side-list"><li><button class="side-row" data-action="open-self"><span class="av av-32">${t("我")}</span><span class="side-row-body"><strong>${t("自己")}</strong><small>${t("本地自聊")}</small></span></button></li>${friends}</ul>
+      <div class="side-section-head"><button class="side-section-toggle" data-action="toggle-sidebar-group" data-group="friends" aria-expanded="${!folded("friends")}">${folded("friends") ? "▸" : "▾"} ${t("好友")}</button><small id="side-contact-count">${verified.length}</small></div>
+      <ul id="side-contacts" class="side-list" ${folded("friends") ? "hidden" : ""}>
+        ${sideContactsInner()}
+      </ul>
     </div>
     <div class="side-section">
-      <div class="side-section-head"><span>${t("群聊")}</span><small id="side-group-count">${groups.length}</small></div>
-      <ul id="side-groups" class="side-list">${groupsHtml}</ul>
+      <div class="side-section-head"><button class="side-section-toggle" data-action="toggle-sidebar-group" data-group="groups" aria-expanded="${!folded("groups")}">${folded("groups") ? "▸" : "▾"} ${t("群聊")}</button><small id="side-group-count">${groups.length}</small></div>
+      <ul id="side-groups" class="side-list" ${folded("groups") ? "hidden" : ""}>${groupsHtml}</ul>
     </div>`;
 }
 
-function contactCardRow(contact: Contact): string {
+function contactCardRow(contact: Contact, removedView = false): string {
   const name = contact.remark || contact.display_name;
   const verified = contact.trust_state === "verified";
   const meta = [
@@ -4539,10 +4709,12 @@ function contactCardRow(contact: Contact): string {
   ]
     .filter(Boolean)
     .join(" · ");
-  return `<li class="contact-card contact-row" draggable="true" data-fingerprint="${escapeText(contact.fingerprint)}" data-name="${escapeText(contact.display_name)}" data-trust="${escapeText(contact.trust_state)}" title="${escapeText(t("拖到「群聊」里的群可邀请入群"))}">
+  const hidden = hiddenConversationIds("direct").has(contact.fingerprint);
+  const chipLabel = hidden ? t("已隐藏") : removedView ? (contactChip === "removed_in" ? t("被删除") : t("已删除")) : "";
+  return `<li class="contact-card contact-row${removedView || hidden ? " unreachable" : ""}" draggable="true" data-fingerprint="${escapeText(contact.fingerprint)}" data-name="${escapeText(contact.display_name)}" data-trust="${escapeText(contact.trust_state)}" title="${escapeText(t("拖到「群聊」里的群可邀请入群"))}">
     <span class="av av-44">${escapeText(contactInitial(name))}</span>
     <div class="contact-card-body">
-      <div class="contact-card-title"><strong>${escapeText(name)}</strong>${verified ? presenceDot(contact.fingerprint) : ""}<span class="chip ${verified ? "chip-ok" : "chip-warn"}">${verified ? t("已添加") : t("待确认")}</span></div>
+      <div class="contact-card-title"><strong>${escapeText(name)}</strong>${verified ? presenceDot(contact.fingerprint) : ""}${chipLabel ? `<span class="chip">${chipLabel}</span>` : `<span class="chip ${verified ? "chip-ok" : "chip-warn"}">${verified ? t("已添加") : t("待确认")}</span>`}</div>
       ${contact.remark && contact.remark !== contact.display_name ? `<div class="contact-card-sub">${t("昵称 {name}", { name: escapeText(contact.display_name) })}</div>` : ""}
       <div class="contact-card-sub">${escapeText(meta)}</div>
       <details class="contact-card-more"><summary>${t("备注与分组")}</summary>
@@ -4555,23 +4727,27 @@ function contactCardRow(contact: Contact): string {
     </div>
     <div class="contact-card-actions">
       ${
-        verified
-          ? `<button class="outline" data-action="open-direct" data-peer="${contact.fingerprint}" data-name="${escapeText(name)}">${t("发消息")}</button>`
-          : `<button class="outline" data-action="accept-contact" data-peer="${contact.fingerprint}">${t("接受")}</button><button class="linkish" data-action="decline-contact" data-peer="${contact.fingerprint}">${t("删除")}</button>`
+        removedView
+          ? `<button class="outline" data-action="open-direct" data-peer="${escapeText(contact.fingerprint)}" data-name="${escapeText(name)}">${t("查看消息")}</button><button class="outline" data-action="readd-contact" data-peer="${escapeText(contact.fingerprint)}" data-name="${escapeText(name)}">${t("重新添加")}</button>${hidden ? `<button class="outline" data-action="unhide-contact" data-peer="${escapeText(contact.fingerprint)}">${t("恢复显示")}</button>` : ""}`
+          : verified
+            ? `<button class="outline" data-action="open-direct" data-peer="${contact.fingerprint}" data-name="${escapeText(name)}">${t("发消息")}</button>${hidden ? `<button class="outline" data-action="unhide-contact" data-peer="${escapeText(contact.fingerprint)}">${t("恢复显示")}</button>` : ""}`
+            : `<button class="outline" data-action="accept-contact" data-peer="${escapeText(contact.fingerprint)}">${t("接受")}</button><button class="linkish" data-action="decline-contact" data-peer="${escapeText(contact.fingerprint)}">${t("删除")}</button>`
       }
     </div>
   </li>`;
 }
 
 function groupCardRow(group: Group): string {
-  return `<li class="contact-card" data-group-drop="${group.id}">
+  const hidden = hiddenConversationIds("group").has(group.id);
+  return `<li class="contact-card${hidden ? " unreachable" : ""}" data-group-drop="${group.id}">
     <span class="av av-44 av-group">${t("群")}</span>
     <div class="contact-card-body">
-      <div class="contact-card-title"><strong>${escapeText(group.name)}</strong>${group.is_owner ? `<span class="chip">${t("我创建的")}</span>` : ""}</div>
+      <div class="contact-card-title"><strong>${escapeText(group.name)}</strong>${group.is_owner ? `<span class="chip">${t("我创建的")}</span>` : ""}${hidden ? `<span class="chip">${t("已隐藏")}</span>` : ""}</div>
       <div class="contact-card-sub">${t("{n} 位成员", { n: group.member_count })} · ${escapeText(group.last_body || t("暂无消息"))}</div>
     </div>
     <div class="contact-card-actions">
       <button class="outline" data-action="open-group" data-group="${group.id}" data-name="${escapeText(group.name)}">${t("打开群聊")}</button>
+      ${hidden ? `<button class="outline" data-action="unhide-group" data-group="${group.id}">${t("恢复显示")}</button>` : ""}
     </div>
   </li>`;
 }
@@ -4579,6 +4755,7 @@ function groupCardRow(group: Group): string {
 function groupTabView(): string {
   return `<section class="contact-group-pane">
     <ul id="groups-list" class="contact-cards"></ul>
+    <div id="group-archive-box" class="probe-box" hidden><h3 id="group-archive-title"></h3><p class="hint" id="group-archive-hint"></p><ul id="group-archive-list" class="discovery-results"></ul></div>
     <div class="probe-box" id="group-invite-box"><h3>${t("群聊邀请")}</h3><div id="group-invitations"></div></div>
     <div class="probe-box"><h3>${t("新建群聊")}</h3>
       <label for="group-name">${t("群聊名称")}</label><input id="group-name" type="text" maxlength="128" placeholder="${escapeText(t("例如：项目组"))}">
@@ -4596,19 +4773,28 @@ function groupTabView(): string {
       <ul id="group-search-results" class="discovery-results"></ul>
       <small>${t("只会向已确认且有地址的联系人查询；申请直接发给群主。对方离线时不保证送达。")}</small>
     </div>
-    <div class="probe-box"><h3>${t("已退出的群聊")}</h3>
-      <p class="hint">${t("退出后消息记录仍保留在本机，可随时查看或导出。")}</p>
-      <ul id="left-groups-list" class="discovery-results"></ul>
-    </div>
-    <div class="probe-box"><h3>${t("无效群（已解散）")}</h3>
-      <p class="hint">${t("群主解散后成员都会被移出，本机记录保留；只有你主动删除才会清空，删除会同时删除已下载的群文件。")}</p>
-      <ul id="dissolved-groups-list" class="discovery-results"></ul>
-    </div>
   </section>`;
 }
 
 function contactsPageView(): string {
   const verified = contactsCache.filter((contact) => contact.trust_state === "verified").length;
+  const removedCount = removedContacts.length;
+  const leftCount = leftGroups.filter((g) => (g.exit_kind || "left") === "left").length;
+  const kickedCount = leftGroups.filter((g) => g.exit_kind === "kicked").length;
+  // Hidden is a per-conversation flag, not a separate bucket: hidden rows stay
+  // in their normal/archive list with a 已隐藏 badge and a 恢复显示 action.
+  const directChips = [
+    ["active", t("正常"), verified],
+    ["removed_out", t("已删除"), removedCount],
+    ["removed_in", t("被删除"), removedCount],
+  ];
+  const groupChips = [
+    ["active", t("正常"), groups.length],
+    ["left", t("已退出"), leftCount],
+    ["kicked", t("被移出"), kickedCount],
+    ["dissolved", t("已解散"), dissolvedGroups.length],
+  ];
+  const chips = contactTab === "direct" ? directChips : groupChips;
   return `<section class="contacts-page">
     <header class="contacts-head">
       <div>
@@ -4616,11 +4802,17 @@ function contactsPageView(): string {
         <h2>${t("通讯录")}</h2>
         <p>${t("联系人保存在本机；添加对方需要对方同意，双方确认后才能互发消息。")}</p>
       </div>
-      <div class="segmented" role="tablist" aria-label="${escapeText(t("联系人与群聊"))}">
-        <button role="tab" class="${contactTab === "direct" ? "active" : ""}" data-action="contact-tab" data-tab="direct" aria-selected="${contactTab === "direct"}">${t("单聊 · {n}", { n: verified })}</button>
-        <button role="tab" class="${contactTab === "group" ? "active" : ""}" data-action="contact-tab" data-tab="group" aria-selected="${contactTab === "group"}">${t("群聊 · {n}", { n: groups.length })}</button>
+      <div class="contacts-head-right">
+        <div class="segmented" role="tablist" aria-label="${escapeText(t("联系人与群聊"))}">
+          <button role="tab" class="${contactTab === "direct" ? "active" : ""}" data-action="contact-tab" data-tab="direct" aria-selected="${contactTab === "direct"}">${t("单聊 · {n}", { n: verified })}</button>
+          <button role="tab" class="${contactTab === "group" ? "active" : ""}" data-action="contact-tab" data-tab="group" aria-selected="${contactTab === "group"}">${t("群聊 · {n}", { n: groups.length })}</button>
+        </div>
+        <button class="icon-btn" data-action="toggle-contact-settings" title="${escapeText(t("通讯录设置"))}" aria-label="${escapeText(t("通讯录设置"))}">${icon("settings")}</button>
       </div>
     </header>
+    <div class="contact-chips" role="tablist" aria-label="${escapeText(t("状态筛选"))}">
+      ${chips.map(([key, label, count]) => `<button class="contact-chip${contactChip === key ? " active" : ""}" data-action="contact-chip" data-chip="${key}">${label}<span class="chip-n">${count}</span></button>`).join("")}
+    </div>
     <div class="contacts-body" id="contacts-body">
     ${
       contactTab === "direct"
@@ -4628,12 +4820,86 @@ function contactsPageView(): string {
         <input id="contact-search" type="search" maxlength="64" placeholder="${escapeText(t("搜索用户名、昵称或备注"))}" value="${escapeText(contactQuery)}" aria-label="${escapeText(t("搜索联系人"))}">
         <button class="outline" data-action="contacts-add">${t("添加联系人")}</button>
       </div>
+      ${contactGroupFilterRow()}
       <p id="contacts-status" role="status" aria-live="polite"></p>
       <ul id="contacts-list" class="contact-cards"></ul>`
         : `<p id="contacts-status" role="status" aria-live="polite"></p>${groupTabView()}`
     }
     </div>
+    ${contactSettingsOpen ? contactSettingsDrawer() : ""}
   </section>`;
+}
+
+/// The contacts settings drawer (right side sheet): friend verification, the
+/// request list and group management, so they stop crowding the main column.
+function contactSettingsDrawer(): string {
+  const requests = incomingRequests.length
+    ? incomingRequests
+        .map(
+          (request) => `<li class="settings-request">
+            <span class="settings-request-name"><b>${escapeText(request.nickname || request.peer.slice(0, 8))}</b><small>${escapeText(request.reason || t("请求添加好友"))}</small></span>
+            <span class="settings-request-actions"><button class="outline" data-action="accept-request" data-id="${request.id}">${t("接受")}</button><button class="linkish" data-action="reject-request" data-id="${request.id}">${t("拒绝")}</button></span>
+          </li>`,
+        )
+        .join("")
+    : `<li class="settings-empty">${t("暂无待处理申请")}</li>`;
+  return `<aside class="settings-drawer" role="dialog" aria-label="${escapeText(t("通讯录设置"))}">
+    <div class="settings-drawer-head"><b>${t("通讯录设置")}</b><button class="linkish" data-action="toggle-contact-settings">${t("关闭")}</button></div>
+    <div class="settings-drawer-body">
+      <div class="settings-section">${t("好友与验证")}</div>
+      <label class="settings-row"><span><b>${t("加好友需要对方验证")}</b><small>${t("开启后，添加你为好友需先发送申请")}</small></span><input type="checkbox" ${autoAcceptContacts ? "" : "checked"} data-action="toggle-contact-sync"></label>
+      <div class="settings-section">${t("好友申请列表")}</div>
+      <ul class="settings-requests">${requests}</ul>
+      <div class="settings-section">${t("群聊")}</div>
+      <label class="settings-row"><span><b>${t("被拉进群时自动加入")}</b><small>${t("关闭后，被邀请的群需要你确认")}</small></span><input type="checkbox" ${autoJoinGroups ? "checked" : ""} data-action="toggle-auto-join" data-inline=""></label>
+      <div class="settings-section">${t("分组管理")}</div>
+      <p class="settings-hint">${t("在好友卡片的「备注与分组」里填写分组即可归组；右侧可按分组筛选。")}</p>
+    </div>
+  </aside>`;
+}
+
+/// Right-pane grouping UX: a compact filter row above the contact cards, only
+/// rendered when at least one verified contact carries a category. The left
+/// sidebar stays a flat friend list.
+function contactGroupFilterRow(): string {
+  return `<div id="contact-group-filter" class="contact-group-filter" role="tablist" aria-label="${escapeText(t("按分组筛选"))}" hidden></div>`;
+}
+
+function paintContactGroupFilter(): void {
+  const host = app.querySelector<HTMLElement>("#contact-group-filter");
+  if (!host) return;
+  const verified = contactsCache.filter((contact) => contact.trust_state === "verified");
+  const categories = [...new Set(verified.map((c) => c.category).filter((c): c is string => !!c))];
+  if (!categories.length) {
+    contactGroupFilter = "";
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  if (contactGroupFilter && contactGroupFilter !== UNGROUPED_GROUP && !categories.includes(contactGroupFilter)) {
+    contactGroupFilter = "";
+  }
+  host.hidden = false;
+  const chip = (label: string, value: string, count: number): string =>
+    `<button class="group-filter-chip${contactGroupFilter === value ? " active" : ""}" data-action="filter-contact-group" data-group="${escapeText(value)}">${escapeText(label)}<span class="chip-n">${count}</span></button>`;
+  const parts = [
+    chip(t("全部"), "", verified.length),
+    ...categories.map((cat) => chip(cat, cat, verified.filter((c) => c.category === cat).length)),
+  ];
+  const ungrouped = verified.filter((c) => !c.category).length;
+  if (ungrouped) parts.push(chip(t("未分组"), UNGROUPED_GROUP, ungrouped));
+  host.innerHTML = parts.join("");
+}
+
+/// Hidden conversation ids per kind, from the last conversations snapshot, so
+/// the chips show a live '已隐藏' count without a second round trip.
+let lastConversations: Conversation[] = [];
+function hiddenConversationIds(kind: "direct" | "group"): Set<string> {
+  return new Set(
+    lastConversations
+      .filter((item) => item.kind === kind && item.hidden === true)
+      .map((item) => item.id),
+  );
 }
 
 /// The contacts head is fixed and the list scrolls under it; show a hairline only once
@@ -4657,12 +4923,7 @@ function paintContactsSidebar(): void {
   const verified = contactsCache.filter((contact) => contact.trust_state === "verified");
   if (friendCount) friendCount.textContent = String(verified.length);
   if (groupCount) groupCount.textContent = String(groups.length);
-  if (friendList)
-    friendList.innerHTML =
-      `<li><button class="side-row" data-action="open-self"><span class="av av-32">${t("我")}</span><span class="side-row-body"><strong>${t("自己")}</strong><small>${t("本地自聊")}</small></span></button></li>` +
-      (contactsCache.length
-        ? contactsCache.map(sideContactRow).join("")
-        : `<li class="side-list-empty">${t("还没有好友，点「添加联系人」发现同网段同事。")}</li>`);
+  if (friendList) friendList.innerHTML = sideContactsInner();
   if (groupList)
     groupList.innerHTML = groups.length
       ? groups.map(sideGroupRow).join("")
@@ -4672,47 +4933,83 @@ function paintContactsSidebar(): void {
 function paintContactCards(): void {
   const list = app.querySelector<HTMLUListElement>("#contacts-list");
   if (!list) return;
+  // Never repaint under an active edit: the 4 s contacts poll would otherwise
+  // replace the card markup mid-typing and throw away the remark/group input.
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active.closest("#contacts-list") && active.matches("input, textarea, select")) return;
   const query = contactQuery.trim().toLowerCase();
-  const rows = contactsCache.filter(
-    (contact) =>
-      !query ||
-      contact.display_name.toLowerCase().includes(query) ||
-      (contact.username ?? "").toLowerCase().includes(query) ||
-      (contact.remark ?? "").toLowerCase().includes(query),
-  );
-  if (query) {
-    const status = app.querySelector<HTMLElement>("#contacts-status");
-    if (status)
-      status.textContent = rows.length ? `匹配 ${rows.length} 位联系人` : t("没有匹配的联系人");
+  const matches = (contact: Contact): boolean =>
+    !query ||
+    contact.display_name.toLowerCase().includes(query) ||
+    (contact.username ?? "").toLowerCase().includes(query) ||
+    (contact.remark ?? "").toLowerCase().includes(query);
+
+  const inGroup = (contact: Contact): boolean =>
+    !contactGroupFilter ||
+    (contactGroupFilter === UNGROUPED_GROUP ? !contact.category : contact.category === contactGroupFilter);
+
+  // The chips split the direct tab into 正常 / 已删除 / 被删除. Hidden is only a
+  // per-row badge inside those lists (a conversation can't be both normal and
+  // hidden), so hidden rows stay where they are and offer 恢复显示.
+  let rows: Contact[];
+  if (contactChip === "removed_out" || contactChip === "removed_in") {
+    // The backend does not tell us the removal direction per contact here; the
+    // conversation rel_state does. Filter the tombstones to the requested side.
+    const relByPeer = new Map(
+      lastConversations.filter((item) => item.kind === "direct").map((item) => [item.id, item.rel_state] as const),
+    );
+    rows = removedContacts.filter(
+      (contact) => matches(contact) && inGroup(contact) && relByPeer.get(contact.fingerprint) === contactChip,
+    );
+  } else {
+    rows = contactsCache.filter((contact) => matches(contact) && inGroup(contact));
+  }
+  paintContactGroupFilter();
+  const status = app.querySelector<HTMLElement>("#contacts-status");
+  if (query && status) {
+    status.textContent = rows.length ? `匹配 ${rows.length} 位联系人` : t("没有匹配的联系人");
   }
   if (!rows.length) {
-    list.innerHTML = `<li class="contact-card-empty">${query ? t("没有匹配的联系人。") : t("还没有联系人，点右上角「添加联系人」去局域网用户页添加。")}</li>`;
+    const emptyText =
+      contactChip === "removed_out" ? t("没有你删除的联系人。")
+        : contactChip === "removed_in" ? t("没有删除你的联系人。")
+            : query ? t("没有匹配的联系人。") : t("还没有联系人，点右上角「添加联系人」去局域网用户页添加。");
+    list.innerHTML = `<li class="contact-card-empty">${emptyText}</li>`;
     return;
   }
-  list.innerHTML = rows.map(contactCardRow).join("");
+  list.innerHTML = rows.map((contact) => contactCardRow(contact, contactChip !== "active")).join("");
   for (const card of list.querySelectorAll<HTMLElement>(".contact-card[data-fingerprint]")) {
     card.addEventListener("contextmenu", (event) => {
       event.preventDefault();
-      const contact = contactsCache.find((c) => c.fingerprint === card.dataset.fingerprint);
+      const fingerprint = card.dataset.fingerprint ?? "";
+      const contact =
+        contactsCache.find((c) => c.fingerprint === fingerprint) ??
+        removedContacts.find((c) => c.fingerprint === fingerprint);
       if (!contact) return;
       const name = contact.remark || contact.display_name;
-      const items: ContextItem[] = [
-        {
-          label: t("发消息"),
-          run: () => {
-            page = "messages";
-            render();
-            void direct.open(contact.fingerprint, name);
-          },
-        },
-        {
-          label: t("删除联系人"),
-          danger: true,
-          run: () => {
-            void removeContact(contact, name);
-          },
-        },
-      ];
+      const removed = contact.trust_state === "removed";
+      const items: ContextItem[] = removed
+        ? [
+            { label: t("查看消息"), run: () => { page = "messages"; render(); void direct.open(fingerprint, name); } },
+            { label: t("重新添加"), run: () => { void readdContact(fingerprint, name); } },
+          ]
+        : [
+            {
+              label: t("发消息"),
+              run: () => {
+                page = "messages";
+                render();
+                void direct.open(contact.fingerprint, name);
+              },
+            },
+            {
+              label: t("删除联系人"),
+              danger: true,
+              run: () => {
+                void removeContact(contact, name);
+              },
+            },
+          ];
       showContextMenu(event, items);
     });
   }
@@ -4744,9 +5041,10 @@ function paintPresenceHeader(): void {
   const peer = direct.peer;
   const online = !!peer && presence.get(peer) === true;
   const label = peer ? (online ? t("在线") : t("离线")) : "";
-  // The chat header keeps only the title line (same height as the group
-  // header); presence lives in the sidebar identity card.
-  const dot = app.querySelector<HTMLElement>("#direct-presence");
+  // Header dot next to the contact name: green + pulsing when online, grey when
+  // offline, hidden when no chat is open. The sidebar identity card shows the
+  // matching 在线/离线 text.
+  const dot = app.querySelector<HTMLElement>("#direct-header-presence");
   if (dot) {
     dot.hidden = !peer;
     if (peer) {
@@ -4817,16 +5115,22 @@ async function refreshContacts(): Promise<void> {
     return;
   }
   try {
-    const [list, groupList, invites, groupSettings, left] = await Promise.all([
+    const [list, groupList, invites, groupSettings, left, removed, conversations, dissolved] = await Promise.all([
       invoke<Contact[]>("v1_list_contacts"),
       invoke<Group[]>("v1_list_groups"),
       invoke<GroupInvitation[]>("v1_group_invitations"),
       invoke<{ auto_join: boolean }>("v1_group_settings"),
       invoke<Group[]>("v1_list_left_groups"),
+      invoke<Contact[]>("v1_list_removed_contacts").catch(() => [] as Contact[]),
+      invoke<Conversation[]>("v1_list_conversations").catch(() => [] as Conversation[]),
+      invoke<DissolvedGroup[]>("v1_list_dissolved_groups").catch(() => [] as DissolvedGroup[]),
     ]);
     contactsCache = list;
     groups = groupList;
     leftGroups = left;
+    removedContacts = removed;
+    lastConversations = conversations;
+    dissolvedGroups = dissolved;
     groupInvites = invites;
     autoJoinGroups = groupSettings.auto_join;
     paintNavBadge();
@@ -4977,33 +5281,91 @@ async function refreshDissolvedGroups(): Promise<void> {
 }
 
 function paintDissolvedGroups(): void {
-  const list = app.querySelector<HTMLUListElement>("#dissolved-groups-list");
-  if (!list) return;
+  if (contactTab === "group") paintGroupArchive();
+}
+
+/// Chip-driven archive list under the group tab: `left` (self exit), `kicked`
+/// (removed by the owner) and `dissolved` groups each render here instead of
+/// the old separate probe boxes. The active tab keeps using paintGroups().
+function paintGroupArchive(): void {
+  const box = app.querySelector<HTMLElement>("#group-archive-box");
+  const list = app.querySelector<HTMLUListElement>("#group-archive-list");
+  const title = app.querySelector<HTMLElement>("#group-archive-title");
+  const hint = app.querySelector<HTMLElement>("#group-archive-hint");
+  if (!box || !list || !title || !hint) return;
+  const chip = contactChip;
+  const isArchive = chip === "left" || chip === "kicked" || chip === "dissolved";
+  box.hidden = !isArchive;
+  const cards = app.querySelector<HTMLUListElement>("#groups-list");
+  if (cards) cards.hidden = isArchive;
+  if (!isArchive) return;
+  title.textContent =
+    chip === "dissolved" ? t("已解散的群聊") : chip === "kicked" ? t("被移出的群聊") : t("已退出的群聊");
+  hint.textContent =
+    chip === "dissolved"
+      ? t("群主解散后成员都会被移出，本机记录保留；只有你主动删除才会清空，删除会同时删除已下载的群文件。")
+      : chip === "kicked"
+        ? t("被移出群聊后消息记录仍保留在本机，可随时查看或导出；重新申请入群后历史无缝衔接。")
+        : t("退出后消息记录仍保留在本机，可随时查看或导出。");
   list.replaceChildren();
-  if (!dissolvedGroups.length) {
+  const dissolvedChip = chip === "dissolved";
+  const groupsInChip: (Group | DissolvedGroup)[] = dissolvedChip
+    ? dissolvedGroups
+    : leftGroups.filter((g) => (g.exit_kind || "left") === chip);
+  if (!groupsInChip.length) {
     const empty = document.createElement("li");
-    empty.textContent = t("没有已解散的群聊。");
+    empty.textContent = dissolvedChip ? t("没有已解散的群聊。") : chip === "kicked" ? t("没有被移出的群聊。") : t("没有已退出的群聊。");
     list.append(empty);
     return;
   }
-  for (const group of dissolvedGroups) {
+  for (const group of groupsInChip) {
     const item = document.createElement("li");
     const info = document.createElement("span");
-    const when = group.dissolved_at ? new Date(group.dissolved_at * 1000).toLocaleDateString() : "";
-    info.textContent = `${group.name} · 已解散${when ? ` · ${when}` : ""}`;
+    if (dissolvedChip) {
+      const dissolved = group as DissolvedGroup;
+      const when = dissolved.dissolved_at ? new Date(dissolved.dissolved_at * 1000).toLocaleDateString() : "";
+      info.textContent = `${group.name} · 已解散${when ? ` · ${when}` : ""}`;
+    } else {
+      const left = group as Group;
+      const meta = left.member_count ? ` · ${left.member_count} 人` : "";
+      info.textContent = `${group.name}${meta} · ${chip === "kicked" ? "已移出" : "已退出"}`;
+    }
     const open = document.createElement("button");
     open.className = "outline";
     open.textContent = t("查看历史");
-    open.dataset.action = "open-dissolved-group";
+    open.dataset.action = chip === "dissolved" ? "open-dissolved-group" : "open-left-group";
     open.dataset.group = group.id;
     open.dataset.name = group.name;
-    const remove = document.createElement("button");
-    remove.className = "linkish danger";
-    remove.textContent = t("删除记录");
-    remove.dataset.action = "delete-dissolved-group";
-    remove.dataset.group = group.id;
-    remove.dataset.name = group.name;
-    item.append(info, open, remove);
+    item.append(info, open);
+    if (hiddenConversationIds("group").has(group.id)) {
+      const badge = document.createElement("span");
+      badge.className = "chip";
+      badge.textContent = t("已隐藏");
+      item.append(badge);
+      const show = document.createElement("button");
+      show.className = "outline";
+      show.textContent = t("恢复显示");
+      show.dataset.action = "unhide-group";
+      show.dataset.group = group.id;
+      item.append(show);
+    }
+    if (chip === "dissolved") {
+      const remove = document.createElement("button");
+      remove.className = "linkish danger";
+      remove.textContent = t("删除记录");
+      remove.dataset.action = "delete-dissolved-group";
+      remove.dataset.group = group.id;
+      remove.dataset.name = group.name;
+      item.append(remove);
+    } else {
+      const rejoin = document.createElement("button");
+      rejoin.className = "outline";
+      rejoin.textContent = t("重新申请入群");
+      rejoin.dataset.action = "rejoin-left-group";
+      rejoin.dataset.group = group.id;
+      rejoin.dataset.name = group.name;
+      item.append(rejoin);
+    }
     list.append(item);
   }
 }
@@ -5173,28 +5535,22 @@ async function openFromNotice(payload: { kind: "direct" | "group" | "invite" | "
 }
 
 function paintLeftGroups(): void {
-  const list = app.querySelector<HTMLUListElement>("#left-groups-list");
-  if (!list) return;
-  list.replaceChildren();
-  if (!leftGroups.length) {
-    const empty = document.createElement("li");
-    empty.textContent = t("没有已退出的群聊。");
-    list.append(empty);
-    return;
-  }
-  for (const group of leftGroups) {
-    const item = document.createElement("li");
-    const info = document.createElement("span");
-    info.textContent = `${group.name} · ${group.member_count} 人 · 已退出`;
-    const button = document.createElement("button");
-    button.className = "outline";
-    button.textContent = t("查看历史");
-    button.dataset.action = "open-left-group";
-    button.dataset.group = group.id;
-    button.dataset.name = group.name;
-    item.append(info, button);
-    list.append(item);
-  }
+  if (contactTab === "group") paintGroupArchive();
+}
+
+/// Grey badge on a retained (unreachable) conversation row, mirroring how
+/// WeChat keeps exited groups and deleted contacts visible but muted.
+function retainedBadge(relState: string): HTMLElement {
+  const badge = document.createElement("em");
+  badge.className = "retained-badge";
+  badge.textContent =
+    relState === "dissolved" ? t("已解散")
+      : relState === "kicked" ? t("已移出")
+        : relState === "left" ? t("已退出")
+          : relState === "removed_in" ? t("联系已解除")
+            : relState === "removed_out" ? t("已删除")
+              : t("已隐藏");
+  return badge;
 }
 
 /// Red count badge on the messages nav icon: pending group invitations.
@@ -5265,6 +5621,8 @@ function paintGroups(contacts: Contact[]): void {
   const list = app.querySelector<HTMLUListElement>("#groups-list");
   const pick = app.querySelector<HTMLElement>("#group-members-pick");
   if (list) {
+    // Hidden groups stay in the active list with a 已隐藏 badge + 恢复显示
+    // action; there is no separate hidden bucket.
     list.innerHTML = groups.length
       ? groups.map(groupCardRow).join("")
       : '<li class="contact-card-empty">还没有群聊，先在下方创建一个。</li>';
@@ -5299,20 +5657,23 @@ function paintGroups(contacts: Contact[]): void {
     const verified = contacts.filter((contact) => contact.trust_state === "verified");
     if (!verified.length) {
       pick.textContent = t("需要先在发现页面确认至少一位联系人。");
-      return;
-    }
-    for (const contact of verified) {
-      const label = document.createElement("label");
-      const box = document.createElement("input");
-      box.type = "checkbox";
-      box.dataset.groupMember = contact.fingerprint;
-      label.append(
-        box,
-        document.createTextNode(` ${contact.display_name}（${contact.fingerprint.slice(0, 8)}）`),
-      );
-      pick.append(label);
+    } else {
+      for (const contact of verified) {
+        const label = document.createElement("label");
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.dataset.groupMember = contact.fingerprint;
+        label.append(
+          box,
+          document.createTextNode(` ${contact.display_name}（${contact.fingerprint.slice(0, 8)}）`),
+        );
+        pick.append(label);
+      }
     }
   }
+  // The group tab renders either the active group cards or the chip-driven
+  // archive list (left / kicked / dissolved); keep the two in step.
+  paintGroupArchive();
 }
 
 /// Drag-and-drop invite from the contact list; the backend still enforces owner-only.
@@ -5681,7 +6042,19 @@ function render(): void {
     const doc = app.querySelector<HTMLElement>(".workspace-doc");
     if (doc) doc.scrollTop = savedScroll;
   }
-  if (page === "contacts") watchContactsScroll();
+  if (page === "contacts") {
+    watchContactsScroll();
+    // Paint the cached contacts/groups synchronously so opening a drawer or
+    // switching sidebar entries never flashes an empty pane while the async
+    // refresh is in flight.
+    paintContactsSidebar();
+    paintContactCards();
+    paintGroups(contactsCache);
+    paintGroupInvitations();
+    paintGroupArchive();
+    paintGroupSearch();
+    paintJoinRequests();
+  }
   if (page === "discover") {
     paintLan();
     void refreshLanPeople();
@@ -6349,6 +6722,17 @@ async function respondToInvite(id: string, accept: boolean): Promise<void> {
 
 app.addEventListener("change", (event) => {
   const target = event.target;
+  if (target instanceof HTMLInputElement && target.dataset.action === "toggle-contact-sync") {
+    // The checkbox means "require verification", the stored flag is auto_accept.
+    autoAcceptContacts = !target.checked;
+    void saveContactSyncSettings();
+    return;
+  }
+  if (target instanceof HTMLInputElement && target.dataset.action === "toggle-auto-join") {
+    autoJoinGroups = target.checked;
+    void saveGroupSettings();
+    return;
+  }
   if (target instanceof HTMLSelectElement && target.dataset.action === "switch-sticker-group") {
     void switchStickerGroup(target.value);
     return;
@@ -6578,10 +6962,12 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === "open-group" && action.dataset.group) {
     const groupId = action.dataset.group,
       name = action.dataset.name || t("群聊");
+    const relState = action.dataset.relState;
+    const readOnly = !!relState && relState !== "active";
     direct.clear();
     selfOpen = false;
     page = "messages";
-    void groupChat.open(groupId, name).catch((error) => {
+    void groupChat.open(groupId, name, readOnly, relState === "dissolved").catch((error) => {
       const status = app.querySelector<HTMLElement>("#group-error");
       if (status) status.textContent = displayError(error);
     });
@@ -6607,10 +6993,95 @@ app.addEventListener("click", (event) => {
   if (action?.dataset.action === "contact-tab" && action.dataset.tab) {
     contactTab = action.dataset.tab === "group" ? "group" : "direct";
     contactQuery = "";
+    contactChip = "active";
     render();
     // Each tab starts at the top so the switch never keeps the other tab's scroll offset.
     const body = app.querySelector<HTMLElement>("#contacts-body");
     if (body) body.scrollTop = 0;
+    void refreshContacts();
+    return;
+  }
+  if (action?.dataset.action === "contact-chip" && action.dataset.chip) {
+    contactChip = action.dataset.chip;
+    render();
+    const body = app.querySelector<HTMLElement>("#contacts-body");
+    if (body) body.scrollTop = 0;
+    void refreshContacts();
+    return;
+  }
+  if (action?.dataset.action === "toggle-contact-settings") {
+    contactSettingsOpen = !contactSettingsOpen;
+    render();
+    return;
+  }
+  if (action?.dataset.action === "toggle-contact-sync") {
+    autoAcceptContacts = !autoAcceptContacts;
+    void saveContactSyncSettings();
+    render();
+    return;
+  }
+  if (action?.dataset.action === "toggle-auto-join") {
+    autoJoinGroups = !autoJoinGroups;
+    void saveGroupSettings();
+    render();
+    return;
+  }
+  if (action?.dataset.action === "readd-contact" && action.dataset.peer) {
+    void readdContact(action.dataset.peer, action.dataset.name ?? "");
+    return;
+  }
+  if (action?.dataset.action === "save-contact-profile" && action.dataset.peer) {
+    void saveContactProfile(action.dataset.peer);
+    return;
+  }
+  if (action?.dataset.action === "open-records-direct" && action.dataset.peer) {
+    void openRecordsWindow("direct", action.dataset.peer);
+    return;
+  }
+  if (action?.dataset.action === "unhide-contact" && action.dataset.peer) {
+    void invoke("v1_open_direct", { peer: action.dataset.peer }).then(() => refreshContacts()).catch((error) => {
+      const status = app.querySelector<HTMLElement>("#contacts-status");
+      if (status) status.textContent = displayError(error);
+    });
+    return;
+  }
+  if (action?.dataset.action === "unhide-group" && action.dataset.group) {
+    const conversation = lastConversations.find(
+      (item) => item.kind === "group" && item.id === action.dataset.group,
+    );
+    void (async () => {
+      try {
+        if (conversation && (conversation.rel_state || "active") !== "active") {
+          await invoke("v1_set_group_hidden", { groupId: action.dataset.group, hidden: false });
+        } else {
+          await invoke("v1_open_group", { groupId: action.dataset.group });
+        }
+        await refreshContacts();
+        void refreshConversations();
+      } catch (error) {
+        const status = app.querySelector<HTMLElement>("#contacts-status");
+        if (status) status.textContent = displayError(error);
+      }
+    })();
+    return;
+  }
+  if (action?.dataset.action === "rejoin-left-group" && action.dataset.group) {
+    void requestJoin(action.dataset.group, action.dataset.name ?? "", "");
+    return;
+  }
+  if (action?.dataset.action === "toggle-sidebar-group" && action.dataset.group) {
+    const key = action.dataset.group;
+    if (sidebarGroupsCollapsed.has(key)) sidebarGroupsCollapsed.delete(key);
+    else sidebarGroupsCollapsed.add(key);
+    render();
+    return;
+  }
+  if (action?.dataset.action === "filter-contact-group") {
+    const value = action.dataset.group ?? "";
+    contactGroupFilter = contactGroupFilter === value ? "" : value;
+    contactTab = "direct";
+    contactChip = "active";
+    render();
     void refreshContacts();
     return;
   }
@@ -7227,7 +7698,12 @@ for (const type of ["pointerdown", "keydown", "wheel", "mousemove"] as const) {
 }
 // Drag a contact row onto a group to invite it; hovering shows the full details.
 document.addEventListener("dragstart", (event) => {
-  const row = (event.target as HTMLElement | null)?.closest<HTMLElement>(".contact-row");
+  const source = event.target as HTMLElement | null;
+  if (source?.closest("input, textarea, select, details")) {
+    event.preventDefault();
+    return;
+  }
+  const row = source?.closest<HTMLElement>(".contact-row");
   if (!row?.dataset.fingerprint || !event.dataTransfer) return;
   event.dataTransfer.setData("text/plain", row.dataset.fingerprint);
   event.dataTransfer.effectAllowed = "link";
@@ -7362,6 +7838,16 @@ if (isTauri()) {
     if (direct.peer === peer) direct.applyRemovedByPeer(at);
     void refreshContacts();
     if (page === "discover") void refreshLanPeople();
+  }).catch(() => undefined);
+  // Ephemeral typing hint from an authenticated peer: only the open chat shows
+  // it, in the header subtitle, and it expires on its own after 3 s.
+  void listen<{ peer: string; group_id: string }>("qbird://typing", (event) => {
+    const { peer, group_id } = event.payload;
+    if (group_id) {
+      if (groupChat.groupId === group_id) groupChat.showTyping(peer);
+    } else if (direct.peer === peer) {
+      direct.showTyping();
+    }
   }).catch(() => undefined);
   void listen<{ kind: "direct" | "group" | "invite" | "note"; id: string }>("qbird://open-chat", (event) => {
     void openFromNotice(event.payload);
