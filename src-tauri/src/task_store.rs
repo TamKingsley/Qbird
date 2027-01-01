@@ -1859,7 +1859,10 @@ impl TaskStore {
             if let Some(name) = names.get(s) {
                 if !name.trim().is_empty() { return name.clone(); }
             }
-            if s.len() > 10 { s[..8].to_owned() } else { s.to_owned() }
+            // Byte-slicing panics when the cut lands inside a multi-byte
+            // character (e.g. a peer-supplied fingerprint with CJK text), so
+            // truncate by characters instead.
+            if s.chars().count() > 10 { s.chars().take(8).collect() } else { s.to_owned() }
         };
         let task = self.get(task_id)?.ok_or_else(|| "任务不存在".to_owned())?;
         let fmt = |ts: i64| -> String {
@@ -2845,6 +2848,41 @@ mod tests {
         assert!(html.contains("时间线"));
         assert!(html.contains("class=timeline"));
         assert!(html.contains("<style>"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn html_report_truncates_non_ascii_fingerprints_without_panicking() {
+        // Regression: the short-fingerprint fallback byte-sliced `s[..8]`,
+        // which panicked on a multi-byte character and poisoned the task
+        // store lock. A remote event could plant such a fingerprint.
+        let dir = temp_dir("report-non-ascii");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let owner = "张三李四王五"; // 6 chars, 18 bytes; byte 8 is not a boundary
+        let task = store.create(&NewTask {
+            title: "报告边界".into(), owner_fingerprint: owner.into(), ..Default::default()
+        }).unwrap();
+        let member = "成员甲乙丙丁戊己庚辛壬癸";
+        store.add_member(&task.id, member, TaskRole::Executor).unwrap();
+        store.add_comment(&NewComment {
+            task_id: task.id.clone(), author_fingerprint: member.into(),
+            body: "评论".into(), scope: Some("task".into()), ..Default::default()
+        }).unwrap();
+        store.add_subtask(&NewSubtask {
+            parent_task_id: task.id.clone(), title: "子项".into(),
+            assignee_fingerprint: member.into(), ..Default::default()
+        }).unwrap();
+        store.append_event(&NewEvent {
+            task_id: task.id.clone(), actor_fingerprint: owner.into(), op: "advance".into(),
+            payload: "{}".into(), reason: None, before: Some("todo".into()),
+            after: Some("in_progress".into()), signature: None,
+        }).unwrap();
+        let html = store.export_report_html(&task.id, &std::collections::HashMap::new()).unwrap();
+        assert!(html.contains("张三李四王五"), "short fingerprints are kept whole");
+        assert!(html.contains("成员甲乙丙丁戊己"), "longer fingerprints truncate on char boundaries");
+        assert!(!html.contains("成员甲乙丙丁戊己庚辛壬癸"), "truncated fingerprints drop the tail");
+        // The store is still usable afterwards (no poisoned mutex in the caller).
+        assert!(store.get(&task.id).unwrap().is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 
