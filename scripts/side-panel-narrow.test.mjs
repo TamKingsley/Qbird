@@ -13,12 +13,26 @@ const group = readFileSync(new URL("../src/group_chat.ts", import.meta.url), "ut
 // chat and drawer together, and the composer/sidebar labels deformed on the way.
 
 test("the main window cannot shrink below the width the drawer needs", () => {
-  assert.match(lib, /\.min_inner_size\(920\.0, 480\.0\)/);
+  assert.match(lib, /\.min_inner_size\(920\.0, 600\.0\)/);
   assert.match(index, /<body class="main-window">/);
   assert.match(style, /body\.main-window \{[^}]*min-width: 920px;/);
   // The records window is 880px wide and shares style.css: it must not inherit
   // the main window's floor, or it would grow a horizontal scrollbar.
   assert.doesNotMatch(style, /^body \{[^}]*min-width: 920px;/m);
+});
+
+test("the main window is tall enough for the full rail", () => {
+  // Up to seven nav entries plus avatar, brand and lock/menu fit inside 600px.
+  assert.match(style, /body\.main-window \{[^}]*min-height: 600px;/);
+  const shell = style.match(/\.shell \{[^}]*\}/)?.[0] ?? "";
+  assert.match(shell, /min-height: 600px/);
+  // Rail items keep their size instead of squashing; an even shorter window
+  // scrolls the rail rather than clipping the bottom cluster.
+  const rail = style.match(/\.rail \{[^}]*\}/)?.[0] ?? "";
+  assert.match(rail, /overflow-y: auto/);
+  assert.match(rail, /scrollbar-width: none/);
+  assert.match(style, /\.rail > \* \{[^}]*flex: none/);
+  assert.match(style, /\.rail-nav \{[^}]*gap: 6px;[^}]*margin-top: 22px;/);
 });
 
 test("an open drawer never pushes the chat below its 320px floor", () => {
@@ -59,7 +73,8 @@ test("staged attachments stay in one compact row after a file drop", () => {
   const name = style.match(/\.staged-name \{[^}]*\}/)?.[0] ?? "";
   assert.match(name, /white-space:\s*nowrap/);
   assert.match(name, /text-overflow:\s*ellipsis/);
-  const placeholder = style.match(/\.chat-compose \.compose-editor:empty::before \{[^}]*\}/)?.[0] ?? "";
+  const placeholder =
+    style.match(/\.chat-compose \.compose-editor:empty::before \{[^}]*\}/)?.[0] ?? "";
   assert.match(placeholder, /text-overflow:\s*ellipsis/);
 });
 

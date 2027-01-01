@@ -357,9 +357,12 @@ pub fn run() {
                 // 920px is the width where the rail (70), conversation list
                 // (250), chat floor (320) and an open info drawer (240+) still
                 // fit side by side. A narrower window used to push the drawer
-                // past the edge, where .workspace clipped it.
+                // past the edge, where .workspace clipped it. The 600px height
+                // floor keeps the full rail (avatar, up to seven nav entries,
+                // brand and the lock/menu cluster) visible without squashing
+                // the avatar or clipping the bottom buttons.
                 let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .title("Qbird").inner_size(1100.0, 740.0).min_inner_size(920.0, 480.0)
+                    .title("Qbird").inner_size(1100.0, 740.0).min_inner_size(920.0, 600.0)
                     .build().map_err(|error| Box::new(std::io::Error::other(error.to_string())))?;
                 let _ = window.set_focus();
 

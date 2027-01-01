@@ -21,6 +21,8 @@ export type CropOptions = {
   title?: string;
   /** Extra line under the title, e.g. changing copy for the group avatar. */
   hint?: string;
+  /** Confirm button label, e.g. "Use this logo" for the team logo. */
+  applyLabel?: string;
   /** Byte cap for the PNG payload (group avatars allow less than the profile). */
   maxBytes?: number;
 };
@@ -143,7 +145,7 @@ export async function cropAvatarInteractively(
         <div class="crop-actions">
           <button type="button" class="linkish" data-crop="cancel">${t("取消")}</button>
           <button type="button" class="outline" data-crop="reset">${t("重置")}</button>
-          <button type="button" class="ob-primary" data-crop="apply" id="crop-apply">${t("使用此头像")}</button>
+          <button type="button" class="ob-primary" data-crop="apply" id="crop-apply">${options.applyLabel ?? t("使用此头像")}</button>
         </div>
       </div>`;
     document.body.append(backdrop);

@@ -1393,31 +1393,6 @@ function setAvatarImage(bytes: Uint8Array | null): void {
       : null;
 }
 
-/// Centre-crops any picked image into a square PNG so the saved avatar is bounded.
-async function cropSquare(source: Uint8Array, edge: number): Promise<Uint8Array> {
-  const bitmap = await createImageBitmap(new Blob([toArrayBuffer(source)]));
-  const side = Math.min(bitmap.width, bitmap.height);
-  const canvas = document.createElement("canvas");
-  canvas.width = edge;
-  canvas.height = edge;
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error(t("无法创建画布"));
-  context.drawImage(
-    bitmap,
-    (bitmap.width - side) / 2,
-    (bitmap.height - side) / 2,
-    side,
-    side,
-    0,
-    0,
-    edge,
-    edge,
-  );
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-  if (!blob) throw new Error(t("无法生成头像"));
-  return new Uint8Array(await blob.arrayBuffer());
-}
-
 async function chooseAvatar(): Promise<void> {
   if (!isTauri() || avatarBusy) return;
   try {
@@ -2587,7 +2562,13 @@ function workspaceSettingsHtml(): string {
       <p>${t("ws.teamName")} ${team.name ? `<strong>${escapeText(team.name)}</strong>` : t("ws.unset")}；${t("ws.teamLogo")}：${team.has_logo ? t("ws.set") : t("ws.unsetShort")}。</p>
       <label for="team-name">${t("ws.teamNameLabel")}</label>
       <div class="probe-row"><input id="team-name" type="text" maxlength="64" value="${escapeText(team.name)}"><button class="outline" data-action="save-team-name">${t("ws.saveName")}</button></div>
-      <div class="probe-row"><button class="outline" data-action="choose-team-logo">${t("ws.chooseLogo")}</button><button class="outline" data-action="clear-team-logo" ${team.has_logo ? "" : "disabled"}>${t("ws.removeLogo")}</button></div>
+      <div class="team-logo-row">
+        <div class="team-logo-preview" aria-hidden="true">${teamLogoUrl ? `<img src="${escapeText(teamLogoUrl)}" alt="">` : icon("spark")}</div>
+        <div class="team-logo-actions">
+          <div class="probe-row"><button class="outline" data-action="choose-team-logo">${t("ws.chooseLogo")}</button><button class="outline" data-action="clear-team-logo" ${team.has_logo ? "" : "disabled"}>${t("ws.removeLogo")}</button></div>
+          <small>${t("ws.logoCropHint")}</small>
+        </div>
+      </div>
       <p id="team-notice" role="status">${teamNotice}</p>
       <small>${t("ws.teamHint")}</small>
     </div>
@@ -4401,7 +4382,17 @@ async function chooseTeamLogo(): Promise<void> {
     });
     if (!picked || typeof picked !== "string") return;
     const source = new Uint8Array(await invoke<number[]>("v1_read_image_file", { path: picked }));
-    const cropped = await cropSquare(source, 256);
+    // Interactive crop with preview, matching the profile avatar flow; nothing is
+    // written until the user confirms.
+    const cropped = await cropAvatarInteractively(source, {
+      title: t("调整团队 Logo"),
+      applyLabel: t("使用此 Logo"),
+    });
+    if (!cropped) {
+      teamNotice = t("已取消，团队 Logo 未修改。");
+      render();
+      return;
+    }
     await invoke("v1_set_team_logo", { bytes: Array.from(cropped) });
     team.has_logo = true;
     setTeamLogo(cropped);

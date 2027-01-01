@@ -25,6 +25,7 @@ body {
    to index.html — the records window (880px wide) shares this stylesheet. */
 body.main-window {
   min-width: 920px;
+  min-height: 600px;
 }
 button {
   font: inherit;
@@ -40,22 +41,38 @@ button:focus-visible {
   /* Keep the rail, conversation list and chat readable when the right workspace is open. */
   grid-template-columns: 70px 250px minmax(360px, 1fr);
   height: 100vh;
-  min-height: 480px;
+  min-height: 600px;
   background: var(--surface);
 }
 .rail {
   display: flex;
   align-items: center;
   flex-direction: column;
-  padding: 24px 0 16px;
+  padding: 20px 0 14px;
+  overflow-y: auto;
+  scrollbar-width: none;
   background: var(--surface-warm);
   border-right: 1px solid var(--line);
+}
+/* Keep rail items whole: if the platform forces a window shorter than the
+   configured minimum, the rail scrolls (invisibly) instead of squashing
+   avatars and buttons or clipping the lock/menu cluster. */
+.rail::-webkit-scrollbar {
+  display: none;
+}
+.rail > * {
+  flex: none;
 }
 .profile {
   display: grid;
   place-items: center;
   width: 42px;
   height: 42px;
+  min-width: 42px;
+  min-height: 42px;
+  flex: 0 0 42px;
+  padding: 0;
+  overflow: hidden;
   border-radius: 12px;
   background: var(--accent-soft);
   color: var(--on-accent-soft);
@@ -65,8 +82,8 @@ button:focus-visible {
 .rail-nav {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 29px;
+  gap: 6px;
+  margin-top: 22px;
 }
 .rail-nav button,
 .rail-bottom {
@@ -145,7 +162,7 @@ button:focus-visible {
 }
 .rail-brand {
   margin-top: auto;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
   writing-mode: vertical-rl;
   font:
     700 11px/1.5 Georgia,
@@ -201,6 +218,9 @@ button:focus-visible {
   place-items: center;
   width: 34px;
   height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  flex: 0 0 34px;
   border-radius: 10px;
   color: var(--on-accent-soft);
   background: var(--accent-soft);
@@ -788,6 +808,8 @@ button:focus-visible {
 }
 .probe-row .outline {
   margin: 0;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .discovery-panel button:disabled {
   opacity: 0.45;
@@ -2452,6 +2474,7 @@ body.ws-dragging {
 }
 .avatar-preview img,
 .profile img {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -2991,8 +3014,54 @@ body.ws-dragging {
 .team-logo {
   width: 28px;
   height: 28px;
+  max-width: 100%;
+  max-height: 100%;
   object-fit: contain;
   border-radius: 8px;
+}
+.team-logo-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 14px 0 4px;
+}
+.team-logo-preview {
+  display: grid;
+  place-items: center;
+  width: 88px;
+  height: 88px;
+  min-width: 88px;
+  min-height: 88px;
+  flex: 0 0 88px;
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--surface-hover);
+  color: var(--text-2);
+}
+.team-logo-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.team-logo-preview .ui-icon {
+  width: 32px;
+  height: 32px;
+}
+.team-logo-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  min-width: 0;
+}
+.team-logo-actions .probe-row .outline {
+  margin: 0;
+}
+.team-logo-actions small {
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.6;
 }
 
 /* Contact hover card and drag-to-group */
