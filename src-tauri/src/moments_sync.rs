@@ -332,15 +332,15 @@ pub fn handle_incoming(json: &str, from_peer: &str, self_id: &str) -> bool {
             ok
         }
         MomentsEvent::Invalidate { post_id } => {
-            if let Ok(mut guard) = cache().lock() {
-                for posts in guard.values_mut() {
-                    posts.retain(|post| post.id != post_id);
-                }
+            // Only the verified author of a cached post may invalidate it; an
+            // arbitrary peer must not be able to keep wiping another author's
+            // cache (and force repeated pulls).
+            if from_peer.is_empty() || from_peer == self_id || !is_verified(from_peer) {
+                return false;
             }
-            let _ = image_cache()
-                .lock()
-                .map(|mut guard| guard.retain(|key, _| !key.starts_with(&format!("{post_id}/"))));
-            notify_changed();
+            if invalidate_cached_post(from_peer, &post_id) {
+                notify_changed();
+            }
             true
         }
         MomentsEvent::ImageRequest { post_id, image_id } => {
@@ -558,6 +558,32 @@ fn is_verified(peer: &str) -> bool {
     guard.is_verified(peer).unwrap_or(false)
 }
 
+/// Drops one post from the cache bucket owned by `author` and any cached image
+/// of it. Other authors' buckets are untouched, so an invalidate from peer A
+/// can never evict a post authored by B. Returns whether a cached post was
+/// actually removed.
+fn invalidate_cached_post(author: &str, post_id: &str) -> bool {
+    let removed = cache()
+        .lock()
+        .ok()
+        .map(|mut guard| match guard.get_mut(author) {
+            Some(posts) => {
+                let before = posts.len();
+                posts.retain(|post| post.id != post_id);
+                posts.len() != before
+            }
+            None => false,
+        })
+        .unwrap_or(false);
+    if removed {
+        let prefix = format!("{post_id}/");
+        if let Ok(mut guard) = image_cache().lock() {
+            guard.retain(|key, _| !key.starts_with(&prefix));
+        }
+    }
+    removed
+}
+
 /// Returns a copy of the volatile cache for the UI (never touches disk).
 pub fn cached_posts() -> Vec<MomentPost> {
     let mut out = Vec::new();
@@ -658,6 +684,58 @@ mod tests {
         match serde_json::from_str::<Reaction>(legacy).unwrap() {
             Reaction::Comment { reply_to, .. } => assert_eq!(reply_to, "c2"),
             other => panic!("unexpected action: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalidate_only_affects_the_sending_author() {
+        let author = "author-invalidate-test";
+        let other = "other-invalidate-test";
+        let post = |id: &str| MomentPost {
+            id: id.into(),
+            author: author.into(),
+            text: "x".into(),
+            visibility: "public".into(),
+            groups: vec![],
+            allowed: vec![],
+            images: vec![],
+            likes: vec![],
+            comments: vec![],
+            created_at: 1,
+            deleted_at: None,
+        };
+        {
+            let mut guard = cache().lock().unwrap();
+            guard.insert(author.into(), vec![post("p-keep"), post("p-drop")]);
+            guard.insert(other.into(), vec![post("p-drop")]);
+        }
+        image_cache()
+            .lock()
+            .unwrap()
+            .insert("p-drop/thumb".into(), "data:image/png;base64,AAAA".into());
+
+        // A different peer cannot evict someone else's cached post.
+        assert!(!invalidate_cached_post(other, "p-keep"));
+        let guard = cache().lock().unwrap();
+        assert_eq!(guard.get(author).unwrap().len(), 2);
+        drop(guard);
+
+        // The owning author can drop exactly their post; other buckets remain.
+        assert!(invalidate_cached_post(author, "p-drop"));
+        let guard = cache().lock().unwrap();
+        let mine = guard.get(author).cloned().unwrap_or_default();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].id, "p-keep");
+        assert_eq!(guard.get(other).unwrap().len(), 1);
+        drop(guard);
+        assert!(image_cache().lock().unwrap().get("p-drop/thumb").is_none());
+
+        // Nothing left to drop on a second call.
+        assert!(!invalidate_cached_post(author, "p-drop"));
+
+        if let Ok(mut guard) = cache().lock() {
+            guard.remove(author);
+            guard.remove(other);
         }
     }
 
