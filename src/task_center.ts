@@ -2523,7 +2523,7 @@ async function previewReport(): Promise<void> {
   overlay.className = "task-modal";
   overlay.innerHTML = `<div class="task-dialog task-report-dialog">
     <h3>${esc(t("task.report.preview"))}</h3>
-    <iframe class="task-report-frame" title="${esc(t("task.report.preview"))}"></iframe>
+    <iframe class="task-report-frame" sandbox="" title="${esc(t("task.report.preview"))}"></iframe>
     <div class="task-dialog-actions">
       <button class="task-btn" data-report-close>${esc(t("task.action.cancel"))}</button>
       <button class="task-btn primary" data-report-download>${esc(t("task.report.download"))}</button>

@@ -195,3 +195,13 @@ test("view styles follow semantic theme variables (light/dark safe)", () => {
   assert.match(css, /\.task-due-overdue\s*\{[^}]*color:\s*var\(--danger\)/);
   assert.match(css, /color-mix\(in srgb, var\(--accent\)/);
 });
+
+test("report preview iframe is sandboxed without scripts or same-origin", () => {
+  // Regression: the report HTML was injected via srcdoc into a same-origin
+  // iframe with no sandbox, so any escaped field could run with app privileges.
+  assert.match(
+    center,
+    /<iframe class="task-report-frame" sandbox="" title="\$\{esc\(t\("task\.report\.preview"\)\)\}"\s*><\/iframe>/,
+  );
+  assert.doesNotMatch(center, /<iframe class="task-report-frame"(?![^>]*\bsandbox=)/);
+});
