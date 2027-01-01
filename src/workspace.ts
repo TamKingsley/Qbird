@@ -826,7 +826,7 @@ class Workspace {
     tab.pane.classList.add("is-web");
     const frame = document.createElement("iframe");
     frame.className = "ws-web";
-    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+    frame.setAttribute("sandbox", WEB_SANDBOX);
     frame.setAttribute("referrerpolicy", "no-referrer");
     frame.src = url;
     frame.title = tab.title;
@@ -1023,6 +1023,27 @@ function parseState(raw: string): PersistedState | null {
   }
 }
 
+/// Sandbox flags for embedded web pages. `allow-same-origin` is intentionally
+/// absent: combined with `allow-scripts` it lets a framed page that shares our
+/// origin (`tauri.localhost`, the Vite dev server) reach the parent window and
+/// remove its own sandbox. Without it every page runs in an opaque origin.
+const WEB_SANDBOX = "allow-scripts allow-forms";
+
+/// Hosts that resolve to this machine; embedding them would let a page reach
+/// local services or the app's own frontend host.
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    host === "localhost" ||
+    host === "tauri.localhost" ||
+    host.endsWith(".localhost") ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host === "::" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+  );
+}
+
 function normalizeUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
@@ -1030,6 +1051,7 @@ function normalizeUrl(raw: string): string {
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (isLoopbackHost(parsed.hostname)) return "";
     return parsed.href;
   } catch {
     return "";
