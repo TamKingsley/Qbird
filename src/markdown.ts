@@ -59,8 +59,11 @@ export function renderInline(text: string): string {
 
   // 3. Links. URL is validated against the scheme whitelist; a bad URL keeps
   //    the label text but drops the anchor so it can never be navigated.
-  work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (all, label: string, rawUrl: string) => {
-    const url = safeLinkUrl(rawUrl);
+  //    `work` is already HTML-escaped, so `&` in the URL arrives as `&amp;`;
+  //    restore it before validating and escaping exactly once, otherwise
+  //    `?a=1&b=2` would be emitted as `?a=1&amp;amp;b=2`.
+  work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_all, label: string, rawUrl: string) => {
+    const url = safeLinkUrl(rawUrl.replace(/&amp;/g, "&"));
     return url
       ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`
       : label;

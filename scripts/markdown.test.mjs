@@ -108,3 +108,25 @@ test("plain bullets and task items can coexist in one list", () => {
 test("hasMarkdown recognizes task lists", () => {
   assert.equal(hasMarkdown("- [ ] 任务"), true);
 });
+
+test("link query strings are escaped exactly once", () => {
+  // Regression: the URL inside an already-escaped fragment was escaped again,
+  // turning `&` into `&amp;amp;` and corrupting multi-parameter links.
+  const html = renderInline("[地图](https://example.com/?x=1&y=2)");
+  assert.equal(
+    html,
+    '<a href="https://example.com/?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">地图</a>',
+  );
+  assert.ok(!html.includes("&amp;amp;"));
+});
+
+test("link labels and urls stay escaped while query strings stay intact", () => {
+  // Angle brackets in the label stay escaped; a raw `<` never becomes a tag.
+  const html = renderInline("[<b>a</b>](https://example.com/a?x=1&y=2)");
+  assert.equal(
+    html,
+    '<a href="https://example.com/a?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">&lt;b&gt;a&lt;/b&gt;</a>',
+  );
+  // Unsafe schemes are still dropped and keep only the escaped label.
+  assert.equal(renderInline("[点我](javascript:alert)"), "点我");
+});
