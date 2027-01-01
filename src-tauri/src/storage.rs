@@ -6167,6 +6167,17 @@ impl Store {
                 params![group_id, member], |row| row.get(0))
         };
         if !active(self_id)? || !active(peer)? { return Ok(IncomingResult::NotMember); }
+        // Every relayed message must belong to someone who is (or was) in this
+        // group. Without this a verified member could hand over history with
+        // arbitrary messages attributed to outsiders to a newly joined peer.
+        for item in items {
+            let sender_is_member: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2)",
+                params![group_id, item.sender], |row| row.get(0))?;
+            if !sender_is_member {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
         let mut inserted = 0usize;
         let mut first = i64::MAX;
         let mut last = 0i64;
@@ -8392,6 +8403,42 @@ mod tests {
         let forged = store.receive_history_sync(&other, &owner, &group.id, &other, "冒充", 500,
             &later, false, 510).unwrap_err();
         assert_eq!(forged.to_string(), rusqlite::Error::InvalidQuery.to_string());
+    }
+
+    #[test]
+    fn v30_history_sync_rejects_messages_attributed_to_non_members() {
+        let store = memory_store();
+        let owner = "b".repeat(64);
+        let member = "c".repeat(64);
+        let outsider = "d".repeat(64);
+        for peer in [&owner, &member, &outsider] {
+            store.add_candidate(peer, "P").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        let group = store.create_group(&owner, "Team", &[member.clone()], 1).unwrap();
+        let item = |id: &str, sender: &str| crate::protocol::HistoryItem {
+            id: id.into(), sender: sender.into(), sender_name: "冒名".into(),
+            body: "伪造的历史消息".into(), created_at: 100, logical: 5,
+        };
+        // An outsider (verified contact but never in this group) cannot be
+        // passed off as a message author through the handover channel.
+        let forged = vec![item("forged-a", &outsider)];
+        let err = store.receive_history_sync(&member, &owner, &group.id, &owner, "陈默", 200,
+            &forged, false, 210).unwrap_err();
+        assert_eq!(err.to_string(), rusqlite::Error::InvalidQuery.to_string());
+        assert!(store.list_group_messages(&group.id, 20, None).unwrap().is_empty());
+
+        // A mix containing one forged sender rejects the whole batch.
+        let mixed = vec![item("ok-a", &owner), item("forged-b", &outsider)];
+        assert!(store.receive_history_sync(&member, &owner, &group.id, &owner, "陈默", 220,
+            &mixed, false, 230).is_err());
+        assert!(store.list_group_messages(&group.id, 20, None).unwrap().is_empty());
+
+        // Real group members' messages still relay fine.
+        let legit = vec![item("ok-a", &owner), item("ok-b", &member)];
+        assert_eq!(store.receive_history_sync(&member, &owner, &group.id, &owner, "陈默", 240,
+            &legit, false, 250).unwrap(), IncomingResult::Inserted);
+        assert_eq!(store.list_group_messages(&group.id, 20, None).unwrap().len(), 2);
     }
 
     #[test]
