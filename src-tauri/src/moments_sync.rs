@@ -65,7 +65,9 @@ pub fn request_image(post_id: &str, image_id: &str, self_id: &str) -> bool {
         guard
             .values()
             .flatten()
-            .find(|post| post.id == post_id)
+            .find(|post| {
+                post.id == post_id && post.images.iter().any(|image| image.id == image_id)
+            })
             .map(|post| post.author.clone())
     };
     let Some(author) = author else {
@@ -343,25 +345,18 @@ pub fn handle_incoming(json: &str, from_peer: &str, self_id: &str) -> bool {
         }
         MomentsEvent::ImageRequest { post_id, image_id } => {
             // Runs on the AUTHOR's machine. Only a confirmed contact that is
-            // currently allowed to see the post may obtain a view-sized copy.
-            let data_url = {
+            // currently allowed to see the post may obtain a view-sized copy
+            // of an image that actually belongs to it.
+            let Some(data_url) = ({
                 let Some(store) = store_handle() else {
                     return false;
                 };
                 let Ok(guard) = store.lock() else {
                     return false;
                 };
-                let Ok(Some(post)) = guard.get(&post_id) else {
-                    return false;
-                };
-                if post.author != self_id || !MomentsStore::can_view(&post, from_peer) {
-                    return false;
-                }
-                let path = guard.image_path(&post_id, &image_id);
-                match view_image_data_url(&path) {
-                    Ok(url) => url,
-                    Err(_) => return false,
-                }
+                serve_image_request(&guard, self_id, from_peer, &post_id, &image_id)
+            }) else {
+                return false;
             };
             send(
                 from_peer,
@@ -380,14 +375,12 @@ pub fn handle_incoming(json: &str, from_peer: &str, self_id: &str) -> bool {
             if from_peer.is_empty() || from_peer == self_id || !is_verified(from_peer) {
                 return false;
             }
-            // Only accept an image for a post we actually cache from that author.
-            let belongs = cache()
-                .lock()
-                .ok()
-                .and_then(|guard| guard.get(from_peer).cloned())
-                .map(|posts| posts.iter().any(|p| p.id == post_id))
-                .unwrap_or(false);
-            if !belongs {
+            // Only accept an image that belongs to a post we actually cache
+            // from that author, and only if it looks like a bounded image
+            // data URL — never stash arbitrary strings from a peer.
+            if !cached_image_target(from_peer, &post_id, &image_id)
+                || !valid_image_data_url(&data_url)
+            {
                 return false;
             }
             if let Ok(mut guard) = image_cache().lock() {
@@ -403,6 +396,53 @@ pub fn handle_incoming(json: &str, from_peer: &str, self_id: &str) -> bool {
 /// JSON envelope would exceed the 170 KiB MomentsEvent body budget.
 const VIEW_IMAGE_BYTES: usize = 96 * 1024;
 
+/// Upper bound for a received `ImageResponse` data URL. Covers the 96 KiB raw
+/// budget after base64 expansion, the MIME prefix, and a little headroom.
+const MAX_IMAGE_DATA_URL: usize = 192 * 1024;
+
+/// Resolves a viewer's `ImageRequest` on the author's machine. Returns the
+/// bounded data URL only when the post is ours, visible to that peer, and the
+/// image id is a real attachment of this post (never a traversal path).
+fn serve_image_request(
+    store: &MomentsStore,
+    self_id: &str,
+    from_peer: &str,
+    post_id: &str,
+    image_id: &str,
+) -> Option<String> {
+    if self_id.is_empty() || from_peer.is_empty() || from_peer == self_id {
+        return None;
+    }
+    let post = store.get(post_id).ok().flatten()?;
+    if post.author != self_id || !MomentsStore::can_view(&post, from_peer) {
+        return None;
+    }
+    if !post.images.iter().any(|image| image.id == image_id) {
+        return None;
+    }
+    let path = store.image_path(post_id, image_id).ok()?;
+    view_image_data_url(&path).ok()
+}
+
+/// True only when `post_id`/`image_id` identify an image of a post we cached
+/// from `from_peer`. Used to reject unsolicited `ImageResponse` frames.
+fn cached_image_target(from_peer: &str, post_id: &str, image_id: &str) -> bool {
+    cache()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(from_peer).cloned())
+        .map(|posts| {
+            posts.iter().any(|post| {
+                post.id == post_id && post.images.iter().any(|image| image.id == image_id)
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn valid_image_data_url(data_url: &str) -> bool {
+    data_url.starts_with("data:image/") && data_url.len() <= MAX_IMAGE_DATA_URL
+}
+
 /// Reads a local original and returns a bounded data URL. Small images (and
 /// animations) are forwarded verbatim with their real MIME; large stills are
 /// rescaled and JPEG-encoded until they fit. The stored file has no extension,
@@ -416,7 +456,9 @@ fn view_image_data_url(path: &std::path::Path) -> Result<String, String> {
     if bytes.is_empty() {
         return Err("image empty".into());
     }
-    let mime = image_mime(&bytes);
+    let Some(mime) = image_mime(&bytes) else {
+        return Err("not an image".into());
+    };
     if bytes.len() <= VIEW_IMAGE_BYTES {
         return Ok(format!("data:{mime};base64,{}", crate::base64::encode(&bytes)));
     }
@@ -449,19 +491,21 @@ fn view_image_data_url(path: &std::path::Path) -> Result<String, String> {
     Err("image too large".into())
 }
 
-fn image_mime(bytes: &[u8]) -> &'static str {
+/// Sniffs a real image type from magic bytes. `None` means the bytes are not a
+/// supported image and must never be forwarded as a `data:image/...` URL.
+fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 6 && (&bytes[..6] == b"GIF89a" || &bytes[..6] == b"GIF87a") {
-        "image/gif"
+        Some("image/gif")
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        "image/webp"
+        Some("image/webp")
     } else if bytes.len() >= 4 && &bytes[..4] == b"\x89PNG" {
-        "image/png"
+        Some("image/png")
     } else if bytes.len() >= 3 && &bytes[..3] == b"\xff\xd8\xff" {
-        "image/jpeg"
+        Some("image/jpeg")
     } else if bytes.len() >= 12 && &bytes[4..12] == b"ftypheic" {
-        "image/heic"
+        Some("image/heic")
     } else {
-        "image/jpeg"
+        None
     }
 }
 
@@ -619,11 +663,147 @@ mod tests {
 
     #[test]
     fn mime_detected_from_magic_bytes() {
-        assert_eq!(image_mime(b"GIF89a........"), "image/gif");
-        assert_eq!(image_mime(b"RIFF....WEBP.."), "image/webp");
-        assert_eq!(image_mime(b"\x89PNG\r\n\x1a\n"), "image/png");
-        assert_eq!(image_mime(b"\xff\xd8\xff\xe0...."), "image/jpeg");
-        assert_eq!(image_mime(b"....ftypheic..."), "image/heic");
-        assert_eq!(image_mime(b"unknown"), "image/jpeg");
+        assert_eq!(image_mime(b"GIF89a........"), Some("image/gif"));
+        assert_eq!(image_mime(b"RIFF....WEBP.."), Some("image/webp"));
+        assert_eq!(image_mime(b"\x89PNG\r\n\x1a\n"), Some("image/png"));
+        assert_eq!(image_mime(b"\xff\xd8\xff\xe0...."), Some("image/jpeg"));
+        assert_eq!(image_mime(b"....ftypheic..."), Some("image/heic"));
+        assert_eq!(image_mime(b"unknown"), None);
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "qbird-moments-sync-{}-{}",
+            name,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn png_input() -> crate::moments_store::ImageInput {
+        let bytes = b"\x89PNG\r\n\x1a\nTINY";
+        crate::moments_store::ImageInput {
+            name: "a.png".into(),
+            thumb: "data:image/png;base64,AAAA".into(),
+            data_url: format!("data:image/png;base64,{}", crate::base64::encode(bytes)),
+        }
+    }
+
+    fn public_post(images: Vec<crate::moments_store::ImageInput>) -> crate::moments_store::NewMoment {
+        crate::moments_store::NewMoment {
+            text: "hi".into(),
+            visibility: "public".into(),
+            groups: vec![],
+            allowed: vec![],
+            images,
+        }
+    }
+
+    #[test]
+    fn serve_image_request_only_serves_real_attachments() {
+        let dir = temp_dir("serve");
+        let store = MomentsStore::open(&dir).unwrap();
+        // A PNG-headed file outside the attachments folder: a traversal that
+        // bypassed id validation would happily forward it.
+        std::fs::write(dir.join("identity.bin"), b"\x89PNG\r\n\x1a\nSECRET").unwrap();
+
+        let post = store.create("alice", &public_post(vec![png_input()])).unwrap();
+        let other = store.create("alice", &public_post(vec![png_input()])).unwrap();
+        let image_id = post.images[0].id.clone();
+
+        let url = serve_image_request(&store, "alice", "bob", &post.id, &image_id)
+            .expect("legitimate image is served");
+        assert!(url.starts_with("data:image/png;base64,"));
+
+        // Traversal-shaped image ids and post ids are rejected.
+        assert!(serve_image_request(
+            &store,
+            "alice",
+            "bob",
+            &post.id,
+            "../../identity.bin"
+        )
+        .is_none());
+        assert!(serve_image_request(
+            &store,
+            "alice",
+            "bob",
+            "../../moments_attachments",
+            "identity.bin"
+        )
+        .is_none());
+        assert!(serve_image_request(&store, "alice", "bob", "../../..", "identity.bin").is_none());
+
+        // An image id belonging to another post is rejected.
+        assert!(serve_image_request(
+            &store,
+            "alice",
+            "bob",
+            &post.id,
+            &other.images[0].id
+        )
+        .is_none());
+
+        // Not our post, or a self-request: rejected.
+        assert!(serve_image_request(&store, "carol", "bob", &post.id, &image_id).is_none());
+        assert!(serve_image_request(&store, "alice", "alice", &post.id, &image_id).is_none());
+        assert!(serve_image_request(&store, "alice", "", &post.id, &image_id).is_none());
+    }
+
+    #[test]
+    fn view_image_rejects_non_image_bytes() {
+        let dir = temp_dir("nonimage");
+        let path = dir.join("fake");
+        std::fs::write(&path, b"not an image at all").unwrap();
+        assert!(view_image_data_url(&path).is_err());
+        // A stored attachment that is not an image is never forwarded.
+        let store = MomentsStore::open(&dir).unwrap();
+        let input = crate::moments_store::ImageInput {
+            name: "x.txt".into(),
+            thumb: "data:image/png;base64,AAAA".into(),
+            data_url: format!("data:image/png;base64,{}", crate::base64::encode(b"plain text")),
+        };
+        let post = store.create("alice", &public_post(vec![input])).unwrap();
+        assert!(serve_image_request(
+            &store,
+            "alice",
+            "bob",
+            &post.id,
+            &post.images[0].id
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn only_bounded_image_responses_are_accepted() {
+        assert!(valid_image_data_url("data:image/png;base64,AAAA"));
+        assert!(!valid_image_data_url("data:text/html;base64,AAAA"));
+        assert!(!valid_image_data_url("javascript:alert(1)"));
+        assert!(!valid_image_data_url(&format!(
+            "data:image/png;base64,{}",
+            "A".repeat(MAX_IMAGE_DATA_URL)
+        )));
+    }
+
+    #[test]
+    fn cached_image_must_belong_to_a_cached_post() {
+        let store = MomentsStore::open(&temp_dir("target")).unwrap();
+        let post = store.create("carol-sync-test", &public_post(vec![png_input()])).unwrap();
+        let peer = "carol-sync-test";
+        {
+            let mut guard = cache().lock().unwrap();
+            guard.insert(peer.to_owned(), vec![post.clone()]);
+        }
+        assert!(cached_image_target(peer, &post.id, &post.images[0].id));
+        assert!(!cached_image_target(peer, &post.id, "deadbeef"));
+        assert!(!cached_image_target(peer, "other-post", &post.images[0].id));
+        assert!(!cached_image_target("someone-else", &post.id, &post.images[0].id));
+        if let Ok(mut guard) = cache().lock() {
+            guard.remove(peer);
+        }
     }
 }

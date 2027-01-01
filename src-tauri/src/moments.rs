@@ -305,7 +305,9 @@ pub fn v1_moments_image_path(
     if post.author != me {
         return Err("只能打开自己发布的原图".into());
     }
-    Ok(guard.image_path(&post_id, &image_id).to_string_lossy().into_owned())
+    guard
+        .image_path(&post_id, &image_id)
+        .map(|path| path.to_string_lossy().into_owned())
 }
 
 /// Reads a local image file into a data URL for the composer. The path comes
@@ -414,7 +416,7 @@ pub fn v1_moments_original_image(
         if post.as_ref().map(|p| p.author.clone()) != Some(me.clone()) {
             return Err("只能打开自己发布的原图".into());
         }
-        guard.image_path(&post_id, &image_id)
+        guard.image_path(&post_id, &image_id)?
     };
     moments_sync::read_bounded_image(&guarded)
 }

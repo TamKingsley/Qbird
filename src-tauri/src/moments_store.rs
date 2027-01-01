@@ -160,6 +160,17 @@ fn invalid(reason: &str) -> String {
     reason.to_owned()
 }
 
+/// Attachment/folder ids are generated locally as 32 lowercase hex chars.
+/// Anything that could act as a path component (`..`, separators, drive
+/// letters, NUL) is rejected before it ever reaches the filesystem.
+fn is_safe_component(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 pub struct MomentsStore {
     conn: Connection,
     data_dir: PathBuf,
@@ -681,11 +692,30 @@ impl MomentsStore {
             .collect())
     }
 
-    pub fn image_path(&self, post_id: &str, image_id: &str) -> PathBuf {
-        self.data_dir
+    /// Resolves the on-disk path of one image. The image must belong to the
+    /// post (`post_images` row) and both ids must be plain path components, so
+    /// a remote `ImageRequest` can never escape the attachments folder.
+    pub fn image_path(&self, post_id: &str, image_id: &str) -> Result<PathBuf, String> {
+        if !is_safe_component(post_id) || !is_safe_component(image_id) {
+            return Err(invalid("图片编号无效"));
+        }
+        let owned = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM post_images WHERE id = ?1 AND post_id = ?2",
+                params![image_id, post_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if owned.is_none() {
+            return Err(invalid("图片不存在"));
+        }
+        Ok(self
+            .data_dir
             .join("moments_attachments")
             .join(post_id)
-            .join(image_id)
+            .join(image_id))
     }
 
     /// Local view preferences. Only the owner's own settings and read cursors
@@ -713,6 +743,17 @@ impl MomentsStore {
     fn import_posts(&self, posts: &[MomentPost]) -> Result<(), String> {
         let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
         for post in posts {
+            // Ids double as path components (`moments_attachments/<post_id>/<image_id>`),
+            // so an archive with traversal-shaped ids must be rejected up front.
+            if !is_safe_component(&post.id) {
+                return Err(invalid("归档中包含无效的动态编号"));
+            }
+            if post.images.iter().any(|image| !is_safe_component(&image.id)) {
+                return Err(invalid("归档中包含无效的图片编号"));
+            }
+            if post.comments.iter().any(|comment| !is_safe_component(&comment.id)) {
+                return Err(invalid("归档中包含无效的评论编号"));
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO posts(id, author, text, visibility, groups_json, allowed_json, created_at, deleted_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -856,7 +897,96 @@ mod tests {
             vec![0, 1, 2]
         );
         assert_eq!(store.list().unwrap().len(), 1);
-        assert!(store.image_path(&post.id, &post.images[0].id).exists());
+        assert!(store
+            .image_path(&post.id, &post.images[0].id)
+            .unwrap()
+            .exists());
+    }
+
+    #[test]
+    fn image_path_rejects_traversal_and_foreign_images() {
+        let dir = temp_dir("pathcheck");
+        let store = MomentsStore::open(&dir).unwrap();
+        let post = store
+            .create(
+                "alice",
+                &NewMoment {
+                    text: "x".into(),
+                    visibility: "public".into(),
+                    groups: vec![],
+                    allowed: vec![],
+                    images: vec![image()],
+                },
+            )
+            .unwrap();
+        let other = store
+            .create(
+                "alice",
+                &NewMoment {
+                    text: "y".into(),
+                    visibility: "public".into(),
+                    groups: vec![],
+                    allowed: vec![],
+                    images: vec![image()],
+                },
+            )
+            .unwrap();
+        let own_id = post.images[0].id.clone();
+        assert!(store.image_path(&post.id, &own_id).unwrap().exists());
+        for bad in [
+            "../../identity.bin",
+            "../../../workspace.json",
+            "..",
+            r"..\..\identity.bin",
+            &format!("{own_id}/x"),
+            "sub/dir",
+            "",
+        ] {
+            assert!(
+                store.image_path(&post.id, bad).is_err(),
+                "image id should be rejected: {bad:?}"
+            );
+        }
+        assert!(store.image_path("../../..", &own_id).is_err());
+        // An image id that exists but belongs to a different post.
+        assert!(store.image_path(&post.id, &other.images[0].id).is_err());
+        // A well-formed id that was never stored.
+        assert!(store
+            .image_path(&post.id, "00000000000000000000000000000000")
+            .is_err());
+    }
+
+    #[test]
+    fn import_rejects_path_traversal_ids() {
+        let dir = temp_dir("import-traversal");
+        let store = MomentsStore::open(&dir).unwrap();
+        store
+            .create(
+                "alice",
+                &NewMoment {
+                    text: "x".into(),
+                    visibility: "public".into(),
+                    groups: vec![],
+                    allowed: vec![],
+                    images: vec![image()],
+                },
+            )
+            .unwrap();
+        let mut archive: MomentsArchive =
+            serde_json::from_str(&store.export_json().unwrap()).unwrap();
+        archive.exporter = "alice".into();
+        let mut bad_post = archive.posts[0].clone();
+        bad_post.id = "../../../escaped".into();
+        archive.posts.push(bad_post);
+        let json = serde_json::to_string(&archive).unwrap();
+        assert!(store.import_json(&json, "alice").is_err());
+
+        let mut archive: MomentsArchive =
+            serde_json::from_str(&store.export_json().unwrap()).unwrap();
+        archive.exporter = "alice".into();
+        archive.posts[0].images[0].id = "../../../escaped".into();
+        let json = serde_json::to_string(&archive).unwrap();
+        assert!(store.import_json(&json, "alice").is_err());
     }
 
     #[test]
