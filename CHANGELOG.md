@@ -8,6 +8,41 @@ translation. Release notes are taken from the matching `## [X.Y.Z]` section.
 
 ## [Unreleased]
 
+## [0.2.8] - 2027-01-01
+
+This release fixes the squeezed rail avatar and the team logo upload flow, raises the main window's minimum height so the rail can no longer be clipped, and closes fourteen security and stability gaps across moments, tasks, groups, workspace tabs, QRoost, the probe service and leftover IPC commands.
+
+本次更新修复导航栏头像被压缩与团队 Logo 上传裁切问题，抬高主窗口最小高度避免侧栏被截断，并修补朋友圈、任务、群组、工作区网页标签、QRoost、探针服务与遗留 IPC 命令上的十四项安全与稳定性问题。
+
+### Added / 新增
+
+- The team branding section shows an 88x88 live preview of the selected logo and explains the crop step; the logo is picked with the same interactive cropper as the profile avatar (drag to reposition, wheel or slider to zoom, confirm or cancel).
+- 「团队与品牌」新增 88×88 Logo 实时预览并说明裁切方式；团队 Logo 改走与个人头像一致的交互式裁剪（拖动定位、滚轮或滑块缩放，确认或取消）。
+
+### Fixed / 修复
+
+- The rail avatar stays 42x42 and rail icons keep their size on short windows. The main window minimum height is now 600px (was 480px), the rail spacing was tightened so all seven nav entries fit, and the rail scrolls instead of compressing if a platform forces a smaller frame.
+- 窗口较矮时导航栏头像保持 42×42 方形、图标不再被压扁；主窗口最小高度由 480px 提升到 600px，导航栏间距收紧使七个入口全部放得下，被系统强制更矮时改为滚动而非压缩。
+- The "Choose logo" button no longer clips its label and drops the trailing ellipsis.
+- 「选择 Logo」按钮不再裁切文字，并去掉了省略号。
+- Moments: only the post author can invalidate a cached post, snapshot posts must belong to the sending author, malformed ids and actors are dropped, thumbnails are bounded data:image URLs only, and comment/reply placeholder text is escaped.
+- 朋友圈：只有帖主能作废缓存帖，快照帖必须属于发送者本人，畸形 ID 与账号被丢弃，缩略图仅接受受限的 data:image 地址，评论/回复占位符文字已转义。
+- Tasks: sync events must come from the authenticated peer and can no longer replace the roster; remote comments are bound to their author and task, subtasks are role-gated and scoped to their parent, snapshots reject malformed ids and fingerprints, non-ASCII fingerprints truncate on character boundaries, and the report preview iframe is sandboxed.
+- 任务：同步事件必须来自认证对端且不能替换成员名单；远端评论绑定作者与任务，子任务按角色限制并限定所属任务，快照拒绝畸形 ID 与指纹，非 ASCII 指纹按字符边界截断，报告预览 iframe 加沙箱。
+- Groups: relayed history attributed to non-members is rejected; group avatars are served only to active members.
+- 群组：拒绝归属非成员的转发历史；群头像仅对当前活跃成员返回。
+- Workspace web tabs: the sandbox no longer grants same-origin, loopback and tauri.localhost embeds are rejected, and markdown link URLs no longer double-escape ampersands.
+- 工作区网页标签：沙箱去掉 same-origin 权限并拒绝回环与 tauri.localhost 嵌入，Markdown 链接 URL 不再双重转义 &。
+- QRoost: refresh targets are keyed by peer and address separately instead of packing both into one string.
+- QRoost：刷新目标改用「对端 + 地址」二元组，不再拼成一个字符串。
+- Probe service: active connection slots are capped globally and per IP, and pending probe requests are rate-limited per IP and expire after seven days.
+- 探针服务：限制全局与单 IP 活跃连接槽位，限制单 IP 待处理探针请求并在七天后过期。
+
+### Removed / 移除
+
+- Removed the unused `v1_notes_read_json` and `v1_notes_write_json` IPC commands. Notes backup already uses the password-protected `.qnote` archive; the old helpers let the webview read or overwrite any `.json` path on disk.
+- 移除不再使用的 `v1_notes_read_json` 与 `v1_notes_write_json` IPC 命令。便签备份已改用带密码的 `.qnote` 归档；旧助手允许网页端读取或覆盖磁盘上任意 `.json` 路径。
+
 ## [0.2.7] - 2026-12-22
 
 This release keeps exited groups and removed contacts reachable with their history intact, reworks the contacts page around status chips and retained archives, adds typing hints and a clearer online indicator, and hardens group invitation and hidden-conversation behavior.
