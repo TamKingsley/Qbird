@@ -1,15 +1,40 @@
 //! Bounded listener for first-contact probes and optional authenticated chat.
-use std::{collections::BTreeMap, io, net::{Shutdown, TcpListener, TcpStream}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, thread::{self, JoinHandle}, time::{Duration, Instant}};
+use std::{collections::BTreeMap, io, net::{IpAddr, Shutdown, TcpListener, TcpStream}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 use rcgen::{KeyPair, PublicKeyData};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use crate::{chat_transport, discovery::Discovery, identity::Identity, probe, storage::Store};
 
 const MAX_ACTIVE: usize = 8;
+/// A single source address may hold at most this many handshake slots, so one
+/// LAN host opening idle sockets cannot starve every other peer's probe/chat.
+const MAX_ACTIVE_PER_IP: usize = 2;
 const MAX_PENDING: usize = 128;
+/// Per-source cap for unverified probe requests, plus how long a pending
+/// request stays before it is considered stale and purged.
+const MAX_PENDING_PER_IP: usize = 16;
+const PENDING_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 
 type ServiceResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
-type Connections = Arc<Mutex<BTreeMap<usize, TcpStream>>>;
+
+struct ActiveConnection {
+    socket: TcpStream,
+    ip: IpAddr,
+}
+
+type Connections = Arc<Mutex<BTreeMap<usize, ActiveConnection>>>;
+
+/// Picks a free handshake slot for `ip`, or `None` when the global limit or
+/// the per-source limit is reached. `occupancy` is `(slot, owner ip)`.
+fn connection_slot(occupancy: &[(usize, IpAddr)], ip: IpAddr) -> Option<usize> {
+    if occupancy.len() >= MAX_ACTIVE {
+        return None;
+    }
+    if occupancy.iter().filter(|(_, existing)| *existing == ip).count() >= MAX_ACTIVE_PER_IP {
+        return None;
+    }
+    (0..MAX_ACTIVE).find(|id| !occupancy.iter().any(|(used, _)| used == id))
+}
 
 struct ConnectionGuard {
     id: usize,
@@ -24,7 +49,7 @@ impl Drop for ConnectionGuard {
 
 fn shutdown_connections(connections: &Connections) {
     if let Ok(connections) = connections.lock() {
-        for socket in connections.values() { let _ = socket.shutdown(Shutdown::Both); }
+        for entry in connections.values() { let _ = entry.socket.shutdown(Shutdown::Both); }
     }
 }
 
@@ -32,6 +57,43 @@ fn shutdown_connections(connections: &Connections) {
 pub struct ProbeRequest {
     pub fingerprint: String,
     pub remote_ip: String,
+    /// Unix seconds when the request was recorded; used only to expire stale
+    /// entries, never exposed to the UI.
+    #[serde(skip)]
+    pub seen_at: i64,
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Records an unverified manual probe request, enforcing both the global
+/// pending cap and a per-source cap, and purging stale entries first so an
+/// unverified peer cannot pin the list forever.
+fn record_probe_request(
+    requests: &mut BTreeMap<String, ProbeRequest>,
+    fingerprint: &str,
+    remote_ip: &str,
+    now: i64,
+) {
+    requests.retain(|_, item| now.saturating_sub(item.seen_at) < PENDING_TTL_SECS);
+    if !requests.contains_key(fingerprint) {
+        let from_ip = requests.values().filter(|item| item.remote_ip == remote_ip).count();
+        if requests.len() >= MAX_PENDING || from_ip >= MAX_PENDING_PER_IP {
+            return;
+        }
+    }
+    requests.insert(
+        fingerprint.to_owned(),
+        ProbeRequest {
+            fingerprint: fingerprint.to_owned(),
+            remote_ip: remote_ip.to_owned(),
+            seen_at: now,
+        },
+    );
 }
 
 #[cfg(all(test, windows))]
@@ -215,10 +277,12 @@ mod tests {
         use std::io::Read;
         let service = ProbeService::start(identity("bounded"), 0).unwrap();
         let address = format!("127.0.0.1:{}", service.port());
-        let mut clients: Vec<TcpStream> = (0..MAX_ACTIVE).map(|_| TcpStream::connect(&address).unwrap()).collect();
+        // A single source address may hold at most MAX_ACTIVE_PER_IP slots and
+        // cannot occupy the global pool on its own.
+        let mut clients: Vec<TcpStream> = (0..MAX_ACTIVE_PER_IP).map(|_| TcpStream::connect(&address).unwrap()).collect();
         let deadline = Instant::now() + Duration::from_secs(3);
-        while service.connections.lock().unwrap().len() < MAX_ACTIVE && Instant::now() < deadline { thread::sleep(Duration::from_millis(10)); }
-        assert_eq!(service.connections.lock().unwrap().len(), MAX_ACTIVE);
+        while service.connections.lock().unwrap().len() < MAX_ACTIVE_PER_IP && Instant::now() < deadline { thread::sleep(Duration::from_millis(10)); }
+        assert_eq!(service.connections.lock().unwrap().len(), MAX_ACTIVE_PER_IP);
         let mut excess = TcpStream::connect(&address).unwrap();
         excess.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut buffer = [0u8; 1];
@@ -227,14 +291,59 @@ mod tests {
             Err(e) if matches!(e.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted) => {},
             result => panic!("excess connection was not closed: {result:?}"),
         }
+        assert_eq!(service.connections.lock().unwrap().len(), MAX_ACTIVE_PER_IP);
         drop(clients.pop());
         let deadline = Instant::now() + Duration::from_secs(3);
-        while service.connections.lock().unwrap().len() == MAX_ACTIVE && Instant::now() < deadline { thread::sleep(Duration::from_millis(10)); }
-        assert_eq!(service.connections.lock().unwrap().len(), MAX_ACTIVE - 1);
+        while service.connections.lock().unwrap().len() >= MAX_ACTIVE_PER_IP && Instant::now() < deadline { thread::sleep(Duration::from_millis(10)); }
+        assert_eq!(service.connections.lock().unwrap().len(), MAX_ACTIVE_PER_IP - 1);
         clients.push(TcpStream::connect(&address).unwrap());
         let deadline = Instant::now() + Duration::from_secs(3);
-        while service.connections.lock().unwrap().len() < MAX_ACTIVE && Instant::now() < deadline { thread::sleep(Duration::from_millis(10)); }
-        assert_eq!(service.connections.lock().unwrap().len(), MAX_ACTIVE);
+        while service.connections.lock().unwrap().len() < MAX_ACTIVE_PER_IP && Instant::now() < deadline { thread::sleep(Duration::from_millis(10)); }
+        assert_eq!(service.connections.lock().unwrap().len(), MAX_ACTIVE_PER_IP);
+    }
+
+    #[test]
+    fn connection_slots_cap_global_and_per_ip_pools() {
+        let ip = |n: u8| IpAddr::from([127, 0, 0, n]);
+        let mut occ: Vec<(usize, IpAddr)> = Vec::new();
+        for _ in 0..MAX_ACTIVE_PER_IP {
+            let id = connection_slot(&occ, ip(1)).expect("slot within per-ip cap");
+            assert!(!occ.iter().any(|(used, _)| *used == id));
+            occ.push((id, ip(1)));
+        }
+        assert!(connection_slot(&occ, ip(1)).is_none(), "same ip is capped");
+        let id = connection_slot(&occ, ip(2)).expect("a different ip still gets a slot");
+        occ.push((id, ip(2)));
+        let mut next = 3u8;
+        while occ.len() < MAX_ACTIVE {
+            let id = connection_slot(&occ, ip(next)).expect("global capacity remains");
+            occ.push((id, ip(next)));
+            next += 1;
+        }
+        assert!(connection_slot(&occ, ip(99)).is_none(), "global cap is enforced");
+        let (freed, _) = occ.remove(0);
+        assert_eq!(connection_slot(&occ, ip(99)), Some(freed), "released slot is reused");
+    }
+
+    #[test]
+    fn pending_probe_requests_are_rate_limited_per_ip_and_expire() {
+        let mut requests = BTreeMap::new();
+        for i in 0..(MAX_PENDING_PER_IP + 4) {
+            record_probe_request(&mut requests, &format!("fp-{i}"), "192.0.2.10", 1_000);
+        }
+        assert_eq!(requests.len(), MAX_PENDING_PER_IP, "per-ip pending cap holds");
+        // Another source address is unaffected by the first one's flood.
+        record_probe_request(&mut requests, "fp-other", "192.0.2.11", 1_000);
+        assert_eq!(requests.len(), MAX_PENDING_PER_IP + 1);
+        // A known fingerprint refreshes in place without consuming a new slot.
+        record_probe_request(&mut requests, "fp-0", "192.0.2.10", 1_100);
+        assert_eq!(requests.len(), MAX_PENDING_PER_IP + 1);
+        assert_eq!(requests.get("fp-0").unwrap().seen_at, 1_100);
+        // Stale entries expire on the next insert, freeing their slots.
+        let later = 1_100 + PENDING_TTL_SECS + 1;
+        record_probe_request(&mut requests, "fp-fresh", "192.0.2.12", later);
+        assert_eq!(requests.len(), 1);
+        assert!(requests.contains_key("fp-fresh"));
     }
 
     #[test]
@@ -374,9 +483,13 @@ impl ProbeService {
                         let cloned = match socket.try_clone() { Ok(socket) => socket, Err(_) => continue };
                         let id = {
                             let Ok(mut connections) = thread_connections.lock() else { continue };
-                            if thread_stopping.load(Ordering::Acquire) || connections.len() >= MAX_ACTIVE { continue; }
-                            let Some(id) = (0..MAX_ACTIVE).find(|id| !connections.contains_key(id)) else { continue };
-                            connections.insert(id, cloned);
+                            if thread_stopping.load(Ordering::Acquire) { continue; }
+                            let occupancy: Vec<(usize, IpAddr)> = connections
+                                .iter()
+                                .map(|(slot, entry)| (*slot, entry.ip))
+                                .collect();
+                            let Some(id) = connection_slot(&occupancy, remote.ip()) else { continue };
+                            connections.insert(id, ActiveConnection { socket: cloned, ip: remote.ip() });
                             id
                         };
                         let guard = ConnectionGuard { id, connections: Arc::clone(&thread_connections) };
@@ -468,9 +581,12 @@ impl ProbeService {
                                             probe::ProbeKind::Manual => {
                                                 if !stopping.load(Ordering::Acquire) {
                                                     if let Ok(mut requests) = requests.lock() {
-                                                        if requests.len() < MAX_PENDING || requests.contains_key(&fingerprint) {
-                                                            requests.insert(fingerprint.clone(), ProbeRequest { fingerprint, remote_ip: remote.ip().to_string() });
-                                                        }
+                                                        record_probe_request(
+                                                            &mut requests,
+                                                            &fingerprint,
+                                                            &remote.ip().to_string(),
+                                                            unix_now(),
+                                                        );
                                                     }
                                                 }
                                             }
