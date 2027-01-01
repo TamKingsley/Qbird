@@ -278,6 +278,10 @@ pub fn handle_incoming(json: &str, from_peer: &str, self_id: &str) -> bool {
             if !is_verified(&author) {
                 return false;
             }
+            // The whole snapshot belongs to `author`'s bucket. Drop any post
+            // that claims a different author (impersonating a third contact)
+            // or carries malformed/oversized fields.
+            let posts = sanitize_snapshot_posts(&author, posts);
             let new_count = {
                 let previous = cache()
                     .lock()
@@ -523,6 +527,38 @@ fn emit_image(post_id: &str, image_id: &str) {
         });
         let _ = app.emit("qbird://moments-image", payload);
     }
+}
+
+/// Upper bound for one thumbnail data URL in a received snapshot: base64 of
+/// `MAX_THUMB_BYTES` plus the MIME prefix and a little headroom.
+const MAX_THUMB_DATA_URL: usize = 40 * 1024;
+
+/// Keeps only the posts that really belong to the snapshot's authenticated
+/// author and are structurally sound. A peer must not be able to show a post
+/// under another contact's name (the UI picks avatar/name from `post.author`),
+/// carry traversal-shaped ids, or smuggle non-image `thumb` URLs into `<img>`.
+fn sanitize_snapshot_posts(author: &str, posts: Vec<MomentPost>) -> Vec<MomentPost> {
+    use crate::moments_store::{is_safe_component, MAX_IMAGES, MAX_TEXT};
+    posts
+        .into_iter()
+        .filter(|post| {
+            post.author == author
+                && is_safe_component(&post.id)
+                && post.text.chars().count() <= MAX_TEXT
+                && post.images.len() <= MAX_IMAGES
+                && post.images.iter().all(|image| {
+                    is_safe_component(&image.id)
+                        && (image.thumb.is_empty()
+                            || (image.thumb.starts_with("data:image/")
+                                && image.thumb.len() <= MAX_THUMB_DATA_URL))
+                })
+                && post.likes.iter().all(|like| is_safe_component(&like.actor))
+                && post
+                    .comments
+                    .iter()
+                    .all(|comment| is_safe_component(&comment.id) && is_safe_component(&comment.actor))
+        })
+        .collect()
 }
 
 /// Shrinks a snapshot to a byte budget by removing the oldest posts (the array
@@ -883,5 +919,87 @@ mod tests {
         if let Ok(mut guard) = cache().lock() {
             guard.remove(peer);
         }
+    }
+
+    fn snapshot_post(id: &str, author: &str) -> MomentPost {
+        MomentPost {
+            id: id.into(),
+            author: author.into(),
+            text: "hello".into(),
+            visibility: "friends".into(),
+            groups: vec![],
+            allowed: vec![],
+            images: vec![],
+            likes: vec![],
+            comments: vec![],
+            created_at: 1,
+            deleted_at: None,
+        }
+    }
+
+    #[test]
+    fn snapshot_posts_must_belong_to_the_sending_author() {
+        // Regression: a verified friend could plant a post authored by a third
+        // contact; the UI renders avatar/name from `post.author`.
+        let mine = snapshot_post("abc123", "alice");
+        let spoofed = snapshot_post("def456", "carol");
+        let kept = sanitize_snapshot_posts("alice", vec![mine.clone(), spoofed]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, mine.id);
+        assert!(kept.iter().all(|post| post.author == "alice"));
+    }
+
+    #[test]
+    fn snapshot_posts_drop_malformed_ids_and_unsafe_thumbs() {
+        let mut image_bad = snapshot_post("post-img", "alice");
+        image_bad.images.push(crate::moments_store::PostImage {
+            id: "../escape".into(),
+            position: 0,
+            name: "x.png".into(),
+            sha256: String::new(),
+            thumb: "data:image/jpeg;base64,AAAA".into(),
+        });
+        let mut thumb_js = snapshot_post("post-thumb", "alice");
+        thumb_js.images.push(crate::moments_store::PostImage {
+            id: "img1".into(),
+            position: 0,
+            name: "x.jpg".into(),
+            sha256: String::new(),
+            thumb: "javascript:alert(1)".into(),
+        });
+        let mut traversal = snapshot_post("../post", "alice");
+        traversal.id = "../post".into();
+        let mut too_many = snapshot_post("post-many", "alice");
+        for i in 0..(crate::moments_store::MAX_IMAGES + 1) {
+            too_many.images.push(crate::moments_store::PostImage {
+                id: format!("img{i}"),
+                position: i as i32,
+                name: "x.png".into(),
+                sha256: String::new(),
+                thumb: "data:image/jpeg;base64,AAAA".into(),
+            });
+        }
+        let mut bad_actor = snapshot_post("post-actor", "alice");
+        bad_actor.likes.push(crate::moments_store::MomentLike {
+            actor: "bad actor".into(),
+            created_at: 1,
+        });
+        let mut bad_comment = snapshot_post("post-comment", "alice");
+        bad_comment.comments.push(crate::moments_store::MomentComment {
+            id: "../c1".into(),
+            actor: "bob".into(),
+            body: "hi".into(),
+            reply_to: String::new(),
+            created_at: 1,
+            deleted_at: None,
+        });
+        let good = snapshot_post("post-good", "alice");
+
+        let kept = sanitize_snapshot_posts(
+            "alice",
+            vec![image_bad, thumb_js, traversal, too_many, bad_actor, bad_comment, good],
+        );
+        assert_eq!(kept.len(), 1, "only the well-formed post survives");
+        assert_eq!(kept[0].id, "post-good");
     }
 }

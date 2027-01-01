@@ -163,7 +163,7 @@ fn invalid(reason: &str) -> String {
 /// Attachment/folder ids are generated locally as 32 lowercase hex chars.
 /// Anything that could act as a path component (`..`, separators, drive
 /// letters, NUL) is rejected before it ever reaches the filesystem.
-fn is_safe_component(value: &str) -> bool {
+pub(crate) fn is_safe_component(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && value
