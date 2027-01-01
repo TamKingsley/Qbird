@@ -429,6 +429,9 @@ function photosHtml(post: Post): string {
 function postCard(post: Post): string {
   const mine = post.author === me;
   const liked = post.likes.some((like) => like.actor === me);
+  // Reply target display names come from peers; escape before embedding in the
+  // placeholder attribute so quotes cannot break out of the tag.
+  const replyingTo = replyTarget?.postId === post.id ? replyTarget.name : "";
   return `
     <article class="moments-post" data-post="${escapeText(post.id)}">
       <div class="moments-post-head">
@@ -480,7 +483,7 @@ function postCard(post: Post): string {
             : ""
         }
         <div class="moments-comment-input-row">
-          <input type="text" maxlength="500" data-comment-input="${escapeText(post.id)}" placeholder="${replyTarget?.postId === post.id ? t("回复") + " " + replyTarget.name + "…" : t("说点什么…")}">
+          <input type="text" maxlength="500" data-comment-input="${escapeText(post.id)}" placeholder="${replyingTo ? escapeText(`${t("回复")} ${replyingTo}…`) : t("说点什么…")}">
           <button class="moments-btn" data-action="send-comment" data-post="${escapeText(post.id)}">${t("发送")}</button>
         </div>
       </div>

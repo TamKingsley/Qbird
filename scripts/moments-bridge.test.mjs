@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { shouldRaiseBadge, isAnimatedImageMime, isHeicMime } from "../src/moments_bridge.ts";
 
@@ -62,4 +63,25 @@ test("visibility matrix: private is author-only, specified is exact list", () =>
   assert.equal(canView({ ...base, visibility: "specified", allowed: ["bob"] }, "carol"), false);
   assert.equal(canView({ ...base, visibility: "groups", groups: ["team"] }, "team"), true);
   assert.equal(canView({ ...base, visibility: "groups", groups: ["team"] }, "other"), false);
+});
+
+test("reply placeholder escapes the peer-provided display name", () => {
+  // Regression: the comment input interpolated replyTarget.name raw into a
+  // double-quoted HTML attribute, so a `"` in a display name broke the tag.
+  const src = readFileSync(new URL("../src/moments_window.ts", import.meta.url), "utf8");
+  const lines = src
+    .split("\n")
+    .filter((line) => line.includes("<input") && line.includes("data-comment-input"));
+  assert.equal(lines.length, 1, "exactly one comment input template");
+  const line = lines[0];
+  assert.match(
+    line,
+    /placeholder="\$\{replyingTo \? escapeText\(/,
+    "placeholder wraps the reply label",
+  );
+  assert.doesNotMatch(line, /replyTarget\.name \+/, "raw name must not be concatenated");
+  assert.match(
+    src,
+    /const replyingTo = replyTarget\?\.postId === post\.id \? replyTarget\.name : "";/,
+  );
 });
