@@ -173,3 +173,14 @@ test("every archive export discloses identity binding and legacy incompatibility
   assert.match(main, /status\.backupGenerated[\s\S]{0,160}id: shortId/);
   assert.doesNotMatch(main, /兼容旧版文字档案/);
 });
+
+test("legacy plain-json notes commands stay unregistered and undefined", () => {
+  const lib = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+  const notes = readFileSync(new URL("../src-tauri/src/notes.rs", import.meta.url), "utf8");
+  // Notes backup moved to the password-protected .qnote archive
+  // (v1_data_archive_export / v1_data_archive_import). The old helpers read and
+  // overwrote any user-chosen .json path on disk, had no caller left in the UI,
+  // and only widened the IPC surface, so they must not come back.
+  assert.doesNotMatch(lib, /notes::v1_notes_read_json|notes::v1_notes_write_json/);
+  assert.doesNotMatch(notes, /pub fn v1_notes_read_json|pub fn v1_notes_write_json/);
+});
