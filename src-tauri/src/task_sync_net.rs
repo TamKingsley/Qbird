@@ -132,13 +132,25 @@ pub fn handle_incoming(event_json: &str, from_peer: &str) -> bool {
         Ok(event) => event,
         Err(_) => return false,
     };
+    // Authenticity: the P2P transport already authenticated `from_peer` with a
+    // pinned certificate fingerprint (mutual TLS). An event is only accepted
+    // when it claims to come from that very identity, so a member cannot act
+    // as the initiator or as another peer just by writing their fingerprint
+    // into the event.
+    if !actor_matches_peer(&event, from_peer) {
+        return false;
+    }
     // Only the task's members receive this event; re-check on receipt so a
     // removed peer's stale routing cannot inject data. Bootstrap events
-    // (`create`, or `member_add` with a task snapshot) are exempt: the recipient
-    // has no roster yet, and the payload itself is validated and installed by
-    // task_sync::receive. Previously member_add was not exempt, so a newly added
-    // peer discarded the very event that would have materialised its task.
-    if !bypasses_membership_check(&event) {
+    // (`create`, or `member_add` with a task snapshot) are exempt only while
+    // the task does not exist locally yet: on an existing task they would be
+    // a way to splice a new roster into a live task.
+    let bootstrap = {
+        let Ok(guard) = store.lock() else { return false };
+        let known = guard.get(&event.task_id).ok().flatten().is_some();
+        !known && bypasses_membership_check(&event)
+    };
+    if !bootstrap {
         let is_member = {
             let Ok(guard) = store.lock() else { return false };
             guard.members(&event.task_id).map(|members| {
@@ -149,7 +161,9 @@ pub fn handle_incoming(event_json: &str, from_peer: &str) -> bool {
     }
 
     let validator = crate::task_sync::SyncValidator {
-        verify_signature: |_actor, sig| !sig.is_empty(),
+        // `signature` is a required marker for permission ops; authenticating
+        // the actor is done by binding it to the TLS-authenticated peer above.
+        verify_signature: |actor, sig| actor == from_peer && !sig.is_empty(),
     };
     let applied = {
         let Ok(mut guard) = store.lock() else { return false };
@@ -165,6 +179,12 @@ pub fn handle_incoming(event_json: &str, from_peer: &str) -> bool {
         notify_changed();
     }
     true // Ack even duplicates/stale events so the sender can drop them.
+}
+
+/// Admission check for a received task event: the claimed actor must be the
+/// peer the transport authenticated on this connection.
+fn actor_matches_peer(event: &crate::task_store::TaskEvent, from_peer: &str) -> bool {
+    !from_peer.is_empty() && event.actor_fingerprint == from_peer
 }
 
 /// Pull the human-readable comment body out of a `comment_add` payload.
@@ -267,6 +287,19 @@ mod tests {
     fn null_task_snapshot_does_not_bypass_membership() {
         let payload = r#"{"_kind":"member_add","_data":"new-peer","_task":null}"#;
         assert!(!bypasses_membership_check(&event("member_add", payload)));
+    }
+
+    #[test]
+    fn actor_must_match_the_authenticated_peer() {
+        let owner = event("update", "{}");
+        assert!(actor_matches_peer(&owner, "owner"));
+        // Impersonating another fingerprint over our own connection fails.
+        assert!(!actor_matches_peer(&owner, "someone-else"));
+        assert!(!actor_matches_peer(&owner, ""));
+        let mut empty = owner.clone();
+        empty.actor_fingerprint.clear();
+        assert!(!actor_matches_peer(&empty, ""));
+        assert!(!actor_matches_peer(&empty, "owner"));
     }
 
     #[test]

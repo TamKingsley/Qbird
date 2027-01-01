@@ -54,6 +54,8 @@ pub enum RejectReason {
     NotInitiator,
     NotAuthor,
     UnknownTask,
+    TaskExists,
+    InvalidActor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,16 +64,49 @@ pub enum ApplyResult {
     Rejected(RejectReason),
 }
 
-/// A minimal signature check. In production the signature is produced with the
-/// initiator's identity key and verified here; the interface is kept as a
-/// closure so the crypto wiring can be supplied without coupling this module
-/// to a specific key format. `None` verifier means "accept any non-empty sig",
-/// used by tests and by the local trusted-network build step.
+/// A signature check hook. Event authenticity is established by the mutual-TLS
+/// transport (pinned certificate fingerprint == `from_peer`, and
+/// `task_sync_net::handle_incoming` requires `actor_fingerprint == from_peer`).
+/// `TaskEvent.signature` is still required for permission ops and passed to
+/// this hook so real per-event signing can be plugged in once peer public keys
+/// are available outside a live session. There is no permissive default:
+/// callers must supply the check.
 pub struct SyncValidator<F>
 where
     F: Fn(&str, &str) -> bool,
 {
     pub verify_signature: F,
+}
+
+/// True when the carried bootstrap snapshot names `actor` as its owner and
+/// initiator. A snapshot may only materialise a task on another replica when
+/// the authenticated sender is the creator, so a peer cannot plant a task with
+/// an arbitrary roster or crown itself through someone else's snapshot.
+fn snapshot_owned_by(event: &TaskEvent, payload: &serde_json::Value) -> bool {
+    let task_snapshot = payload.get("_task").or_else(|| {
+        payload
+            .get("_kind")
+            .and_then(|kind| kind.as_str())
+            .filter(|kind| *kind == "task")
+            .and_then(|_| payload.get("_data"))
+    });
+    if let Some(owner) = task_snapshot
+        .and_then(|snapshot| snapshot.get("ownerFingerprint"))
+        .and_then(|v| v.as_str())
+    {
+        if owner != event.actor_fingerprint {
+            return false;
+        }
+    }
+    match payload.get("_members").and_then(|v| v.as_array()) {
+        Some(members) if !members.is_empty() => members.iter().any(|member| {
+            member.get("fingerprint").and_then(|v| v.as_str())
+                == Some(event.actor_fingerprint.as_str())
+                && member.get("role").and_then(|v| v.as_str()) == Some("initiator")
+        }),
+        // Legacy senders may omit the roster; the owner check above applies.
+        _ => true,
+    }
 }
 
 /// Validate a received event against current local state. Pure decision — does
@@ -87,24 +122,40 @@ where
     if store.has_event(&event.id)? {
         return Ok(ApplyResult::Rejected(RejectReason::Duplicate));
     }
+    if event.actor_fingerprint.is_empty() {
+        return Ok(ApplyResult::Rejected(RejectReason::InvalidActor));
+    }
     // A `create` event (or a `member_add` carrying a task snapshot) legitimately
     // arrives before the local task exists; let it through so apply_remote_entity
     // can materialise the task. Other ops still require the task to be present.
     let payload: serde_json::Value =
         serde_json::from_str(&event.payload).unwrap_or(serde_json::Value::Null);
+    let task_known = store.get(&event.task_id)?.is_some();
     let carries_snapshot = event.op == "create"
         || (event.op == "member_add" && payload.get("_task").is_some_and(|v| !v.is_null()));
-    if !carries_snapshot && store.get(&event.task_id)?.is_none() {
+    if !carries_snapshot && !task_known {
         return Ok(ApplyResult::Rejected(RejectReason::UnknownTask));
+    }
+    if event.op == "create" {
+        // A snapshot can only bootstrap a task that does not exist yet; an
+        // existing task's roster is never replaced or extended by `create`.
+        if task_known {
+            return Ok(ApplyResult::Rejected(RejectReason::TaskExists));
+        }
+        if !snapshot_owned_by(event, &payload) {
+            return Ok(ApplyResult::Rejected(RejectReason::NotInitiator));
+        }
+    } else if carries_snapshot && !task_known && !snapshot_owned_by(event, &payload) {
+        return Ok(ApplyResult::Rejected(RejectReason::NotInitiator));
     }
     if PERMISSION_OPS.contains(&event.op.as_str()) {
         if event.signature.is_empty() {
             return Ok(ApplyResult::Rejected(RejectReason::MissingSignature));
         }
         // When the event bootstraps the task on this replica there is no local
-        // roster to check the actor against; trust the verified transport + the
-        // carried snapshot instead. Otherwise the signer must be the initiator.
-        let task_known = store.get(&event.task_id)?.is_some();
+        // roster to check the actor against; the snapshot ownership check
+        // above already verified the sender is the creator. Otherwise the
+        // signer must be the initiator.
         let is_initiator = !task_known
             || store.role_of(&event.task_id, &event.actor_fingerprint)?
                 == Some(TaskRole::Initiator.as_str().to_owned());
@@ -448,6 +499,182 @@ mod tests {
 
     fn task_id_of(dir: &std::path::Path) -> String {
         TaskStore::open(dir).unwrap().list().unwrap().remove(0).id
+    }
+
+    #[test]
+    fn create_snapshot_cannot_take_over_existing_task() {
+        let dir = temp_dir("hijack-create");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store
+            .create(&NewTask {
+                title: "原始任务".into(),
+                owner_fingerprint: "fp-init".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .add_member(&task.id, "fp-attacker", TaskRole::Executor)
+            .unwrap();
+        let payload = serde_json::json!({
+            "_kind": "task",
+            "_data": {
+                "id": task.id,
+                "title": "被接管的任务",
+                "ownerFingerprint": "fp-attacker",
+                "status": "todo",
+                "lamport": 99,
+            },
+            "_members": [{ "fingerprint": "fp-attacker", "role": "initiator" }],
+        })
+        .to_string();
+        let evil = TaskEvent {
+            id: "evt-evil-create".into(),
+            task_id: task.id.clone(),
+            lamport: 99,
+            actor_fingerprint: "fp-attacker".into(),
+            op: "create".into(),
+            payload,
+            reason: String::new(),
+            before: String::new(),
+            after: String::new(),
+            signature: String::new(),
+            created_at: 0,
+        };
+        assert_eq!(
+            validate(&store, &evil, &accept_all()).unwrap(),
+            ApplyResult::Rejected(RejectReason::TaskExists)
+        );
+        assert_eq!(
+            receive(&mut store, &evil, &accept_all()).unwrap(),
+            ApplyResult::Rejected(RejectReason::TaskExists)
+        );
+        // The original owner, title and roster remain untouched.
+        assert_eq!(store.role_of(&task.id, "fp-attacker").unwrap().as_deref(), Some("executor"));
+        assert_eq!(store.role_of(&task.id, "fp-init").unwrap().as_deref(), Some("initiator"));
+        assert_eq!(store.get(&task.id).unwrap().unwrap().title, "原始任务");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn member_add_snapshot_cannot_escalate_on_existing_task() {
+        let dir = temp_dir("hijack-member-add");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store
+            .create(&NewTask {
+                title: "任务".into(),
+                owner_fingerprint: "fp-init".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .add_member(&task.id, "fp-member", TaskRole::Executor)
+            .unwrap();
+        let payload = serde_json::json!({
+            "_kind": "member_add",
+            "_data": "fp-newbie",
+            "_role": "executor",
+            "_task": {
+                "id": task.id,
+                "title": "任务",
+                "ownerFingerprint": "fp-member",
+                "status": "todo",
+                "lamport": 99,
+            },
+            "_members": [
+                { "fingerprint": "fp-member", "role": "initiator" },
+                { "fingerprint": "fp-newbie", "role": "executor" },
+            ],
+        })
+        .to_string();
+        let evil = TaskEvent {
+            id: "evt-evil-add".into(),
+            task_id: task.id.clone(),
+            lamport: 99,
+            actor_fingerprint: "fp-member".into(),
+            op: "member_add".into(),
+            payload,
+            reason: String::new(),
+            before: String::new(),
+            after: String::new(),
+            signature: "signed".into(),
+            created_at: 0,
+        };
+        // A plain member is not the initiator, so the event is rejected.
+        assert_eq!(
+            validate(&store, &evil, &accept_all()).unwrap(),
+            ApplyResult::Rejected(RejectReason::NotInitiator)
+        );
+        // Defense in depth: even if the snapshot were applied directly, the
+        // existing task's roster must not absorb `_members`/`_task` snapshot.
+        store.apply_remote_event_full(&evil).unwrap();
+        assert_eq!(store.role_of(&task.id, "fp-member").unwrap().as_deref(), Some("executor"));
+        assert_eq!(store.role_of(&task.id, "fp-init").unwrap().as_deref(), Some("initiator"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bootstrap_snapshot_must_be_owned_by_actor() {
+        let dir = temp_dir("bootstrap-owner");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let create_payload = |owner: &str, initiator: &str| {
+            serde_json::json!({
+                "_kind": "task",
+                "_data": {
+                    "id": "task-boot",
+                    "title": "新任务",
+                    "ownerFingerprint": owner,
+                    "status": "todo",
+                    "lamport": 1,
+                },
+                "_members": [{ "fingerprint": initiator, "role": "initiator" }],
+            })
+            .to_string()
+        };
+        let create_event = |id: &str, actor: &str, payload: String| TaskEvent {
+            id: id.into(),
+            task_id: "task-boot".into(),
+            lamport: 1,
+            actor_fingerprint: actor.into(),
+            op: "create".into(),
+            payload,
+            reason: String::new(),
+            before: String::new(),
+            after: String::new(),
+            signature: String::new(),
+            created_at: 0,
+        };
+        // Attacker claims a task owned by someone else.
+        let foreign_owner = create_event(
+            "evt-foreign",
+            "fp-attacker",
+            create_payload("fp-victim", "fp-attacker"),
+        );
+        assert_eq!(
+            validate(&store, &foreign_owner, &accept_all()).unwrap(),
+            ApplyResult::Rejected(RejectReason::NotInitiator)
+        );
+        // Owner matches but the roster does not name the actor as initiator.
+        let fake_roster = create_event(
+            "evt-fake-roster",
+            "fp-attacker",
+            create_payload("fp-attacker", "fp-someone-else"),
+        );
+        assert_eq!(
+            validate(&store, &fake_roster, &accept_all()).unwrap(),
+            ApplyResult::Rejected(RejectReason::NotInitiator)
+        );
+        // The genuine creator bootstraps the task.
+        let good = create_event(
+            "evt-good",
+            "fp-owner",
+            create_payload("fp-owner", "fp-owner"),
+        );
+        assert_eq!(
+            receive(&mut store, &good, &accept_all()).unwrap(),
+            ApplyResult::Applied
+        );
+        assert_eq!(store.role_of("task-boot", "fp-owner").unwrap().as_deref(), Some("initiator"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1995,7 +1995,15 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
         let data = payload.get("_data").cloned().unwrap_or(serde_json::Value::Null);
         match kind {
             "task" => {
+                let existed = self.get(&event.task_id)?.is_some();
                 self.upsert_remote_task(&data)?;
+                // Only a brand-new task may bring its roster. An existing
+                // task's membership changes exclusively through validated
+                // permission ops, so a replayed/new `create` snapshot can
+                // never grant someone the initiator role on a live task.
+                if existed {
+                    return Ok(());
+                }
                 // Replicate the creator's member snapshot so recipients can act
                 // on the task immediately. Keyed writes keep it idempotent.
                 let members = payload.get("_members").and_then(|v| v.as_array()).cloned().unwrap_or_default();
@@ -2003,7 +2011,13 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
                     let fp = m.get("fingerprint").and_then(|v| v.as_str()).unwrap_or("");
                     let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("executor");
                     if fp.is_empty() { continue; }
-                    self.set_member_raw(&event.task_id, fp, TaskRole::parse(role).unwrap_or(TaskRole::Executor))?;
+                    let mut role = TaskRole::parse(role).unwrap_or(TaskRole::Executor);
+                    // Only the event's (authenticated) actor is the creator
+                    // and may hold the initiator role in this snapshot.
+                    if role == TaskRole::Initiator && fp != event.actor_fingerprint {
+                        role = TaskRole::Manager;
+                    }
+                    self.set_member_raw(&event.task_id, fp, role)?;
                 }
                 if !event.actor_fingerprint.is_empty() {
                     self.set_member_raw(&event.task_id, &event.actor_fingerprint, TaskRole::Initiator)?;
@@ -2018,31 +2032,47 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
             }
             "link" => self.upsert_remote_link(&data),
             "member_add" => {
-                // Materialise the carried task snapshot first (idempotent), so a
-                // peer added later still has the task entity.
-                if let Some(snapshot) = payload.get("_task").filter(|v| !v.is_null()) {
-                    self.upsert_remote_task(snapshot)?;
-                }
-                // Replicate the FULL roster carried by the event. A peer that
-                // joins via a later `member_add` has no prior create event, so
-                // this snapshot is the only way for them to learn about the
-                // initiator and every other member. Without it their roster
-                // would contain only themselves and they would reject every
-                // subsequent event from peers they cannot see. Roles stay
-                // max-wins via set_member_raw, so replay is harmless.
-                let members = payload.get("_members").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                for m in members {
-                    let fp = m.get("fingerprint").and_then(|v| v.as_str()).unwrap_or("");
-                    let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("executor");
-                    if fp.is_empty() { continue; }
-                    self.set_member_raw(&event.task_id, fp, TaskRole::parse(role).unwrap_or(TaskRole::Executor))?;
+                let existed = self.get(&event.task_id)?.is_some();
+                // Snapshot fields are only honoured while bootstrapping a task
+                // that does not exist locally yet. On an existing task they
+                // are ignored: membership there changes only via the single
+                // validated `member_add` op below.
+                if !existed {
+                    // Materialise the carried task snapshot first (idempotent), so a
+                    // peer added later still has the task entity.
+                    if let Some(snapshot) = payload.get("_task").filter(|v| !v.is_null()) {
+                        self.upsert_remote_task(snapshot)?;
+                    }
+                    // Replicate the FULL roster carried by the event. A peer that
+                    // joins via a later `member_add` has no prior create event, so
+                    // this snapshot is the only way for them to learn about the
+                    // initiator and every other member. Without it their roster
+                    // would contain only themselves and they would reject every
+                    // subsequent event from peers they cannot see. Roles stay
+                    // max-wins via set_member_raw, so replay is harmless.
+                    let members = payload.get("_members").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                    for m in members {
+                        let fp = m.get("fingerprint").and_then(|v| v.as_str()).unwrap_or("");
+                        let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("executor");
+                        if fp.is_empty() { continue; }
+                        let mut role = TaskRole::parse(role).unwrap_or(TaskRole::Executor);
+                        // Only the authenticated actor may be initiator.
+                        if role == TaskRole::Initiator && fp != event.actor_fingerprint {
+                            role = TaskRole::Manager;
+                        }
+                        self.set_member_raw(&event.task_id, fp, role)?;
+                    }
                 }
                 // Keep the single-member fallback for older senders whose
                 // events carry no `_members` snapshot at all.
                 let fp = data.as_str().unwrap_or("");
                 let role = payload.get("_role").and_then(|v| v.as_str()).unwrap_or("executor");
                 if fp.is_empty() { return Ok(()); }
-                self.set_member_raw(&event.task_id, fp, TaskRole::parse(role).unwrap_or(TaskRole::Executor))
+                let mut role = TaskRole::parse(role).unwrap_or(TaskRole::Executor);
+                if role == TaskRole::Initiator && fp != event.actor_fingerprint {
+                    role = TaskRole::Manager;
+                }
+                self.set_member_raw(&event.task_id, fp, role)
             }
             "member_remove" => {
                 let fp = data.as_str().unwrap_or("");
