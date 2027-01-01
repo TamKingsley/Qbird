@@ -309,6 +309,24 @@ fn peer_address(state: &tauri::State<'_, AppState>, peer: &str) -> Result<std::n
     crate::address::parse_manual_address(&raw).map_err(str::to_owned)
 }
 
+/// Verified contacts that have a saved address, as `(peer, address)` pairs.
+/// Display names/remarks are deliberately not packed into this string: they
+/// are arbitrary user text (may contain `|` or any separator) and play no part
+/// in the network address.
+fn verified_targets(
+    contacts: &[crate::storage::Contact],
+    mut address_of: impl FnMut(&str) -> Option<String>,
+) -> Vec<(String, String)> {
+    let mut targets = Vec::new();
+    for contact in contacts {
+        if contact.trust_state != "verified" { continue; }
+        if let Some(address) = address_of(&contact.fingerprint) {
+            targets.push((contact.fingerprint.clone(), address));
+        }
+    }
+    targets
+}
+
 /// Lists shares granted to this identity by verified contacts and caches them.
 /// Offline or unreachable peers keep their previous cached entries.
 #[tauri::command]
@@ -318,20 +336,14 @@ pub async fn v1_qroost_refresh_received(state: tauri::State<'_, AppState>) -> Re
     let peers: Vec<(String, String)> = {
         let db = state.store.lock().map_err(|_| "本地存储不可用".to_owned())?;
         let contacts = db.list_contacts().map_err(|_| "无法读取联系人".to_owned())?;
-        let mut targets = Vec::new();
-        for contact in contacts {
-            if contact.trust_state != "verified" { continue; }
-            if let Ok(Some(address)) = db.contact_address(&contact.fingerprint) {
-                let name = contact.remark.filter(|name| !name.trim().is_empty()).unwrap_or(contact.display_name);
-                targets.push((contact.fingerprint, format!("{}|{}", name, address)));
-            }
-        }
-        targets
+        verified_targets(&contacts, |fingerprint| match db.contact_address(fingerprint) {
+            Ok(Some(address)) => Some(address),
+            _ => None,
+        })
     };
     let mut ok_any = false;
-    for (peer, packed) in peers {
-        let Some((name, address)) = packed.split_once('|') else { continue; };
-        let Ok(parsed) = crate::address::parse_manual_address(address) else { continue; };
+    for (peer, address) in peers {
+        let Ok(parsed) = crate::address::parse_manual_address(&address) else { continue; };
         let result = tauri::async_runtime::spawn_blocking({
             let identity = std::sync::Arc::clone(&identity);
             let peer = peer.clone();
@@ -346,7 +358,6 @@ pub async fn v1_qroost_refresh_received(state: tauri::State<'_, AppState>) -> Re
                 }, now(),
             )).collect();
             let _ = store.lock().map(|db| db.qroost_set_received(&peer, &cache));
-            let _ = name;
             ok_any = true;
         }
     }
@@ -523,4 +534,48 @@ pub async fn v1_qroost_upload(state: tauri::State<'_, AppState>, owner: String, 
         crate::chat_transport::qroost_upload(&identity, &owner, address, &share_id, &path, &source_path, base.as_deref())
     }).await.map_err(|_| "上传任务异常".to_owned())?
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contact(fingerprint: &str, name: &str, remark: Option<&str>, trust_state: &str) -> crate::storage::Contact {
+        crate::storage::Contact {
+            fingerprint: fingerprint.into(),
+            display_name: name.into(),
+            trust_state: trust_state.into(),
+            username: None,
+            remark: remark.map(str::to_owned),
+            category: None,
+        }
+    }
+
+    #[test]
+    fn refresh_targets_do_not_depend_on_contact_names() {
+        // Regression: names containing '|' used to corrupt the packed
+        // `name|address` string and drop the contact from the refresh list.
+        let contacts = vec![
+            contact("peer-a", "A|B", Some("阿|明"), "verified"),
+            contact("peer-b", "Bob", None, "verified"),
+            contact("peer-c", "Carol", None, "pending"),
+        ];
+        let targets = verified_targets(&contacts, |fp| match fp {
+            "peer-a" => Some("192.0.2.10:51000".into()),
+            "peer-b" => Some("192.0.2.11:51000".into()),
+            "peer-c" => Some("192.0.2.12:51000".into()),
+            _ => None,
+        });
+        assert_eq!(
+            targets,
+            vec![
+                ("peer-a".to_owned(), "192.0.2.10:51000".to_owned()),
+                ("peer-b".to_owned(), "192.0.2.11:51000".to_owned()),
+            ]
+        );
+        // Every produced address still parses as a socket address.
+        for (_, address) in &targets {
+            assert!(crate::address::parse_manual_address(address).is_ok());
+        }
+    }
 }
