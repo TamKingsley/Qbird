@@ -288,6 +288,30 @@ pub struct TaskLink {
     pub created_at: i64,
 }
 
+/// Fingerprints and entity ids arriving over sync are 64/32-char hex in
+/// production (tests and older archives may use short labels). Whatever the
+/// shape, anything persisted from a remote event must be a bounded ASCII token
+/// so it can never smuggle control characters, quotes or multi-byte text into
+/// reports, notifications or SQL keys.
+fn is_safe_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A task snapshot carried by a remote event must describe the very task the
+/// event belongs to and name a well-formed owner.
+fn valid_task_snapshot(snapshot: &serde_json::Value, event_task_id: &str) -> bool {
+    let id = snapshot.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let owner = snapshot
+        .get("ownerFingerprint")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    id == event_task_id && is_safe_token(owner)
+}
+
 pub struct TaskStore {
     conn: Connection,
     data_dir: PathBuf,
@@ -1998,6 +2022,12 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
         let data = payload.get("_data").cloned().unwrap_or(serde_json::Value::Null);
         match kind {
             "task" => {
+                // The snapshot must describe this very task and carry a
+                // well-formed owner; reject malformed snapshots before any
+                // row (task or roster) is written.
+                if !valid_task_snapshot(&data, &event.task_id) {
+                    return Ok(());
+                }
                 let existed = self.get(&event.task_id)?.is_some();
                 self.upsert_remote_task(&data)?;
                 // Only a brand-new task may bring its roster. An existing
@@ -2013,7 +2043,7 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
                 for m in members {
                     let fp = m.get("fingerprint").and_then(|v| v.as_str()).unwrap_or("");
                     let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("executor");
-                    if fp.is_empty() { continue; }
+                    if !is_safe_token(fp) { continue; }
                     let mut role = TaskRole::parse(role).unwrap_or(TaskRole::Executor);
                     // Only the event's (authenticated) actor is the creator
                     // and may hold the initiator role in this snapshot.
@@ -2027,13 +2057,14 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
                 }
                 Ok(())
             }
-            "comment" => self.upsert_remote_comment(&data),
-            "subtask" => self.upsert_remote_subtask(&data),
+            "comment" => self.upsert_remote_comment(&data, &event.actor_fingerprint, &event.task_id),
+            "subtask" => self.upsert_remote_subtask(&data, &event.actor_fingerprint, &event.task_id),
             "approver" => {
                 let fp = data.as_str().unwrap_or("");
+                if !is_safe_token(fp) { return Ok(()); }
                 self.set_approver(&event.task_id, fp).map(|_| ())
             }
-            "link" => self.upsert_remote_link(&data),
+            "link" => self.upsert_remote_link(&data, &event.task_id),
             "member_add" => {
                 let existed = self.get(&event.task_id)?.is_some();
                 // Snapshot fields are only honoured while bootstrapping a task
@@ -2042,8 +2073,12 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
                 // validated `member_add` op below.
                 if !existed {
                     // Materialise the carried task snapshot first (idempotent), so a
-                    // peer added later still has the task entity.
+                    // peer added later still has the task entity. A malformed
+                    // snapshot must never seed rows under the wrong task.
                     if let Some(snapshot) = payload.get("_task").filter(|v| !v.is_null()) {
+                        if !valid_task_snapshot(snapshot, &event.task_id) {
+                            return Ok(());
+                        }
                         self.upsert_remote_task(snapshot)?;
                     }
                     // Replicate the FULL roster carried by the event. A peer that
@@ -2057,7 +2092,7 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
                     for m in members {
                         let fp = m.get("fingerprint").and_then(|v| v.as_str()).unwrap_or("");
                         let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("executor");
-                        if fp.is_empty() { continue; }
+                        if !is_safe_token(fp) { continue; }
                         let mut role = TaskRole::parse(role).unwrap_or(TaskRole::Executor);
                         // Only the authenticated actor may be initiator.
                         if role == TaskRole::Initiator && fp != event.actor_fingerprint {
@@ -2070,7 +2105,7 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
                 // events carry no `_members` snapshot at all.
                 let fp = data.as_str().unwrap_or("");
                 let role = payload.get("_role").and_then(|v| v.as_str()).unwrap_or("executor");
-                if fp.is_empty() { return Ok(()); }
+                if !is_safe_token(fp) { return Ok(()); }
                 let mut role = TaskRole::parse(role).unwrap_or(TaskRole::Executor);
                 if role == TaskRole::Initiator && fp != event.actor_fingerprint {
                     role = TaskRole::Manager;
@@ -2079,7 +2114,7 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
             }
             "member_remove" => {
                 let fp = data.as_str().unwrap_or("");
-                if fp.is_empty() { return Ok(()); }
+                if !is_safe_token(fp) { return Ok(()); }
                 self.conn.execute(
                     "DELETE FROM task_members WHERE task_id=?1 AND fingerprint=?2",
                     params![event.task_id, fp],
@@ -2095,7 +2130,8 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
             "transfer" => {
                 let new_initiator = data.as_str().unwrap_or("");
                 let old_initiator = payload.get("_old").and_then(|v| v.as_str()).unwrap_or("");
-                if new_initiator.is_empty() { return Ok(()); }
+                if !is_safe_token(new_initiator) { return Ok(()); }
+                if !old_initiator.is_empty() && !is_safe_token(old_initiator) { return Ok(()); }
                 self.conn.execute(
                     "UPDATE task_members SET role='manager' WHERE task_id=?1 AND fingerprint=?2",
                     params![event.task_id, old_initiator],
@@ -2117,6 +2153,10 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
 
     fn upsert_remote_task(&mut self, data: &serde_json::Value) -> Result<(), String> {
         let get_str = |k: &str| data.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let opt_fp = |k: &str| {
+            let value = get_str(k);
+            if is_safe_token(&value) { value } else { String::new() }
+        };
         let due_reminders = data.get("dueReminders").cloned().unwrap_or(serde_json::json!([])).to_string();
         let source_refs = data.get("sourceRefs").cloned().unwrap_or(serde_json::json!([])).to_string();
         let stamps = data.get("fieldLamports").cloned().unwrap_or(serde_json::json!({})).to_string();
@@ -2132,16 +2172,42 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
                 data.get("lamport").and_then(|v| v.as_i64()).unwrap_or(0),
                 data.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0),
                 data.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0), stamps,
-                get_str("approver"),
+                opt_fp("approver"),
                 data.get("deletedAt").and_then(|v| v.as_i64()),
-                get_str("deletedBy"), get_str("deleteReason")],
+                opt_fp("deletedBy"), get_str("deleteReason")],
         ).map_err(|e| format!("远端任务落库失败: {e}"))?;
         Ok(())
     }
 
-    fn upsert_remote_comment(&mut self, data: &serde_json::Value) -> Result<(), String> {
+    fn upsert_remote_comment(
+        &mut self,
+        data: &serde_json::Value,
+        actor: &str,
+        event_task_id: &str,
+    ) -> Result<(), String> {
         let get_str = |k: &str| data.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
         let opt_str = |k: &str| data.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+        let id = get_str("id");
+        let task_id = get_str("taskId");
+        let author = get_str("authorFingerprint");
+        // A comment is authored by the authenticated peer that sent the event
+        // and must belong to the task named by the event. Without these checks
+        // any task member could write comments under someone else's name or
+        // splice comments into a different task.
+        if !is_safe_token(&id) || !is_safe_token(actor) || author != actor {
+            return Ok(());
+        }
+        if !is_safe_token(&task_id) || task_id != event_task_id {
+            return Ok(());
+        }
+        // Existing comments stay with their author: a member who learns a
+        // comment id must never be able to rewrite its body while keeping the
+        // original author's signature.
+        if let Some(existing) = self.get_comment(&id)? {
+            if existing.task_id != task_id || existing.author_fingerprint != actor {
+                return Ok(());
+            }
+        }
         let refs = data.get("sourceRefs").cloned().unwrap_or(serde_json::json!([])).to_string();
         self.conn.execute(
             "INSERT INTO task_comments (id, task_id, author_fingerprint, body, scope, parent_id,
@@ -2153,7 +2219,7 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
                 deleted_at=COALESCE(task_comments.deleted_at, excluded.deleted_at),
                 deleted_by=CASE WHEN excluded.deleted_by<>'' THEN excluded.deleted_by ELSE task_comments.deleted_by END,
                 delete_reason=CASE WHEN excluded.delete_reason<>'' THEN excluded.delete_reason ELSE task_comments.delete_reason END",
-            params![get_str("id"), get_str("taskId"), get_str("authorFingerprint"), get_str("body"),
+            params![id, task_id, author, get_str("body"),
                 get_str("scope"), opt_str("parentId"), opt_str("replySender"), opt_str("replyPreview"),
                 refs, data.get("editedAt").and_then(|v| v.as_i64()),
                 data.get("lamport").and_then(|v| v.as_i64()).unwrap_or(0),
@@ -2164,32 +2230,94 @@ ul{{padding-left:20px}} .comment{{border-left:3px solid #888;padding:4px 12px;ma
         Ok(())
     }
 
-    fn upsert_remote_subtask(&mut self, data: &serde_json::Value) -> Result<(), String> {
+    fn upsert_remote_subtask(
+        &mut self,
+        data: &serde_json::Value,
+        actor: &str,
+        event_task_id: &str,
+    ) -> Result<(), String> {
         let get_str = |k: &str| data.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
-        let refs = data.get("sourceRefs").map(|v| v.to_string()).unwrap_or_else(|| "[]".to_owned());
+        let id = get_str("id");
+        let parent = get_str("parentTaskId");
+        let assignee = get_str("assigneeFingerprint");
+        let title = get_str("title");
+        let body = get_str("body");
+        if !is_safe_token(&id) || !is_safe_token(actor) {
+            return Ok(());
+        }
+        // The subtask must belong to the task named by the event and must not
+        // carry a malformed assignee fingerprint.
+        if !is_safe_token(&parent) || parent != event_task_id {
+            return Ok(());
+        }
+        if !assignee.is_empty() && !is_safe_token(&assignee) {
+            return Ok(());
+        }
+        let role = self.role_of(event_task_id, actor)?;
+        let is_leader = matches!(role.as_deref(), Some("initiator") | Some("manager"));
+        let source_refs: Vec<SourceRef> = data
+            .get("sourceRefs")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
+        let done = data.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
+        let done_at = data.get("doneAt").and_then(|v| v.as_i64());
+        let sort_order = data.get("sortOrder").and_then(|v| v.as_i64()).unwrap_or(0);
+        match self.get_subtask(&id)? {
+            Some(existing) => {
+                if existing.parent_task_id != event_task_id {
+                    return Ok(());
+                }
+                if !is_leader {
+                    // Executors may only tick the completion state of the
+                    // subtask assigned to them; metadata changes (title, body,
+                    // assignee, source refs) are leader-only, matching the UI.
+                    let metadata_unchanged = existing.title == title
+                        && existing.body == body
+                        && existing.assignee_fingerprint == assignee
+                        && existing.source_refs == source_refs;
+                    if existing.assignee_fingerprint != actor || !metadata_unchanged {
+                        return Ok(());
+                    }
+                }
+            }
+            None => {
+                // Creating a subtask is a leader action.
+                if !is_leader {
+                    return Ok(());
+                }
+            }
+        }
+        let refs = serde_json::to_string(&source_refs).unwrap_or_else(|_| "[]".to_owned());
         self.conn.execute(
             "INSERT INTO task_subtasks (id, parent_task_id, title, body, source_refs, assignee_fingerprint, done, done_at, sort_order)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
              ON CONFLICT(id) DO UPDATE SET title=excluded.title, body=excluded.body,
                 source_refs=excluded.source_refs, assignee_fingerprint=excluded.assignee_fingerprint,
                 done=excluded.done, done_at=excluded.done_at",
-            params![get_str("id"), get_str("parentTaskId"), get_str("title"), get_str("body"),
-                refs, get_str("assigneeFingerprint"),
-                data.get("done").and_then(|v| v.as_bool()).unwrap_or(false) as i64,
-                data.get("doneAt").and_then(|v| v.as_i64()),
-                data.get("sortOrder").and_then(|v| v.as_i64()).unwrap_or(0)],
+            params![id, parent, title, body, refs, assignee,
+                done as i64, done_at, sort_order],
         ).map_err(|e| format!("远端子任务落库失败: {e}"))?;
         Ok(())
     }
 
-    fn upsert_remote_link(&mut self, data: &serde_json::Value) -> Result<(), String> {
+    fn upsert_remote_link(&mut self, data: &serde_json::Value, event_task_id: &str) -> Result<(), String> {
         // The remote node may not have this related task yet: foreign keys are
         // OFF during sync apply, so we store the row and let it resolve later.
         let get_str = |k: &str| data.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let id = get_str("id");
+        let task_id = get_str("taskId");
+        let related = get_str("relatedTaskId");
+        if !is_safe_token(&id) || !is_safe_token(&related) {
+            return Ok(());
+        }
+        if !task_id.is_empty() && task_id != event_task_id {
+            return Ok(());
+        }
         self.conn.execute(
             "INSERT OR IGNORE INTO task_links (id, task_id, related_task_id, kind, created_at)
              VALUES (?1,?2,?3,?4,?5)",
-            params![get_str("id"), get_str("taskId"), get_str("relatedTaskId"), get_str("kind"),
+            params![id, event_task_id, related, get_str("kind"),
                 data.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0)],
         ).map_err(|e| format!("远端关联落库失败: {e}"))?;
         Ok(())
@@ -2952,5 +3080,217 @@ mod tests {
         assert_eq!(fresh.role_of(&task.id, "fp-init").unwrap().as_deref(), Some("initiator"));
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&fresh_dir);
+    }
+
+    fn remote_event(
+        id: &str,
+        task_id: &str,
+        actor: &str,
+        op: &str,
+        payload: serde_json::Value,
+    ) -> TaskEvent {
+        TaskEvent {
+            id: id.into(),
+            task_id: task_id.into(),
+            lamport: 50,
+            actor_fingerprint: actor.into(),
+            op: op.into(),
+            payload: payload.to_string(),
+            reason: String::new(),
+            before: String::new(),
+            after: String::new(),
+            signature: String::new(),
+            created_at: 1,
+        }
+    }
+
+    #[test]
+    fn remote_comment_must_be_authored_by_actor_and_keeps_its_author() {
+        // Regression: remote `_kind:"comment"` upserts trusted `_data`'s
+        // `authorFingerprint`, so a member could plant comments under a
+        // victim's name or overwrite the victim's comment body while keeping
+        // the original signature.
+        let dir = temp_dir("remote-comment-author");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store.create(&NewTask {
+            title: "评论归属".into(), owner_fingerprint: "fp-init".into(), ..Default::default()
+        }).unwrap();
+        store.add_member(&task.id, "fp-victim", TaskRole::Executor).unwrap();
+        store.add_member(&task.id, "fp-mallory", TaskRole::Executor).unwrap();
+        store.add_comment(&NewComment {
+            task_id: task.id.clone(), author_fingerprint: "fp-victim".into(),
+            body: "原文".into(), scope: Some("task".into()), ..Default::default()
+        }).unwrap();
+        let victim = store.comments_for(&task.id, "fp-init").unwrap().remove(0);
+        assert_eq!(victim.author_fingerprint, "fp-victim");
+
+        // 1. Mallory rewrites the victim's comment using the victim's id and
+        //    claimed author fingerprint.
+        let mut edited = serde_json::to_value(&victim).unwrap();
+        edited["body"] = serde_json::json!("被篡改");
+        edited["lamport"] = serde_json::json!(60);
+        store.apply_remote_event_full(&remote_event(
+            "evt-hijack-edit", &task.id, "fp-mallory", "comment_edit",
+            serde_json::json!({ "_kind": "comment", "_data": edited }),
+        )).unwrap();
+        let after_edit = store.comments_for(&task.id, "fp-init").unwrap();
+        assert_eq!(after_edit.len(), 1);
+        assert_eq!(after_edit[0].body, "原文");
+        assert_eq!(after_edit[0].author_fingerprint, "fp-victim");
+
+        // 2. Mallory plants a brand-new comment attributed to the victim.
+        store.apply_remote_event_full(&remote_event(
+            "evt-forged-new", &task.id, "fp-mallory", "comment_add",
+            serde_json::json!({ "_kind": "comment", "_data": {
+                "id": "c-forged", "taskId": task.id, "authorFingerprint": "fp-victim",
+                "body": "冒充他人", "scope": "task", "lamport": 61, "createdAt": 1,
+            }}),
+        )).unwrap();
+        let after_forge = store.comments_for(&task.id, "fp-init").unwrap();
+        assert_eq!(after_forge.len(), 1);
+        assert!(after_forge.iter().all(|c| c.id != "c-forged"));
+
+        // 3. A comment whose taskId differs from the event's task is dropped.
+        store.apply_remote_event_full(&remote_event(
+            "evt-cross-task", &task.id, "fp-victim", "comment_add",
+            serde_json::json!({ "_kind": "comment", "_data": {
+                "id": "c-cross", "taskId": "other-task", "authorFingerprint": "fp-victim",
+                "body": "串任务", "scope": "task", "lamport": 62, "createdAt": 1,
+            }}),
+        )).unwrap();
+        assert!(store.get_comment("c-cross").unwrap().is_none());
+
+        // 4. The real author can still edit their own comment.
+        let mut own = serde_json::to_value(&victim).unwrap();
+        own["body"] = serde_json::json!("作者改过");
+        own["lamport"] = serde_json::json!(63);
+        store.apply_remote_event_full(&remote_event(
+            "evt-author-edit", &task.id, "fp-victim", "comment_edit",
+            serde_json::json!({ "_kind": "comment", "_data": own }),
+        )).unwrap();
+        assert_eq!(store.get_comment(&victim.id).unwrap().unwrap().body, "作者改过");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_subtask_edits_are_role_gated_and_scoped_to_their_task() {
+        // Regression: any member could send a `_kind:"subtask"` event to
+        // rewrite another member's subtask or attach one to a different task.
+        let dir = temp_dir("remote-subtask-role");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let task = store.create(&NewTask {
+            title: "子任务权限".into(), owner_fingerprint: "fp-init".into(), ..Default::default()
+        }).unwrap();
+        store.add_member(&task.id, "fp-mgr", TaskRole::Manager).unwrap();
+        store.add_member(&task.id, "fp-exec", TaskRole::Executor).unwrap();
+        store.add_member(&task.id, "fp-other", TaskRole::Executor).unwrap();
+        let sub = store.add_subtask(&NewSubtask {
+            parent_task_id: task.id.clone(), title: "子项".into(),
+            assignee_fingerprint: "fp-exec".into(), ..Default::default()
+        }).unwrap();
+
+        // Another executor cannot rewrite the title or steal the assignment.
+        let mut evil = serde_json::to_value(&sub).unwrap();
+        evil["title"] = serde_json::json!("被改标题");
+        evil["assigneeFingerprint"] = serde_json::json!("fp-other");
+        store.apply_remote_event_full(&remote_event(
+            "evt-sub-evil", &task.id, "fp-other", "subtask_edit",
+            serde_json::json!({ "_kind": "subtask", "_data": evil }),
+        )).unwrap();
+        let unchanged = store.get_subtask(&sub.id).unwrap().unwrap();
+        assert_eq!(unchanged.title, "子项");
+        assert_eq!(unchanged.assignee_fingerprint, "fp-exec");
+
+        // The assignee may tick their own subtask done.
+        let mut toggle = serde_json::to_value(&sub).unwrap();
+        toggle["done"] = serde_json::json!(true);
+        toggle["doneAt"] = serde_json::json!(123);
+        store.apply_remote_event_full(&remote_event(
+            "evt-sub-done", &task.id, "fp-exec", "subtask_done",
+            serde_json::json!({ "_kind": "subtask", "_data": toggle }),
+        )).unwrap();
+        assert!(store.get_subtask(&sub.id).unwrap().unwrap().done);
+
+        // An executor cannot create new subtasks.
+        store.apply_remote_event_full(&remote_event(
+            "evt-sub-inject", &task.id, "fp-exec", "subtask_add",
+            serde_json::json!({ "_kind": "subtask", "_data": {
+                "id": "sub-injected", "parentTaskId": task.id, "title": "自造",
+                "body": "", "sourceRefs": [], "assigneeFingerprint": "fp-exec",
+                "done": false, "doneAt": null, "sortOrder": 9,
+            }}),
+        )).unwrap();
+        assert!(store.get_subtask("sub-injected").unwrap().is_none());
+
+        // A manager may edit the subtask metadata.
+        let current = store.get_subtask(&sub.id).unwrap().unwrap();
+        let mut managed = serde_json::to_value(&current).unwrap();
+        managed["title"] = serde_json::json!("经理改过");
+        store.apply_remote_event_full(&remote_event(
+            "evt-sub-mgr", &task.id, "fp-mgr", "subtask_edit",
+            serde_json::json!({ "_kind": "subtask", "_data": managed }),
+        )).unwrap();
+        assert_eq!(store.get_subtask(&sub.id).unwrap().unwrap().title, "经理改过");
+
+        // A subtask carrying a foreign parentTaskId is never stored.
+        store.apply_remote_event_full(&remote_event(
+            "evt-sub-foreign", &task.id, "fp-init", "subtask_add",
+            serde_json::json!({ "_kind": "subtask", "_data": {
+                "id": "sub-foreign", "parentTaskId": "other-task", "title": "串任务",
+                "body": "", "sourceRefs": [], "assigneeFingerprint": "fp-init",
+                "done": false, "doneAt": null, "sortOrder": 0,
+            }}),
+        )).unwrap();
+        assert!(store.get_subtask("sub-foreign").unwrap().is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_task_snapshot_rejects_malformed_ids_and_fingerprints() {
+        // Regression: snapshot ids/owner/member fingerprints were trusted
+        // verbatim, letting a peer plant rows under another task id or store
+        // arbitrary text as fingerprints.
+        let dir = temp_dir("remote-snapshot-validate");
+        let mut store = TaskStore::open(&dir).unwrap();
+
+        // Invalid owner fingerprint: no task and no orphan roster rows.
+        store.apply_remote_event_full(&remote_event(
+            "evt-bad-owner", "task-bad", "fp-owner", "create",
+            serde_json::json!({ "_kind": "task", "_data": {
+                "id": "task-bad", "title": "坏任务", "ownerFingerprint": "fp-owner\n",
+                "status": "todo", "lamport": 1,
+            }, "_members": [{ "fingerprint": "fp-owner", "role": "initiator" }] }),
+        )).unwrap();
+        assert!(store.get("task-bad").unwrap().is_none());
+        assert!(store.members("task-bad").unwrap().is_empty());
+
+        // Snapshot id does not match the event's task id: ignored.
+        store.apply_remote_event_full(&remote_event(
+            "evt-mismatch", "task-wanted", "fp-owner", "create",
+            serde_json::json!({ "_kind": "task", "_data": {
+                "id": "task-other", "title": "错位任务", "ownerFingerprint": "fp-owner",
+                "status": "todo", "lamport": 1,
+            }, "_members": [{ "fingerprint": "fp-owner", "role": "initiator" }] }),
+        )).unwrap();
+        assert!(store.get("task-wanted").unwrap().is_none());
+        assert!(store.get("task-other").unwrap().is_none());
+
+        // Malformed member fingerprints are skipped, valid ones still land.
+        store.apply_remote_event_full(&remote_event(
+            "evt-mixed-members", "task-good", "fp-owner", "create",
+            serde_json::json!({ "_kind": "task", "_data": {
+                "id": "task-good", "title": "正常任务", "ownerFingerprint": "fp-owner",
+                "status": "todo", "lamport": 1,
+            }, "_members": [
+                { "fingerprint": "fp-owner", "role": "initiator" },
+                { "fingerprint": "坏 指纹", "role": "executor" },
+                { "fingerprint": "fp-ok", "role": "executor" },
+            ] }),
+        )).unwrap();
+        let members = store.members("task-good").unwrap();
+        assert!(members.iter().any(|m| m.fingerprint == "fp-owner" && m.role == "initiator"));
+        assert!(members.iter().any(|m| m.fingerprint == "fp-ok" && m.role == "executor"));
+        assert!(!members.iter().any(|m| m.fingerprint == "坏 指纹"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
