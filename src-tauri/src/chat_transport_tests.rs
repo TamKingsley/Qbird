@@ -737,3 +737,46 @@ fn deferred_offer_keeps_confirmation_status_not_generic_retry_label() {
     drop(store);
     crate::files::remove_quietly(&path);
 }
+
+#[test]
+fn group_avatar_request_is_served_only_to_active_members() {
+    let alice = side("gavatar-alice");
+    let bob = side("gavatar-bob");
+    trust(&alice, &bob);
+    trust(&bob, &alice);
+    let (a, b) = (alice.identity.fingerprint(), bob.identity.fingerprint());
+    let owner = "a".repeat(64);
+    let group = "d".repeat(32);
+    let mut png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13];
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&128u32.to_be_bytes());
+    png.extend_from_slice(&128u32.to_be_bytes());
+    png.resize(128, 0);
+    {
+        let db = alice.store.lock().unwrap();
+        db.add_candidate(&owner, "owner").unwrap();
+        db.confirm_candidate(&owner).unwrap();
+        db.set_auto_join_groups(true).unwrap();
+        let payload = serde_json::json!({ "name": "Team", "owner": owner, "members": [owner, a, b] }).to_string();
+        db.receive_group_control(&a, &owner, "invite", &group, &payload, 1).unwrap();
+        assert_eq!(db.receive_group_avatar(&a, &owner, &group, Some(&png), 2).unwrap(), IncomingResult::Inserted);
+        assert_eq!(db.group_avatar(&group).unwrap().as_deref(), Some(png.as_slice()));
+    }
+
+    // An active member can fetch the avatar.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (identity, store) = (Arc::clone(&alice.identity), Arc::clone(&alice.store));
+    let worker = thread::spawn(move || accept_one(&identity, &store, listener.accept().unwrap().0).unwrap());
+    assert_eq!(fetch_group_avatar(&bob.identity, &a, addr, &group).unwrap().as_deref(), Some(png.as_slice()));
+    worker.join().unwrap();
+
+    // After being removed from the group, the same peer gets an empty reply.
+    alice.store.lock().unwrap().receive_group_control(&b, &owner, "remove", &group, "{}", 3).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (identity, store) = (Arc::clone(&alice.identity), Arc::clone(&alice.store));
+    let worker = thread::spawn(move || accept_one(&identity, &store, listener.accept().unwrap().0).unwrap());
+    assert_eq!(fetch_group_avatar(&bob.identity, &a, addr, &group).unwrap(), None);
+    worker.join().unwrap();
+}

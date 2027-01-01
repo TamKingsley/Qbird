@@ -398,8 +398,17 @@ pub fn accept_one(identity: &Identity, store: &Mutex<Store>, socket: TcpStream) 
                 return Ok(());
             }
             Payload::GroupAvatarRequest { id, group_id } => {
-                let png = store.lock().map_err(|_| invalid("store unavailable"))?
-                    .group_avatar(&group_id).ok().flatten();
+                // Only active members may read the group's avatar. Everyone
+                // else gets the same empty reply as a group without one, so
+                // the endpoint never confirms the group exists.
+                let png = {
+                    let db = store.lock().map_err(|_| invalid("store unavailable"))?;
+                    if db.group_member_active(&group_id, &peer).unwrap_or(false) {
+                        db.group_avatar(&group_id).ok().flatten()
+                    } else {
+                        None
+                    }
+                };
                 let reply = Payload::GroupAvatar { id, group_id, png: png.map(|bytes| crate::base64::encode(&bytes)).unwrap_or_default() };
                 gate.outbound(&reply)?;
                 protocol::write_frame(&mut stream, &reply)?;

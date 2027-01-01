@@ -5871,6 +5871,15 @@ impl Store {
         self.connection.query_row("SELECT png FROM group_avatars WHERE group_id = ?1", [group_id], |row| row.get(0)).optional()
     }
 
+    /// True when `fingerprint` is an active member of the group. Used to gate
+    /// avatar reads so removed members and outsiders cannot fetch the image.
+    pub fn group_member_active(&self, group_id: &str, fingerprint: &str) -> Result<bool> {
+        if !valid_group_id(group_id) || !valid_fingerprint(fingerprint) { return Err(rusqlite::Error::InvalidQuery); }
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2 AND active = 1)",
+            params![group_id, fingerprint], |row| row.get(0))?)
+    }
+
     /// Only the owner may define the avatar, and only for members still in the group.
     pub fn receive_group_avatar(&self, self_id: &str, peer: &str, group_id: &str, png: Option<&[u8]>, now: i64) -> Result<IncomingResult> {
         if !valid_fingerprint(self_id) || !valid_fingerprint(peer) || !valid_group_id(group_id) {
@@ -8990,6 +8999,25 @@ mod tests {
         assert_eq!(store.receive_group_avatar(&me, &owner, &group.id, Some(&png), 6).unwrap(), IncomingResult::Inserted);
         assert!(store.set_group_avatar(&owner, &group.id, None, 7).unwrap());
         assert!(store.group_avatar(&group.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn group_member_active_tracks_current_membership() {
+        let store = memory_store();
+        let owner = "b".repeat(64);
+        let me = "a".repeat(64);
+        let stranger = "c".repeat(64);
+        for peer in [&owner, &me, &stranger] {
+            store.add_candidate(peer, "P").unwrap();
+            store.confirm_candidate(peer).unwrap();
+        }
+        let group = store.create_group(&owner, "Team", &[me.clone()], 1).unwrap();
+        assert!(store.group_member_active(&group.id, &me).unwrap());
+        assert!(store.group_member_active(&group.id, &owner).unwrap());
+        assert!(!store.group_member_active(&group.id, &stranger).unwrap());
+        // Malformed ids/fingerprints are rejected instead of matching rows.
+        assert!(store.group_member_active("short", &me).is_err());
+        assert!(store.group_member_active(&group.id, "not-a-fingerprint").is_err());
     }
 
     #[test]
